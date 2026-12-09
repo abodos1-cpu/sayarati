@@ -1,33 +1,52 @@
 import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
-import '../config.dart';
+import '../services/places_osm.dart';
 import '../services/store.dart';
 import '../services/towers.dart';
 
-/// يرسم طبقات «سيارتي» فوق الخريطة: المسار، السيارة، الأبراج، الكشتات
-class MapLayers {
+/// يرسم طبقات «سيارتي» فوق الخريطة: المسار، السيارة، الأبراج، الكشتات، الأسماء، الدروب
+class MapLayers extends ChangeNotifier {
   MapLibreMapController? c;
   Line? _trail;
-  Circle? _car;
-  Circle? _start;
-  final List<Circle> _towers = [];
-  final List<Symbol> _pins = [];
+  Circle? _car, _start;
+  final List<Circle> _towers = [], _pinDots = [], _nameDots = [];
+  final List<Symbol> _pins = [], _names = [];
 
   void attach(MapLibreMapController controller) {
+    c?.removeListener(notifyListeners);
     c = controller;
+    c!.addListener(notifyListeners); // عشان البوصلة تتحرك مع الخريطة
+    _forget();
+    notifyListeners();
+  }
+
+  void _forget() {
     _trail = null;
     _car = null;
     _start = null;
     _towers.clear();
+    _pinDots.clear();
+    _nameDots.clear();
     _pins.clear();
+    _names.clear();
+  }
+
+  /// بعد تغيير ثيم الخريطة: نمسح كل شي قديم ونرسم من جديد
+  Future<void> clearAll() async {
+    final m = c;
+    if (m != null) {
+      try { await m.clearCircles(); } catch (_) {}
+      try { await m.clearLines(); } catch (_) {}
+      try { await m.clearSymbols(); } catch (_) {}
+    }
+    _forget();
   }
 
   Future<void> setTrail(List<Pt> pts, {String color = '#F97316'}) async {
     final m = c;
-    if (m == null) return;
+    if (m == null || pts.length < 2) return;
     final geo = [for (final p in pts) LatLng(p.lat, p.lng)];
-    if (geo.length < 2) return;
     if (_trail == null) {
       _trail = await m.addLine(LineOptions(geometry: geo, lineColor: color, lineWidth: 5, lineOpacity: .9));
     } else {
@@ -35,11 +54,18 @@ class MapLayers {
     }
   }
 
+  Future<void> clearTrail() async {
+    final m = c;
+    if (m == null || _trail == null) return;
+    try { await m.removeLine(_trail!); } catch (_) {}
+    _trail = null;
+  }
+
   Future<void> setStart(Pt? p) async {
     final m = c;
     if (m == null) return;
     if (_start != null) {
-      await m.removeCircle(_start!);
+      try { await m.removeCircle(_start!); } catch (_) {}
       _start = null;
     }
     if (p == null) return;
@@ -70,11 +96,11 @@ class MapLayers {
     final m = c;
     if (m == null) return;
     if (_towers.isNotEmpty) {
-      await m.removeCircles(List.of(_towers));
+      try { await m.removeCircles(List.of(_towers)); } catch (_) {}
       _towers.clear();
     }
     if (list.isEmpty) return;
-    final added = await m.addCircles([
+    _towers.addAll(await m.addCircles([
       for (final t in list)
         CircleOptions(
             geometry: LatLng(t.lat, t.lng),
@@ -83,61 +109,140 @@ class MapLayers {
             circleStrokeColor: '#FFFFFF',
             circleStrokeWidth: 1.5,
             circleOpacity: .9),
-    ]);
-    _towers.addAll(added);
+    ]));
   }
 
   Future<void> setPins(List<Map<String, dynamic>> pins) async {
     final m = c;
     if (m == null) return;
     if (_pins.isNotEmpty) {
-      await m.removeSymbols(List.of(_pins));
+      try { await m.removeSymbols(List.of(_pins)); } catch (_) {}
       _pins.clear();
     }
-    for (final p in pins) {
-      _pins.add(await m.addSymbol(SymbolOptions(
-        geometry: LatLng((p['lat'] as num).toDouble(), (p['lng'] as num).toDouble()),
-        textField: '⛺ ${p['name']}',
-        textSize: 15,
-        textColor: '#111827',
-        textHaloColor: '#FFFFFF',
-        textHaloWidth: 2,
-        textOffset: const Offset(0, -1.2),
-      )));
+    if (_pinDots.isNotEmpty) {
+      try { await m.removeCircles(List.of(_pinDots)); } catch (_) {}
+      _pinDots.clear();
+    }
+    if (pins.isEmpty) return;
+    LatLng ll(Map<String, dynamic> p) => LatLng((p['lat'] as num).toDouble(), (p['lng'] as num).toDouble());
+    _pinDots.addAll(await m.addCircles([
+      for (final p in pins)
+        CircleOptions(
+            geometry: ll(p),
+            circleRadius: 8,
+            circleColor: '#F97316',
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 3),
+    ]));
+    _pins.addAll(await m.addSymbols([
+      for (final p in pins)
+        SymbolOptions(
+          geometry: ll(p),
+          textField: '${p['name']}',
+          textSize: 16,
+          textColor: '#7C2D12',
+          textHaloColor: '#FFFFFF',
+          textHaloWidth: 2,
+          textOffset: const Offset(0, 1.1),
+          textAnchor: 'top',
+          textFont: const ['Noto Sans Bold'],
+        ),
+    ]));
+  }
+
+  /// أسماء الوديان والفياض والرباض والطعوس والنفود
+  Future<void> setNames(List<NamedPlace> list) async {
+    final m = c;
+    if (m == null) return;
+    if (_names.isNotEmpty) {
+      try { await m.removeSymbols(List.of(_names)); } catch (_) {}
+      _names.clear();
+    }
+    if (_nameDots.isNotEmpty) {
+      try { await m.removeCircles(List.of(_nameDots)); } catch (_) {}
+      _nameDots.clear();
+    }
+    if (list.isEmpty) return;
+    _nameDots.addAll(await m.addCircles([
+      for (final p in list)
+        CircleOptions(
+            geometry: LatLng(p.lat, p.lng),
+            circleRadius: 4,
+            circleColor: p.color,
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 1),
+    ]));
+    _names.addAll(await m.addSymbols([
+      for (final p in list)
+        SymbolOptions(
+          geometry: LatLng(p.lat, p.lng),
+          textField: p.name,
+          textSize: 14,
+          textColor: p.color,
+          textHaloColor: '#FFFFFF',
+          textHaloWidth: 2,
+          textOffset: const Offset(0, 0.8),
+          textAnchor: 'top',
+          textFont: const ['Noto Sans Regular'],
+        ),
+    ]));
+  }
+
+  /// تبرز الدروب الترابية (من بيانات الخريطة نفسها)
+  Future<void> setTracks(bool on) async {
+    final m = c;
+    if (m == null) return;
+    try { await m.removeLayer('say-tracks'); } catch (_) {}
+    if (!on) return;
+    try {
+      await m.addLineLayer(
+        'openmaptiles',
+        'say-tracks',
+        const LineLayerProperties(lineColor: '#B45309', lineWidth: 2.8, lineOpacity: .95, lineDasharray: [2, 1.2]),
+        sourceLayer: 'transportation',
+        filter: ['==', 'class', 'track'],
+        minzoom: 7,
+      );
+    } catch (_) {
+      // الستلايت ما فيه بيانات طرق — عادي
     }
   }
 
   Future<void> goTo(double lat, double lng, {double zoom = 15}) async =>
       c?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(lat, lng), zoom));
+
+  /// يحرك الكاميرا بدون ما يغيّر الزوم (للتتبع)
+  Future<void> pan(double lat, double lng) async => c?.animateCamera(CameraUpdate.newLatLng(LatLng(lat, lng)));
 }
 
-/// زر اختيار ثيم الخريطة
-class ThemeButton extends StatelessWidget {
-  final String current;
-  final ValueChanged<String> onPick;
-  const ThemeButton({super.key, required this.current, required this.onPick});
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<String>(
-      tooltip: 'ثيم الخريطة',
-      icon: const Icon(Icons.layers, color: Colors.white),
-      onSelected: onPick,
-      itemBuilder: (_) => [
-        for (final e in MapThemes.all.entries)
-          CheckedPopupMenuItem(value: e.value, checked: e.value == current, child: Text(e.key)),
-      ],
-    );
+/// يحدّث أسماء البر الظاهرة. [fetch] = يحمّل الناقص من الإنترنت.
+Future<String?> refreshNames(MapLayers l, {bool fetch = false}) async {
+  final m = l.c;
+  if (m == null) return null;
+  final zoom = m.cameraPosition?.zoom ?? 0;
+  if (zoom < 8.5) {
+    await l.setNames([]);
+    return 'قرّب الخريطة أكثر عشان تظهر أسماء الوديان والطعوس';
   }
+  final b = await m.getVisibleRegion();
+  final s = b.southwest.latitude, w = b.southwest.longitude, n = b.northeast.latitude, e = b.northeast.longitude;
+  String? msg;
+  if (fetch) msg = await OsmNames.ensure(s, w, n, e);
+  await l.setNames(await OsmNames.inBounds(s, w, n, e));
+  return msg;
+}
+
+/// يحدّث الأبراج القريبة (بدون أي أسئلة؛ يشتغل بس إذا تنزلت)
+Future<void> refreshTowers(MapLayers l) async {
+  final m = l.c;
+  if (m == null || !await Towers.downloaded()) return;
+  final t = m.cameraPosition?.target;
+  if (t == null) return;
+  await l.setTowers(await Towers.around(t.latitude, t.longitude, 25));
 }
 
 /// تنزيل منطقة للاستخدام بدون نت
 Future<void> downloadOfflineArea(BuildContext context, MapLibreMapController c, String styleUrl) async {
-  if (styleUrl.trimLeft().startsWith('{')) {
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('طبقة «ستلايت حديث» تحتاج نت. اختر ثيم ثاني عشان تنزّل المنطقة')));
-    return;
-  }
   final b = await c.getVisibleRegion();
   final zoom = c.cameraPosition?.zoom ?? 10;
   if (!context.mounted) return;
@@ -179,7 +284,7 @@ Future<void> downloadOfflineArea(BuildContext context, MapLibreMapController c, 
           msg.value = 'جاري التنزيل… ${e.progress.round()}%';
         } else if (e is Success) {
           progress.value = 100;
-          msg.value = 'تم ✅ — هذي المنطقة تشتغل الحين بدون نت';
+          msg.value = 'تم ✅ — هذي المنطقة تشتغل الحين بدون نت (كل الثيمات)';
         } else if (e is Error) {
           msg.value = 'صار خطأ — تأكد من النت وجرب منطقة أصغر';
         }

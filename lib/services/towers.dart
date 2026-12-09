@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:http/http.dart' as http;
 
 import '../config.dart';
+import 'keys.dart';
 import 'store.dart';
 
 /// برج اتصالات (من قاعدة OpenCelliD المفتوحة — المواقع تقديرية)
@@ -47,11 +48,11 @@ class Towers {
 
   /// ينزّل أبراج السعودية مرة وحدة (يحتاج نت + مفتاح OpenCelliD مجاني)
   static Future<String> download() async {
-    if (Config.openCellIdToken.startsWith('YOUR')) {
-      return 'ضع مفتاح OpenCelliD في ملف config.dart أول';
+    if (!Keys.isSet(Keys.openCellId)) {
+      return 'أضف مفتاح OpenCelliD من «المزيد ← المفاتيح والإعدادات» أول';
     }
     final url = Uri.parse('https://opencellid.org/ocid/downloads'
-        '?token=${Config.openCellIdToken}&type=mcc&file=${Config.saudiMcc}.csv.gz');
+        '?token=${Keys.openCellId}&type=mcc&file=${Config.saudiMcc}.csv.gz');
     try {
       final r = await http.get(url).timeout(const Duration(minutes: 5));
       if (r.statusCode != 200 || r.bodyBytes.length < 100) return 'فشل التنزيل (${r.statusCode})';

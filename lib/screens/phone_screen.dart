@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
-import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,9 +11,14 @@ import 'package:url_launcher/url_launcher.dart';
 import '../config.dart';
 import '../services/beacon.dart';
 import '../services/cloud.dart';
+import '../services/keys.dart';
+import '../services/map_config.dart';
 import '../services/store.dart';
+import '../widgets/layers_sheet.dart';
+import '../widgets/map_controls.dart';
 import '../widgets/map_layers.dart';
 import '../widgets/ui.dart';
+import 'settings_screen.dart';
 
 /// شاشة الجوال: وين سيارتي؟
 class PhoneScreen extends StatefulWidget {
@@ -29,7 +33,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
   Cloud? cloud;
   String carId = '', carName = 'سيارتي';
   final layers = MapLayers();
-  String style = MapThemes.defaultUrl;
+  final cfg = MapConfig();
 
   Pt? car;
   int up = 0;
@@ -38,8 +42,10 @@ class _PhoneScreenState extends State<PhoneScreen> {
   Pt? guard;
   bool alarm = false;
   bool scanning = false;
-  Timer? poll;
+  Timer? poll, idleTimer;
   StreamSubscription? scanSub;
+  String _ovKey = '';
+  String? _lastMsg;
 
   @override
   void initState() {
@@ -49,17 +55,28 @@ class _PhoneScreenState extends State<PhoneScreen> {
 
   Future<void> _init() async {
     prefs = await SharedPreferences.getInstance();
-    style = prefs.getString('style') ?? style;
+    await cfg.load();
+    _ovKey = _key();
+    cfg.addListener(_onCfg);
     final pair = prefs.getString('pair');
     if (pair != null) _applyPair(jsonDecode(pair) as Map);
     setState(() => ready = true);
     await Permission.locationWhenInUse.request();
   }
 
+  String _key() => (cfg.overlays.toList()..sort()).join(',');
+
+  void _onCfg() {
+    final k = _key();
+    if (k == _ovKey) return;
+    _ovKey = k;
+    _redraw();
+  }
+
   void _applyPair(Map p) {
     carId = p['id'] as String;
     carName = (p['n'] as String?) ?? 'سيارتي';
-    cloud = Cloud((p['db'] as String?) ?? Config.firebaseUrl, carId);
+    cloud = Cloud((p['db'] as String?) ?? Keys.firebaseUrl, carId);
     poll?.cancel();
     poll = Timer.periodic(const Duration(seconds: 5), (_) => _pollLast());
     _pollLast();
@@ -68,7 +85,9 @@ class _PhoneScreenState extends State<PhoneScreen> {
   @override
   void dispose() {
     poll?.cancel();
+    idleTimer?.cancel();
     scanSub?.cancel();
+    cfg.removeListener(_onCfg);
     super.dispose();
   }
 
@@ -76,7 +95,6 @@ class _PhoneScreenState extends State<PhoneScreen> {
     final d = await cloud?.getLast();
     if (d == null || d['lat'] == null) return;
     final p = Pt.fromJson(d);
-    // لا نغطي على قراءة بلوتوث أحدث
     if (car != null && source == 'bt' && car!.t > p.t) return;
     car = p;
     up = (d['up'] as num?)?.toInt() ?? p.t;
@@ -84,9 +102,32 @@ class _PhoneScreenState extends State<PhoneScreen> {
     _draw();
   }
 
-  Future<void> _loadTrail() async {
-    final t = await cloud?.getTrail(const Duration(hours: 24)) ?? [];
-    await layers.setTrail(t, color: '#3B82F6');
+  Future<void> _redraw() async {
+    if (layers.c == null) return;
+    if (cfg.has('trail')) {
+      await layers.setTrail(await cloud?.getTrail(const Duration(hours: 24)) ?? [], color: '#3B82F6');
+    } else {
+      await layers.clearTrail();
+    }
+    await layers.setTracks(cfg.has('tracks'));
+    if (cfg.has('names')) {
+      await refreshNames(layers, fetch: false);
+    } else {
+      await layers.setNames([]);
+    }
+    _draw();
+  }
+
+  void _onIdle() {
+    idleTimer?.cancel();
+    idleTimer = Timer(const Duration(milliseconds: 800), () async {
+      if (!mounted || !cfg.has('names')) return;
+      final m = await refreshNames(layers, fetch: true);
+      if (m != null && m != _lastMsg && mounted) {
+        _lastMsg = m;
+        toast(context, m);
+      }
+    });
   }
 
   void _draw() {
@@ -137,7 +178,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
     }
   }
 
-  // ---------------- بلوتوث: موقع السيارة وهي قريبة
+  // ---------------- بلوتوث
   Future<void> _bluetooth() async {
     if (scanning) {
       await FlutterBluePlus.stopScan();
@@ -171,8 +212,8 @@ class _PhoneScreenState extends State<PhoneScreen> {
 
   Future<void> _goToCar() async {
     if (car == null) return;
-    final u = Uri.parse('https://www.google.com/maps/dir/?api=1&destination=${car!.lat},${car!.lng}');
-    await launchUrl(u, mode: LaunchMode.externalApplication);
+    await launchUrl(Uri.parse('https://www.google.com/maps/dir/?api=1&destination=${car!.lat},${car!.lng}'),
+        mode: LaunchMode.externalApplication);
   }
 
   String _ago() {
@@ -193,9 +234,33 @@ class _PhoneScreenState extends State<PhoneScreen> {
     return 'الشاشة مطفية • آخر موقع';
   }
 
+  void _mapSheet() => openSheet(
+        context,
+        'الخرائط والطبقات',
+        LayersSheet(
+          cfg: cfg,
+          overlays: const ['trail', 'names', 'tracks'],
+          onOffline: () {
+            final c = layers.c;
+            if (c == null) return;
+            if (!cfg.offlineOk) {
+              toast(context, 'تنزيل الخرائط بدون نت يكون من الثيمات (مو الستلايت)');
+              return;
+            }
+            Navigator.pop(context);
+            downloadOfflineArea(context, c, cfg.offlineUrl);
+          },
+          onKeys: () {
+            Navigator.pop(context);
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+          },
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     if (!ready) return const Scaffold(backgroundColor: kBg, body: Center(child: CircularProgressIndicator()));
+    final pad = MediaQuery.of(context).padding;
     if (cloud == null) {
       return Scaffold(
         backgroundColor: kBg,
@@ -208,11 +273,10 @@ class _PhoneScreenState extends State<PhoneScreen> {
               const Text('اربط جوالك بالسيارة',
                   style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.bold)),
               const SizedBox(height: 10),
-              const Text('افتح «سيارتي» على شاشة السيارة واضغط أيقونة الرمز، بعدين امسحه من هنا',
+              const Text('افتح «سيارتي» على شاشة السيارة ← المزيد ← ربط الجوال، وبعدين امسح الرمز من هنا',
                   textAlign: TextAlign.center, style: TextStyle(color: Color(0xFF94A3B8), fontSize: 16)),
               const SizedBox(height: 24),
-              FilledButton.icon(
-                  onPressed: _scanPair, icon: const Icon(Icons.camera_alt), label: const Text('امسح الرمز')),
+              FilledButton.icon(onPressed: _scanPair, icon: const Icon(Icons.camera_alt), label: const Text('امسح الرمز')),
             ]),
           ),
         ),
@@ -221,33 +285,21 @@ class _PhoneScreenState extends State<PhoneScreen> {
 
     return Scaffold(
       body: Stack(children: [
-        MapLibreMap(
-          styleString: style,
-          initialCameraPosition: const CameraPosition(target: LatLng(24.7136, 46.6753), zoom: 11),
-          onMapCreated: layers.attach,
-          onStyleLoadedCallback: () async {
-            await _loadTrail();
-            _draw();
-          },
-          myLocationEnabled: true,
-          compassEnabled: true,
+        SayMap(
+          cfg: cfg,
+          layers: layers,
+          myLocation: true,
+          onStyleReady: _redraw,
+          onIdle: _onIdle,
         ),
+        Positioned(top: pad.top + 10, left: 10, child: CompassButton(layers: layers)),
         Positioned(
-          top: MediaQuery.of(context).padding.top + 12,
-          left: 12,
-          right: 12,
+          top: pad.top + 10,
+          left: 88,
+          right: 10,
           child: GlassCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Expanded(
-                    child: Text(carName, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold))),
-                ThemeButton(
-                    current: style,
-                    onPick: (s) {
-                      setState(() => style = s);
-                      prefs.setString('style', s);
-                    }),
-              ]),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              Text(carName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
               StatusLine('🚗', _state()),
               StatusLine('🕒', 'آخر تحديث: ${_ago()}'),
               if (alarm)
@@ -261,29 +313,41 @@ class _PhoneScreenState extends State<PhoneScreen> {
           ),
         ),
         Positioned(
-          bottom: MediaQuery.of(context).padding.bottom + 16,
+          right: 10,
+          top: 0,
+          bottom: 0,
+          child: Center(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              ZoomButtons(layers: layers),
+              const SizedBox(height: 22),
+              SideBtn(
+                  icon: Icons.directions_car,
+                  tip: 'وين سيارتي',
+                  onTap: () {
+                    if (car != null) layers.goTo(car!.lat, car!.lng, zoom: 17);
+                  }),
+              const SizedBox(height: 10),
+              SideBtn(icon: Icons.layers, tip: 'الخرائط والطبقات', onTap: _mapSheet),
+            ]),
+          ),
+        ),
+        Positioned(
           left: 12,
           right: 12,
-          child: Wrap(alignment: WrapAlignment.center, spacing: 10, runSpacing: 10, children: [
-            BigButton(icon: Icons.directions_walk, label: 'ودّني لها', color: const Color(0xFF16A34A), active: true, onTap: _goToCar),
-            BigButton(
-                icon: Icons.center_focus_strong,
-                label: 'وين هي؟',
-                onTap: () {
-                  if (car != null) layers.goTo(car!.lat, car!.lng, zoom: 17);
-                }),
-            BigButton(icon: Icons.bluetooth_searching, label: scanning ? 'يدوّر…' : 'بلوتوث', active: scanning, onTap: _bluetooth),
-            BigButton(
-              icon: Icons.shield,
-              label: guard == null ? 'تنبيه الحركة' : 'التنبيه شغال',
-              active: guard != null,
-              color: Colors.red,
-              onTap: () => setState(() {
-                guard = guard == null ? car : null;
-                alarm = false;
+          bottom: pad.bottom + 46,
+          child: Center(
+            child: SayNavBar(items: [
+              NavItem(Icons.directions_walk, 'ودّني لها', _goToCar),
+              NavItem(scanning ? Icons.bluetooth_searching : Icons.bluetooth, scanning ? 'يدوّر…' : 'بلوتوث', _bluetooth),
+              NavItem(guard == null ? Icons.shield_outlined : Icons.shield, guard == null ? 'تنبيه الحركة' : 'التنبيه شغال', () {
+                setState(() {
+                  guard = guard == null ? car : null;
+                  alarm = false;
+                });
               }),
-            ),
-          ]),
+              NavItem(Icons.layers, 'الخرائط', _mapSheet),
+            ]),
+          ),
         ),
       ]),
     );

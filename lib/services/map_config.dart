@@ -1,0 +1,55 @@
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'theme_engine.dart';
+
+/// اختيارات المستخدم للخريطة: الثيم، صورة القمر، والطبقات (تنحفظ)
+class MapConfig extends ChangeNotifier {
+  String themeId = 'sand';
+  String baseId = 'theme'; // 'theme' = خريطة بثيم، غيره = ستلايت
+  Set<String> overlays = {'trail', 'pins', 'names'};
+  SharedPreferences? _p;
+
+  Future<void> load() async {
+    _p = await SharedPreferences.getInstance();
+    themeId = _p!.getString('map_theme') ?? themeId;
+    baseId = _p!.getString('map_base') ?? baseId;
+    final o = _p!.getStringList('map_overlays');
+    if (o != null) overlays = o.toSet();
+    notifyListeners();
+  }
+
+  void _save() {
+    _p?.setString('map_theme', themeId);
+    _p?.setString('map_base', baseId);
+    _p?.setStringList('map_overlays', overlays.toList());
+  }
+
+  bool has(String o) => overlays.contains(o);
+
+  void setTheme(String id) {
+    themeId = id;
+    baseId = 'theme';
+    _save();
+    notifyListeners();
+  }
+
+  void setBase(String id) {
+    baseId = id;
+    _save();
+    notifyListeners();
+  }
+
+  void setOverlay(String id, bool on) {
+    on ? overlays.add(id) : overlays.remove(id);
+    overlays = {...overlays};
+    _save();
+    notifyListeners();
+  }
+
+  Future<String> style() => baseId == 'theme' ? ThemeEngine.style(themeId) : BaseMaps.style(baseId);
+
+  /// الخرائط بدون نت تنزل من الأساس المفتوح (كل الثيمات تستفيد منه)
+  String get offlineUrl => ThemeEngine.baseUrl;
+  bool get offlineOk => baseId == 'theme';
+}

@@ -17,17 +17,17 @@
 
 > إذا طلعت ❌ حمراء: افتحها وصوّر الخطأ وأرسله لي.
 
-## 2) المفاتيح (كلها مجانية)، وتنحط في `lib/config.dart`
-تقدر تعدلها من GitHub نفسه: افتح الملف واضغط ✏️.
+## 2) المفاتيح (كلها مجانية) — تنحط من داخل التطبيق
+افتح التطبيق ← **المزيد ← المفاتيح والإعدادات**، والصق المفتاح، واضغط حفظ، ثم أغلق التطبيق وافتحه.
 
 | الإعداد | وش يشغّل | من وين |
 |---|---|---|
-| `firebaseUrl` | التتبع عن بعد (إلزامي) | console.firebase.google.com ← Realtime Database، وانسخ القواعد من `firebase-rules.json` |
-| `openCellIdToken` | أبراج الاتصالات | opencellid.org ← Register ← Access Token |
-| `mapTilerKey` | ستلايت عالي الدقة | cloud.maptiler.com ← API Keys |
-| `sentinelInstanceId` | ستلايت حديث (آخر 30 يوم) | dataspace.copernicus.eu ← Sentinel Hub ← Configuration، وفيها طبقة `TRUE_COLOR` |
+| Firebase | التتبع عن بعد (إلزامي له) | console.firebase.google.com ← Realtime Database، وانسخ القواعد من `firebase-rules.json` |
+| OpenCelliD | أبراج الاتصالات | opencellid.org ← Sign up ← Access Token |
+| MapTiler | ستلايت دقيق | cloud.maptiler.com ← API keys |
+| Sentinel Hub | ستلايت آخر 30 يوم | dataspace.copernicus.eu ← Sentinel Hub ← Configuration |
 
-بدون المفاتيح يشتغل التطبيق عادي بالخرائط العادية، والميزات اللي تحتاج مفتاحها ما تظهر.
+بدون المفاتيح يشتغل التطبيق عادي بالخرائط والثيمات وأسماء البر والستلايت (Esri).
 
 ## 3) التشغيل
 - **على الشاشة**: اختر «هذا جهاز السيارة»، ووافق على كل الصلاحيات، واختر **«السماح طوال الوقت»** للموقع.

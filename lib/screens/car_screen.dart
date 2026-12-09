@@ -4,17 +4,20 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
-import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../config.dart';
 import '../services/car_service.dart';
+import '../services/keys.dart';
+import '../services/map_config.dart';
 import '../services/store.dart';
 import '../services/towers.dart';
 import '../widgets/gnss_sheet.dart';
+import '../widgets/layers_sheet.dart';
+import '../widgets/map_controls.dart';
 import '../widgets/map_layers.dart';
 import '../widgets/ui.dart';
+import 'settings_screen.dart';
 
 /// شاشة جهاز السيارة (وتشتغل كذلك على جوال أندرويد في وضع «جهاز تتبع»)
 class CarScreen extends StatefulWidget {
@@ -25,18 +28,22 @@ class CarScreen extends StatefulWidget {
 
 class _CarScreenState extends State<CarScreen> {
   final layers = MapLayers();
-  String style = MapThemes.defaultUrl;
+  final cfg = MapConfig();
+  late SharedPreferences prefs;
   Map<String, dynamic> status = {};
   Pt? me;
   bool follow = true;
-  bool showTowers = false;
   bool backMode = false;
+  bool statusOpen = false;
+  bool ready = false;
   Pt? tripStart;
   List<Pt> trail = [];
   List<Map<String, dynamic>> pins = [];
   StreamSubscription? sub;
-  Timer? trailTimer;
-  late SharedPreferences prefs;
+  Timer? trailTimer, idleTimer;
+  String _ovKey = '';
+  String? _lastMsg;
+  bool _towerAsked = false;
 
   @override
   void initState() {
@@ -46,30 +53,69 @@ class _CarScreenState extends State<CarScreen> {
 
   Future<void> _init() async {
     prefs = await SharedPreferences.getInstance();
-    style = prefs.getString('style') ?? style;
+    await prefs.setString('db', Keys.firebaseUrl);
+    await cfg.load();
+    _ovKey = _key();
+    cfg.addListener(_onCfg);
     pins = (jsonDecode(prefs.getString('pins') ?? '[]') as List).cast<Map<String, dynamic>>();
     await CarService.start();
     sub = FlutterBackgroundService().on('status').listen((e) {
       if (e == null) return;
       final pos = e['pos'];
       setState(() {
-        status = e;
+        status = Map<String, dynamic>.from(e);
         if (pos is Map) me = Pt.fromJson(pos);
       });
       if (me != null) {
         layers.setCar(me!.lat, me!.lng, '#2563EB');
-        if (follow) layers.goTo(me!.lat, me!.lng, zoom: 16);
+        if (follow) layers.pan(me!.lat, me!.lng);
       }
     });
     trailTimer = Timer.periodic(const Duration(seconds: 10), (_) => _loadTrail());
-    if (mounted) setState(() {});
+    if (mounted) setState(() => ready = true);
   }
 
   @override
   void dispose() {
     sub?.cancel();
     trailTimer?.cancel();
+    idleTimer?.cancel();
+    cfg.removeListener(_onCfg);
     super.dispose();
+  }
+
+  String _key() => (cfg.overlays.toList()..sort()).join(',');
+
+  // ---------------------------------------------------------------- الطبقات
+  void _onCfg() {
+    final k = _key();
+    if (k == _ovKey) return; // تغيّر الثيم فقط: الخريطة تعيد الرسم بنفسها
+    final wasTowers = _ovKey.split(',').contains('towers');
+    _ovKey = k;
+    if (cfg.has('towers') && !wasTowers) {
+      _ensureTowers().then((_) => _redrawAll());
+    } else {
+      _redrawAll();
+    }
+  }
+
+  Future<void> _redrawAll() async {
+    if (layers.c == null) return;
+    await _loadTrail();
+    await layers.setPins(cfg.has('pins') ? pins : []);
+    if (me != null) await layers.setCar(me!.lat, me!.lng, '#2563EB');
+    if (backMode) await layers.setStart(tripStart);
+    await layers.setTracks(cfg.has('tracks'));
+    if (cfg.has('towers')) {
+      await refreshTowers(layers);
+    } else {
+      await layers.setTowers([]);
+    }
+    if (cfg.has('names')) {
+      await refreshNames(layers, fetch: false);
+    } else {
+      await layers.setNames([]);
+    }
   }
 
   Future<void> _loadTrail() async {
@@ -78,40 +124,61 @@ class _CarScreenState extends State<CarScreen> {
     final all = await FileStore.readAll(CarService.trailFile);
     trail = [for (final r in all) Pt.fromJson(r)].where((p) => p.t >= startT).toList();
     tripStart = trail.isEmpty ? null : trail.first;
-    await layers.setTrail(trail);
-    if (backMode) await layers.setStart(tripStart);
+    if (cfg.has('trail')) {
+      await layers.setTrail(trail);
+    } else {
+      await layers.clearTrail();
+    }
     if (mounted) setState(() {});
   }
 
-  Future<void> _redrawAll() async {
-    await _loadTrail();
-    await layers.setPins(pins);
-    if (me != null) await layers.setCar(me!.lat, me!.lng, '#2563EB');
-    if (showTowers) await _drawTowers();
+  void _onIdle() {
+    idleTimer?.cancel();
+    idleTimer = Timer(const Duration(milliseconds: 800), () async {
+      if (!mounted) return;
+      if (cfg.has('towers')) await refreshTowers(layers);
+      if (cfg.has('names')) {
+        final m = await refreshNames(layers, fetch: true);
+        if (m != null && m != _lastMsg && mounted) {
+          _lastMsg = m;
+          toast(context, m);
+        }
+      }
+    });
   }
 
-  Future<void> _drawTowers() async {
-    final m = layers.c;
-    if (m == null) return;
-    final center = m.cameraPosition?.target ?? (me != null ? LatLng(me!.lat, me!.lng) : null);
-    if (center == null) return;
-    if (!await Towers.downloaded()) {
-      if (!mounted) return;
-      final ok = await confirm(context, 'تنزيل أبراج الاتصالات',
-          'أول مرة نحتاج ننزّل مواقع أبراج السعودية (يحتاج نت مرة وحدة). نبدأ؟');
-      if (!ok) return;
-      if (mounted) toast(context, 'جاري التنزيل…');
-      final r = await Towers.download();
-      if (mounted) toast(context, r);
+  // ---------------------------------------------------------------- الأبراج (بدون نوافذ متكررة)
+  Future<void> _ensureTowers() async {
+    if (await Towers.downloaded()) return;
+    if (!mounted) return;
+    if (!Keys.isSet(Keys.openCellId)) {
+      cfg.setOverlay('towers', false);
+      final go = await confirm(context, 'مفتاح الأبراج ناقص',
+          'عشان تظهر أبراج الاتصالات نحتاج مفتاح OpenCelliD المجاني. تبي تضيفه الحين؟');
+      if (go && mounted) _openSettings();
+      return;
     }
-    await layers.setTowers(await Towers.around(center.latitude, center.longitude, 25));
+    if (_towerAsked) return;
+    _towerAsked = true;
+    final ok = await confirm(context, 'تنزيل أبراج الاتصالات',
+        'أول مرة نحتاج ننزّل مواقع أبراج السعودية (يحتاج نت مرة وحدة). نبدأ؟');
+    if (!ok) {
+      cfg.setOverlay('towers', false);
+      _towerAsked = false;
+      return;
+    }
+    if (mounted) toast(context, 'جاري تنزيل الأبراج… ممكن ياخذ دقيقة');
+    final r = await Towers.download();
+    if (mounted) toast(context, r);
+    if (!await Towers.downloaded()) cfg.setOverlay('towers', false);
+    _towerAsked = false;
   }
 
   Future<void> _nearestTower() async {
     if (me == null) return toast(context, 'ننتظر إشارة الـ GPS');
     if (!await Towers.downloaded()) {
-      setState(() => showTowers = true);
-      return _drawTowers();
+      cfg.setOverlay('towers', true); // يطلع سؤال التنزيل أو طلب المفتاح
+      return;
     }
     final t = await Towers.nearest(me!.lat, me!.lng);
     if (!mounted) return;
@@ -119,23 +186,60 @@ class _CarScreenState extends State<CarScreen> {
     final d = meters(me!.lat, me!.lng, t.lat, t.lng);
     final b = bearing(me!.lat, me!.lng, t.lat, t.lng);
     follow = false;
-    setState(() => showTowers = true);
-    await _drawTowers();
+    cfg.setOverlay('towers', true);
     await layers.goTo(t.lat, t.lng, zoom: 13);
     if (!mounted) return;
-    toast(context,
-        '📡 أقرب برج: ${t.operator} ${t.gen} — ${fmtDist(d)} باتجاه ${dirName(b)} (الموقع تقديري)',
-        long: true);
+    toast(context, '📡 أقرب برج: ${t.operator} ${t.gen} — ${fmtDist(d)} باتجاه ${dirName(b)} (الموقع تقديري)', long: true);
   }
 
+  // ---------------------------------------------------------------- الكشتات
   Future<void> _pin() async {
     if (me == null) return toast(context, 'ننتظر إشارة الـ GPS');
     final name = await ask(context, 'ثبّت الموقع', 'اسم المكان (مخيم، روضة، بئر…)');
     if (name == null || name.trim().isEmpty) return;
     pins.add({'name': name.trim(), 'lat': me!.lat, 'lng': me!.lng, 't': DateTime.now().millisecondsSinceEpoch});
     await prefs.setString('pins', jsonEncode(pins));
+    cfg.setOverlay('pins', true);
     await layers.setPins(pins);
     if (mounted) toast(context, 'انحفظ «${name.trim()}» ✅');
+  }
+
+  void _pinsList() {
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: const Text('كشتاتي'),
+          content: SizedBox(
+            width: 380,
+            child: pins.isEmpty
+                ? const Text('ما ثبّتت أي مكان للحين. اضغط «ثبّت كشتة» وأنت في المكان.')
+                : ListView(shrinkWrap: true, children: [
+                    for (var i = 0; i < pins.length; i++)
+                      ListTile(
+                        title: Text('${pins[i]['name']}'),
+                        leading: const Icon(Icons.place, color: kAccent),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          follow = false;
+                          layers.goTo((pins[i]['lat'] as num).toDouble(), (pins[i]['lng'] as num).toDouble(), zoom: 16);
+                        },
+                        trailing: IconButton(
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () async {
+                            pins.removeAt(i);
+                            await prefs.setString('pins', jsonEncode(pins));
+                            await layers.setPins(pins);
+                            setS(() {});
+                          },
+                        ),
+                      ),
+                  ]),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق'))],
+        ),
+      ),
+    );
   }
 
   Future<void> _newTrip() async {
@@ -145,24 +249,35 @@ class _CarScreenState extends State<CarScreen> {
     await _loadTrail();
   }
 
+  Future<void> _toggleBack() async {
+    setState(() => backMode = !backMode);
+    await layers.setStart(backMode ? tripStart : null);
+    if (backMode && tripStart == null && mounted) {
+      toast(context, 'ما فيه مسار مسجل للحين — امشِ شوي وبيتسجل تلقائياً');
+    }
+  }
+
+  void _openSettings() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+    if (mounted) setState(() {});
+  }
+
   void _showPairing() {
-    final data = jsonEncode({
-      'db': prefs.getString('db') ?? Config.firebaseUrl,
-      'id': prefs.getString('car_id'),
-      'n': prefs.getString('car_name') ?? 'سيارتي',
-    });
+    final data = jsonEncode({'db': Keys.firebaseUrl, 'id': prefs.getString('car_id'), 'n': prefs.getString('car_name') ?? 'سيارتي'});
     showDialog(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('ربط جوالك'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Text('افتح «سيارتي» في جوالك واختر «جوالي» ثم امسح الرمز'),
+          if (!Keys.isSet(Keys.firebaseUrl))
+            const Padding(
+              padding: EdgeInsets.only(bottom: 10),
+              child: Text('⚠️ رابط Firebase غير مضبوط — أضفه أول من المفاتيح والإعدادات',
+                  style: TextStyle(color: Colors.orangeAccent)),
+            ),
+          const Text('افتح «سيارتي» في جوالك واختر «هذا جوالي» ثم امسح الرمز'),
           const SizedBox(height: 12),
-          Container(
-            color: Colors.white,
-            padding: const EdgeInsets.all(8),
-            child: QrImageView(data: data, size: 260),
-          ),
+          Container(color: Colors.white, padding: const EdgeInsets.all(8), child: QrImageView(data: data, size: 260)),
           const SizedBox(height: 8),
           const Text('⚠️ لا تشارك هذا الرمز إلا مع اللي تثق فيهم', style: TextStyle(fontSize: 12)),
         ]),
@@ -170,114 +285,254 @@ class _CarScreenState extends State<CarScreen> {
     );
   }
 
+  // ---------------------------------------------------------------- النوافذ (التبويبات)
+  void _tripSheet() => openSheet(
+        context,
+        'الرحلة',
+        Wrap(spacing: 12, runSpacing: 12, children: [
+          ActionTile(
+              icon: Icons.my_location,
+              label: 'موقعي',
+              sub: 'يتبعك على الخريطة',
+              active: follow,
+              onTap: () {
+                Navigator.pop(context);
+                setState(() => follow = true);
+                if (me != null) layers.goTo(me!.lat, me!.lng, zoom: 16);
+              }),
+          ActionTile(
+              icon: Icons.u_turn_left,
+              label: 'رجّعني',
+              sub: 'سهم لنقطة البداية',
+              active: backMode,
+              color: const Color(0xFF16A34A),
+              onTap: () {
+                Navigator.pop(context);
+                _toggleBack();
+              }),
+          ActionTile(
+              icon: Icons.flag,
+              label: 'طلعة جديدة',
+              sub: 'تبدأ مسار جديد',
+              onTap: () {
+                Navigator.pop(context);
+                _newTrip();
+              }),
+        ]),
+      );
+
+  void _wildSheet() => openSheet(
+        context,
+        'البر والكشتات',
+        Wrap(spacing: 12, runSpacing: 12, children: [
+          ActionTile(
+              icon: Icons.add_location_alt,
+              label: 'ثبّت كشتة',
+              sub: 'احفظ مكانك الحين',
+              onTap: () {
+                Navigator.pop(context);
+                _pin();
+              }),
+          ActionTile(
+              icon: Icons.bookmarks,
+              label: 'كشتاتي',
+              sub: '${pins.length} مكان',
+              onTap: () {
+                Navigator.pop(context);
+                _pinsList();
+              }),
+          ActionTile(
+              icon: Icons.near_me,
+              label: 'أقرب برج',
+              sub: 'اتصالات وإنترنت',
+              onTap: () {
+                Navigator.pop(context);
+                _nearestTower();
+              }),
+          ActionTile(
+              icon: Icons.travel_explore,
+              label: 'حدّث الأسماء هنا',
+              sub: 'وديان • طعوس • رباض',
+              onTap: () async {
+                Navigator.pop(context);
+                cfg.setOverlay('names', true);
+                final m = await refreshNames(layers, fetch: true);
+                if (m != null && mounted) toast(context, m, long: true);
+              }),
+        ]),
+      );
+
+  void _mapSheet() => openSheet(
+        context,
+        'الخرائط والطبقات',
+        LayersSheet(
+          cfg: cfg,
+          overlays: const ['trail', 'pins', 'names', 'towers', 'tracks'],
+          onOffline: () {
+            final c = layers.c;
+            if (c == null) return;
+            if (!cfg.offlineOk) {
+              toast(context, 'تنزيل الخرائط بدون نت يكون من الثيمات (مو الستلايت). اختر ثيم ثم نزّل');
+              return;
+            }
+            Navigator.pop(context);
+            downloadOfflineArea(context, c, cfg.offlineUrl);
+          },
+          onKeys: () {
+            Navigator.pop(context);
+            _openSettings();
+          },
+        ),
+      );
+
+  void _moreSheet() => openSheet(
+        context,
+        'المزيد',
+        Wrap(spacing: 12, runSpacing: 12, children: [
+          ActionTile(
+              icon: Icons.satellite_alt,
+              label: 'الأقمار',
+              sub: 'GPS • GLONASS • Galileo • BeiDou',
+              onTap: () {
+                Navigator.pop(context);
+                GnssSheet.show(context, me?.acc);
+              }),
+          ActionTile(
+              icon: Icons.qr_code_2,
+              label: 'ربط الجوال',
+              sub: 'رمز QR',
+              onTap: () {
+                Navigator.pop(context);
+                _showPairing();
+              }),
+          ActionTile(
+              icon: Icons.key,
+              label: 'المفاتيح والإعدادات',
+              sub: 'Firebase • الأبراج • الستلايت',
+              onTap: () {
+                Navigator.pop(context);
+                _openSettings();
+              }),
+          ActionTile(
+              icon: Icons.info_outline,
+              label: 'حول',
+              sub: 'مصادر الخرائط',
+              onTap: () {
+                Navigator.pop(context);
+                showAboutDialog(
+                  context: context,
+                  applicationName: 'سيارتي',
+                  children: const [
+                    Text('الخرائط: © OpenStreetMap contributors عبر OpenFreeMap.\n'
+                        'الستلايت: Esri / MapTiler / Copernicus Sentinel.\n'
+                        'الأبراج: OpenCelliD (CC BY-SA 4.0).\n'
+                        'أسماء البر: OpenStreetMap (ODbL) عبر Overpass.'),
+                  ],
+                );
+              }),
+        ]),
+      );
+
+  // ---------------------------------------------------------------- الواجهة
+  Widget _statusCard(bool big) {
+    final gps = me == null ? 'ينتظر GPS' : 'GPS ${me!.acc} م';
+    final net = '${status['net'] ?? '—'}';
+    final netOk = net.startsWith('متصل');
+    final bt = '${status['bt'] ?? '—'}';
+    return GlassCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        InkWell(
+          onTap: () => setState(() => statusOpen = !statusOpen),
+          child: Row(children: [
+            Expanded(
+              child: Wrap(spacing: 8, runSpacing: 6, children: [
+                Chip2('🛰️ $gps', color: me == null ? Colors.orange : Colors.green),
+                Chip2(netOk ? '🌐 متصل' : '🌐 بدون نت', color: netOk ? Colors.green : Colors.grey),
+                Chip2(bt.startsWith('يبث') ? '📶 يبث' : '📶 —'),
+                if (me != null) Chip2('🚗 ${me!.spd} كم/س'),
+              ]),
+            ),
+            Icon(statusOpen ? Icons.expand_less : Icons.expand_more, color: Colors.white54),
+          ]),
+        ),
+        if (statusOpen) ...[
+          const SizedBox(height: 6),
+          StatusLine('🛰️', '${status['gps'] ?? 'ينتظر إشارة القمر الصناعي…'}'),
+          StatusLine('🌐', 'النت: $net'),
+          StatusLine('📶', 'بلوتوث: $bt'),
+        ],
+        if (backMode && me != null && tripStart != null) ...[
+          const Divider(color: Colors.white24),
+          BackGuide(from: me!, to: tripStart!),
+        ],
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final big = MediaQuery.of(context).size.shortestSide >= 500; // شاشة سيارة/تابلت
-    Pt? back = backMode ? tripStart : null;
+    final pad = MediaQuery.of(context).padding;
+    final big = MediaQuery.of(context).size.shortestSide >= 500;
+    if (!ready) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     return Scaffold(
       body: Stack(children: [
-        MapLibreMap(
-          styleString: style,
-          initialCameraPosition: const CameraPosition(target: LatLng(24.7136, 46.6753), zoom: 11),
-          onMapCreated: layers.attach,
-          onStyleLoadedCallback: _redrawAll,
-          onCameraIdle: () {
-            if (showTowers) _drawTowers();
+        SayMap(
+          cfg: cfg,
+          layers: layers,
+          onStyleReady: _redrawAll,
+          onUserMove: () {
+            if (follow) setState(() => follow = false);
           },
-          onMapClick: (_, __) => setState(() => follow = false),
-          compassEnabled: true,
-          attributionButtonPosition: AttributionButtonPosition.bottomLeft,
+          onIdle: _onIdle,
         ),
 
-        // ---------- بطاقة الحالة
+        // ---- أعلى: البوصلة + الحالة
+        Positioned(top: pad.top + 10, left: 10, child: CompassButton(layers: layers)),
         Positioned(
-          top: MediaQuery.of(context).padding.top + 12,
-          right: 12,
-          left: big ? null : 12,
-          child: GlassCard(
-            width: big ? 380 : null,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                const Expanded(
-                    child: Text('سيارتي', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold))),
-                ThemeButton(
-                    current: style,
-                    onPick: (s) {
-                      setState(() => style = s);
-                      prefs.setString('style', s);
-                    }),
-                IconButton(onPressed: _showPairing, icon: const Icon(Icons.qr_code_2, color: Colors.white)),
-              ]),
-              StatusLine('🛰️', status['gps'] ?? 'ينتظر إشارة القمر الصناعي…'),
-              StatusLine('🌐', 'النت: ${status['net'] ?? '—'}'),
-              StatusLine('📶', 'بلوتوث: ${status['bt'] ?? '—'}'),
-              if (me != null) StatusLine('🚗', 'السرعة: ${me!.spd} كم/س'),
-              if (back != null && me != null) ...[
-                const Divider(color: Colors.white24),
-                BackGuide(from: me!, to: back),
-              ],
+          top: pad.top + 10,
+          left: 88,
+          right: 10,
+          child: Align(
+            alignment: Alignment.topRight,
+            child: ConstrainedBox(constraints: BoxConstraints(maxWidth: big ? 520 : 600), child: _statusCard(big)),
+          ),
+        ),
+
+        // ---- جنب: زوم + موقعي + الطبقات
+        Positioned(
+          right: 10,
+          top: 0,
+          bottom: 0,
+          child: Center(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              ZoomButtons(layers: layers),
+              const SizedBox(height: 22),
+              SideBtn(
+                  icon: Icons.my_location,
+                  active: follow,
+                  tip: 'موقعي',
+                  onTap: () {
+                    setState(() => follow = true);
+                    if (me != null) layers.goTo(me!.lat, me!.lng, zoom: 16);
+                  }),
+              const SizedBox(height: 10),
+              SideBtn(icon: Icons.layers, tip: 'الخرائط والطبقات', onTap: _mapSheet),
             ]),
           ),
         ),
 
-        // ---------- الأزرار
+        // ---- أسفل: التبويبات
         Positioned(
-          bottom: MediaQuery.of(context).padding.bottom + 16,
           left: 12,
           right: 12,
-          child: Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              BigButton(
-                icon: Icons.my_location,
-                label: 'موقعي',
-                active: follow,
-                onTap: () {
-                  setState(() => follow = true);
-                  if (me != null) layers.goTo(me!.lat, me!.lng, zoom: 16);
-                },
-              ),
-              BigButton(
-                icon: Icons.u_turn_left,
-                label: 'رجّعني',
-                active: backMode,
-                color: const Color(0xFF16A34A),
-                onTap: () async {
-                  setState(() => backMode = !backMode);
-                  await layers.setStart(backMode ? tripStart : null);
-                  if (backMode && tripStart == null && mounted) {
-                    toast(context, 'ما فيه مسار مسجل للحين — امشِ شوي وبيتسجل تلقائياً');
-                  }
-                },
-              ),
-              BigButton(icon: Icons.add_location_alt, label: 'ثبّت كشتة', onTap: _pin),
-              BigButton(
-                icon: Icons.cell_tower,
-                label: 'الأبراج',
-                active: showTowers,
-                onTap: () async {
-                  setState(() => showTowers = !showTowers);
-                  if (showTowers) {
-                    await _drawTowers();
-                  } else {
-                    await layers.setTowers([]);
-                  }
-                },
-              ),
-              BigButton(icon: Icons.near_me, label: 'أقرب برج', onTap: _nearestTower),
-              BigButton(
-                icon: Icons.download_for_offline,
-                label: 'خريطة بدون نت',
-                onTap: () {
-                  final c = layers.c;
-                  if (c != null) downloadOfflineArea(context, c, style);
-                },
-              ),
-              BigButton(icon: Icons.satellite_alt, label: 'الأقمار', onTap: () => GnssSheet.show(context, me?.acc)),
-              BigButton(icon: Icons.flag, label: 'طلعة جديدة', onTap: _newTrip),
-            ],
+          bottom: pad.bottom + 46,
+          child: Center(
+            child: SayNavBar(items: [
+              NavItem(Icons.route, 'الرحلة', _tripSheet),
+              NavItem(Icons.terrain, 'البر', _wildSheet),
+              NavItem(Icons.layers, 'الخرائط', _mapSheet),
+              NavItem(Icons.apps, 'المزيد', _moreSheet),
+            ]),
           ),
         ),
       ]),
@@ -294,10 +549,7 @@ class BackGuide extends StatelessWidget {
     final d = meters(from.lat, from.lng, to.lat, to.lng);
     final b = bearing(from.lat, from.lng, to.lat, to.lng);
     return Row(children: [
-      Transform.rotate(
-        angle: b * pi / 180,
-        child: const Icon(Icons.navigation, color: Color(0xFF22C55E), size: 40),
-      ),
+      Transform.rotate(angle: b * pi / 180, child: const Icon(Icons.navigation, color: Color(0xFF22C55E), size: 40)),
       const SizedBox(width: 12),
       Expanded(
         child: Text('نقطة البداية: ${fmtDist(d)}\nباتجاه ${dirName(b)} — اتبع الخط البرتقالي',

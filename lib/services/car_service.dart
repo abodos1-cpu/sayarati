@@ -100,8 +100,9 @@ Future<void> onStart(ServiceInstance service) async {
         ),
       );
       bt = 'يبث';
-    } catch (_) {
-      bt = 'فشل البث (تأكد من صلاحية البلوتوث)';
+    } catch (e) {
+      final t = e.toString();
+      bt = 'فشل البث: ${t.length > 60 ? t.substring(0, 60) : t}';
     }
   }
 

@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'config.dart';
+import 'services/keys.dart';
 import 'screens/car_screen.dart';
 import 'screens/phone_screen.dart';
 import 'services/car_service.dart';
@@ -12,6 +12,7 @@ import 'widgets/ui.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Keys.load();
   final prefs = await SharedPreferences.getInstance();
   final mode = prefs.getString('mode');
   if (mode == 'car') await CarService.configure();
@@ -55,7 +56,7 @@ class ModePicker extends StatelessWidget {
         final id = List.generate(40, (_) => '0123456789abcdef'[r.nextInt(16)]).join();
         await prefs.setString('car_id', id);
       }
-      await prefs.setString('db', Config.firebaseUrl);
+      await prefs.setString('db', Keys.firebaseUrl);
       if (!context.mounted) return;
       final name = await ask(context, 'اسم السيارة', 'مثلاً: هافال H9');
       await prefs.setString('car_name', (name == null || name.trim().isEmpty) ? 'سيارتي' : name.trim());
