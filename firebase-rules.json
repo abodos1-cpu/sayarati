@@ -1,0 +1,12 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "cars": {
+      "$carId": {
+        ".read": "$carId.length >= 32",
+        ".write": "$carId.length >= 32"
+      }
+    }
+  }
+}
