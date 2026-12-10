@@ -27,6 +27,26 @@ jobs:
       - name: Create missing platform files
         run: flutter create . --platforms=android --org com.sayarati --project-name sayarati
 
+      # مكتبة التحديث الذاتي تحتاج desugaring: نفعّله في ملف Gradle المولّد
+      - name: Enable core library desugaring
+        run: |
+          python3 - <<'PY'
+          import os, re
+          kts = 'android/app/build.gradle.kts'
+          grv = 'android/app/build.gradle'
+          if os.path.exists(kts):
+              s = open(kts, encoding='utf-8').read()
+              s = s.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', 1)
+              s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+              open(kts, 'w', encoding='utf-8').write(s)
+          else:
+              s = open(grv, encoding='utf-8').read()
+              s = s.replace('compileOptions {', 'compileOptions {\n        coreLibraryDesugaringEnabled true', 1)
+              s += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
+              open(grv, 'w', encoding='utf-8').write(s)
+          PY
+          grep -n -i "desugar" android/app/build.gradle* || true
+
       - name: Get packages
         run: flutter pub get
 
