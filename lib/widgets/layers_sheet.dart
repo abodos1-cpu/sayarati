@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/map_config.dart';
 import '../services/theme_engine.dart';
 import 'ui.dart';
+import 'update_flow.dart';
 
 /// نافذة «الخرائط»: الثيمات، صور الأقمار، والطبقات
 class LayersSheet extends StatelessWidget {
@@ -85,6 +86,8 @@ class LayersSheet extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           IconButton.filledTonal(onPressed: onKeys, icon: const Icon(Icons.key), tooltip: 'المفاتيح'),
+          const SizedBox(width: 6),
+          IconButton.filledTonal(onPressed: () => showUpdateFlow(context), icon: const Icon(Icons.system_update), tooltip: 'تحديث التطبيق'),
         ]),
       ]),
     );
