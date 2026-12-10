@@ -1,9 +1,12 @@
-name: Build Sayarati APK
+name: Build and Release
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -27,10 +30,37 @@ jobs:
       - name: Get packages
         run: flutter pub get
 
+      # رقم البناء يزيد تلقائياً مع كل رفع، وبه يعرف التطبيق إن فيه نسخة أحدث
       - name: Build APK
-        run: flutter build apk --release
+        run: flutter build apk --release --build-number=${{ github.run_number }}
+
+      # توقيع ثابت: بدونه أندرويد يرفض التحديث فوق النسخة القديمة
+      - name: Sign APK
+        id: sign
+        uses: r0adkll/sign-android-release@v1
+        with:
+          releaseDirectory: build/app/outputs/flutter-apk
+          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
+          alias: ${{ secrets.ALIAS }}
+          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD }}
+          keyPassword: ${{ secrets.KEY_PASSWORD }}
+        env:
+          BUILD_TOOLS_VERSION: "34.0.0"
+
+      - name: Rename APK
+        run: cp "${{ steps.sign.outputs.signedReleaseFile }}" sayarati.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: sayarati-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: sayarati.apk
+
+      # ينشر النسخة كإصدار: التطبيق يفحصه ويحدّث نفسه منه
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: سيارتي v${{ github.run_number }}
+          body: ${{ github.event.head_commit.message }}
+          files: sayarati.apk
+          make_latest: true
