@@ -145,7 +145,7 @@ class MapLayers extends ChangeNotifier {
           textHaloWidth: 2,
           textOffset: const Offset(0, 1.1),
           textAnchor: 'top',
-          textFont: const ['Noto Sans Bold'],
+          fontNames: const ['Noto Sans Bold'],
         ),
     ]));
   }
@@ -183,7 +183,7 @@ class MapLayers extends ChangeNotifier {
           textHaloWidth: 2,
           textOffset: const Offset(0, 0.8),
           textAnchor: 'top',
-          textFont: const ['Noto Sans Regular'],
+          fontNames: const ['Noto Sans Regular'],
         ),
     ]));
   }
