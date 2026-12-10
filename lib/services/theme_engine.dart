@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'keys.dart';
 import 'store.dart';
@@ -15,7 +16,8 @@ class Palette {
 class SayTheme {
   final String id, name;
   final Palette p;
-  const SayTheme(this.id, this.name, this.p);
+  final bool relief; // تظليل تضاريس (جبال ووديان) من بيانات ارتفاعات مجانية
+  const SayTheme(this.id, this.name, this.p, {this.relief = false});
 }
 
 /// ثيمات «سيارتي»: نفس بيانات الخريطة المفتوحة (OpenStreetMap) بألوان مختلفة.
@@ -34,6 +36,9 @@ class ThemeEngine {
         Palette('#E9E1CF', '#9CC3D5', '#A9B98B', '#C5CFA1', '#E0CF9F', '#D8CDB4', '#F7EBD2', '#E3A857', '#B07A3A', '#4A3B2A', '#F3EBDA')),
     SayTheme('osmand', 'بر وجبال',
         Palette('#F4F1E8', '#8DB9E0', '#C8D7A8', '#D9E4B8', '#EFE3C0', '#E0D8C8', '#FFFFFF', '#F2D16B', '#BDB39A', '#3B2F6B', '#FFFFFF')),
+    SayTheme('relief', 'تضاريس',
+        Palette('#EFE9DA', '#8DB9E0', '#C3D3A0', '#D5E0B2', '#EADDB4', '#DDD3BE', '#FFFFFF', '#EFC96A', '#B8AC90', '#3A2B5C', '#FFFFFF'),
+        relief: true),
     SayTheme('clear', 'طريق واضح',
         Palette('#F4F4EE', '#5BA3E0', '#9BCB7A', '#BFE0A0', '#F0E2A8', '#E4E0D6', '#FFFFFF', '#FFB300', '#7A6A3A', '#000000', '#FFFFFF')),
   ];
@@ -49,7 +54,9 @@ class ThemeEngine {
       final r = await http.get(Uri.parse(baseUrl)).timeout(const Duration(seconds: 10));
       if (r.statusCode == 200) {
         final map = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
-        final out = jsonEncode(_apply(map, t.p));
+        final styled = _apply(map, t.p);
+        if (t.relief) _addRelief(styled);
+        final out = jsonEncode(styled);
         try {
           await (await FileStore.file(cache)).writeAsString(out);
         } catch (_) {}
@@ -67,6 +74,36 @@ class ThemeEngine {
   }
 
   static bool _has(String id, List<String> words) => words.any(id.contains);
+
+  /// يضيف تظليل تضاريس (يبين الجبال والشعاب والوديان) من بيانات ارتفاعات مجانية
+  static void _addRelief(Map<String, dynamic> style) {
+    try {
+      final sources = Map<String, dynamic>.from(style['sources'] as Map);
+      sources['say-dem'] = {
+        'type': 'raster-dem',
+        'tiles': ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+        'tileSize': 256,
+        'maxzoom': 14,
+        'encoding': 'terrarium',
+        'attribution': 'Terrain: Mapzen / AWS Terrain Tiles',
+      };
+      style['sources'] = sources;
+      final layers = style['layers'] as List;
+      var idx = layers.indexWhere((l) => l['type'] == 'line' || l['type'] == 'symbol');
+      if (idx < 0) idx = layers.length;
+      layers.insert(idx, {
+        'id': 'say-hillshade',
+        'type': 'hillshade',
+        'source': 'say-dem',
+        'paint': {
+          'hillshade-exaggeration': 0.65,
+          'hillshade-shadow-color': '#5A4A32',
+          'hillshade-highlight-color': '#FFFFFF',
+          'hillshade-accent-color': '#8A7A5A',
+        },
+      });
+    } catch (_) {}
+  }
 
   static Map<String, dynamic> _apply(Map<String, dynamic> style, Palette p) {
     try {
@@ -133,16 +170,61 @@ class ThemeEngine {
 class BaseMap {
   final String id, name, hint;
   final String? keyName; // null = ما يحتاج مفتاح
-  const BaseMap(this.id, this.name, this.hint, [this.keyName]);
+  final String? url; // للخرائط اللي يضيفها المستخدم
+  final int maxzoom;
+  const BaseMap(this.id, this.name, this.hint, [this.keyName, this.url, this.maxzoom = 19]);
+  bool get custom => url != null;
 }
 
 class BaseMaps {
-  static const list = <BaseMap>[
+  static const builtin = <BaseMap>[
     BaseMap('esri', 'ستلايت', 'بدون مفتاح'),
+    BaseMap('clarity', 'ستلايت Clarity', 'بدون مفتاح'),
+    BaseMap('eox', 'سنتينل-2 بدون سحب', 'بدون مفتاح'),
+    BaseMap('opentopo', 'طبوغرافي بخطوط كنتور', 'بدون مفتاح'),
+    BaseMap('nasa', 'ناسا آخر يوم', 'بدون مفتاح'),
     BaseMap('maptiler', 'ستلايت دقيق', 'يحتاج مفتاح MapTiler', 'maptiler'),
     BaseMap('hybrid', 'ستلايت + أسماء', 'يحتاج مفتاح MapTiler', 'maptiler'),
     BaseMap('sentinel', 'ستلايت آخر 30 يوم', 'يحتاج مفتاح Copernicus', 'sentinel'),
   ];
+
+  static List<BaseMap> custom = [];
+  static List<BaseMap> get list => [...builtin, ...custom];
+
+  static Future<void> loadCustom() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = jsonDecode(p.getString('custom_maps') ?? '[]') as List;
+      custom = [
+        for (final m in raw)
+          BaseMap('${m['id']}', '${m['name']}', 'خريطة أضفتها', null, '${m['url']}', (m['maxzoom'] as num?)?.toInt() ?? 19)
+      ];
+    } catch (_) {
+      custom = [];
+    }
+  }
+
+  static Future<void> _saveCustom() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString(
+        'custom_maps',
+        jsonEncode([
+          for (final b in custom) {'id': b.id, 'name': b.name, 'url': b.url, 'maxzoom': b.maxzoom}
+        ]));
+  }
+
+  /// يضيف خريطة: رابط صور فيه {z}/{x}/{y} أو رابط ستايل vector (style.json)
+  static Future<BaseMap> addCustom(String name, String url, {int maxzoom = 19}) async {
+    final b = BaseMap('c${DateTime.now().millisecondsSinceEpoch}', name, 'خريطة أضفتها', null, url, maxzoom);
+    custom = [...custom, b];
+    await _saveCustom();
+    return b;
+  }
+
+  static Future<void> removeCustom(String id) async {
+    custom = custom.where((b) => b.id != id).toList();
+    await _saveCustom();
+  }
 
   static bool available(BaseMap b) {
     if (b.keyName == null) return true;
@@ -163,7 +245,30 @@ class BaseMaps {
       });
 
   static Future<String> style(String id) async {
+    for (final b in custom) {
+      if (b.id == id) {
+        final u = b.url!;
+        if (u.contains('{z}')) return _raster(b.id, u.replaceAll('{s}', 'a'), b.name, maxzoom: b.maxzoom);
+        return u;
+      }
+    }
     switch (id) {
+      case 'clarity':
+        return _raster('clarity', 'https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+            'Esri, Maxar, Earthstar Geographics', maxzoom: 16);
+      case 'eox':
+        return _raster('eox', 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/{z}/{y}/{x}.jpg',
+            'Sentinel-2 cloudless by EOX (contains modified Copernicus Sentinel data 2023)', maxzoom: 14);
+      case 'opentopo':
+        return _raster('opentopo', 'https://tile.opentopomap.org/{z}/{x}/{y}.png',
+            '© OpenStreetMap contributors, SRTM | OpenTopoMap (CC-BY-SA)', maxzoom: 17);
+      case 'nasa':
+        final day = DateTime.now().toUtc().subtract(const Duration(days: 2)).toIso8601String().substring(0, 10);
+        return _raster(
+            'nasa',
+            'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/$day/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
+            'NASA GIBS / VIIRS $day',
+            maxzoom: 9);
       case 'maptiler':
         return 'https://api.maptiler.com/maps/satellite/style.json?key=${Keys.mapTiler}';
       case 'hybrid':

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../services/keys.dart';
 import '../services/map_config.dart';
 import '../services/theme_engine.dart';
 import 'ui.dart';
@@ -22,6 +23,50 @@ class LayersSheet extends StatelessWidget {
     'tracks': ('الدروب الترابية', 'تبرز الدروب والخطوط في البر'),
   };
 
+  Future<void> _askKey(BuildContext context, BaseMap b) async {
+    final name = b.keyName!;
+    final v = await ask(context, b.hint, 'الصق المفتاح هنا');
+    if (v == null || v.trim().isEmpty) return;
+    await Keys.set(name, v);
+    if (BaseMaps.available(b)) cfg.setBase(b.id);
+  }
+
+  Future<void> _addMap(BuildContext context) async {
+    final n = TextEditingController(), u = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('إضافة خريطة'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: n, decoration: const InputDecoration(hintText: 'الاسم (مثلاً: خريطة البر)')),
+          const SizedBox(height: 10),
+          TextField(
+              controller: u,
+              textDirection: TextDirection.ltr,
+              maxLines: 3,
+              decoration: const InputDecoration(hintText: 'https://…/{z}/{x}/{y}.png')),
+          const SizedBox(height: 8),
+          const Text(
+              'الصق رابط صور فيه {z} و{x} و{y}، أو رابط ستايل vector (style.json). تأكد إن المصدر يسمح باستخدامه. '
+              'للحذف لاحقاً: اضغط على الخريطة ضغطة طويلة.',
+              style: TextStyle(fontSize: 12)),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('إضافة')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final url = u.text.trim();
+    if (!url.startsWith('http')) {
+      if (context.mounted) toast(context, 'الرابط غير صحيح');
+      return;
+    }
+    final b = await BaseMaps.addCustom(n.text.trim().isEmpty ? 'خريطتي' : n.text.trim(), url);
+    cfg.setBase(b.id);
+  }
+
   Widget _h(String t) => Padding(
         padding: const EdgeInsets.only(top: 18, bottom: 10),
         child: Text(t, style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 14, fontWeight: FontWeight.w700)),
@@ -40,20 +85,35 @@ class LayersSheet extends StatelessWidget {
               _ThemeCard(t, cfg.baseId == 'theme' && cfg.themeId == t.id, () => cfg.setTheme(t.id)),
           ]),
         ),
-        _h('صور الأقمار الصناعية'),
+        _h('صور الأقمار والخرائط الإضافية'),
         Wrap(spacing: 10, runSpacing: 10, children: [
           for (final b in BaseMaps.list)
-            ChoiceChip(
-              selected: cfg.baseId == b.id,
-              label: Text(BaseMaps.available(b) ? b.name : '${b.name} 🔒'),
-              onSelected: (_) {
-                if (BaseMaps.available(b)) {
-                  cfg.setBase(b.id);
-                } else {
-                  toast(context, '${b.hint} — أضفه من «المزيد ← المفاتيح والإعدادات»', long: true);
-                }
-              },
+            GestureDetector(
+              onLongPress: b.custom
+                  ? () async {
+                      if (await confirm(context, 'حذف «${b.name}»؟', 'تنحذف من قائمتك.')) {
+                        await BaseMaps.removeCustom(b.id);
+                        cfg.setBase(cfg.baseId == b.id ? 'theme' : cfg.baseId);
+                      }
+                    }
+                  : null,
+              child: ChoiceChip(
+                selected: cfg.baseId == b.id,
+                label: Text(BaseMaps.available(b) ? b.name : '${b.name} 🔑'),
+                onSelected: (_) async {
+                  if (BaseMaps.available(b)) {
+                    cfg.setBase(b.id);
+                  } else {
+                    await _askKey(context, b);
+                  }
+                },
+              ),
             ),
+          ActionChip(
+            avatar: const Icon(Icons.add, size: 18),
+            label: const Text('إضافة خريطة'),
+            onPressed: () => _addMap(context),
+          ),
         ]),
         _h('الطبقات'),
         for (final o in overlays)
@@ -73,6 +133,8 @@ class LayersSheet extends StatelessWidget {
             _Dot('#15803D', 'روضة / رباض'),
             _Dot('#B45309', 'طعس'),
             _Dot('#C2410C', 'نفود'),
+            _Dot('#7C2D5B', 'جبل / هضبة'),
+            _Dot('#475569', 'لابة'),
           ]),
         ],
         const SizedBox(height: 18),

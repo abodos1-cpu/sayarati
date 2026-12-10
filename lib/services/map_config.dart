@@ -12,6 +12,7 @@ class MapConfig extends ChangeNotifier {
 
   Future<void> load() async {
     _p = await SharedPreferences.getInstance();
+    await BaseMaps.loadCustom();
     themeId = _p!.getString('map_theme') ?? themeId;
     baseId = _p!.getString('map_base') ?? baseId;
     final o = _p!.getStringList('map_overlays');
