@@ -17,6 +17,8 @@ import '../widgets/layers_sheet.dart';
 import '../widgets/map_controls.dart';
 import '../widgets/map_layers.dart';
 import '../widgets/ui.dart';
+import '../widgets/update_flow.dart';
+import '../services/updater.dart';
 import 'settings_screen.dart';
 
 /// شاشة جهاز السيارة (وتشتغل كذلك على جوال أندرويد في وضع «جهاز تتبع»)
@@ -73,6 +75,10 @@ class _CarScreenState extends State<CarScreen> {
     });
     trailTimer = Timer.periodic(const Duration(seconds: 10), (_) => _loadTrail());
     if (mounted) setState(() => ready = true);
+    // فحص هادي للتحديثات
+    Updater.check().then((u) {
+      if (u != null && mounted) toast(context, '🔔 فيه نسخة جديدة (${u.name}) — المزيد ← تحديث التطبيق', long: true);
+    }).catchError((_) {});
   }
 
   @override
@@ -414,6 +420,14 @@ class _CarScreenState extends State<CarScreen> {
                 _openSettings();
               }),
           ActionTile(
+              icon: Icons.system_update,
+              label: 'تحديث التطبيق',
+              sub: 'نزّل الجديد فوق القديم',
+              onTap: () {
+                Navigator.pop(context);
+                showUpdateFlow(context);
+              }),
+          ActionTile(
               icon: Icons.info_outline,
               label: 'حول',
               sub: 'مصادر الخرائط',
@@ -552,7 +566,7 @@ class BackGuide extends StatelessWidget {
       Transform.rotate(angle: b * pi / 180, child: const Icon(Icons.navigation, color: Color(0xFF22C55E), size: 40)),
       const SizedBox(width: 12),
       Expanded(
-        child: Text('نقطة البداية: ${fmtDist(d)}\nباتجاه ${dirName(b)} — اتبع الخط البرتقالي',
+        child: Text('نقطة البداية: ${fmtDist(d)}\nباتجاه ${dirName(b)} — اتبع الخط البرتقالي للرجوع',
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
       ),
     ]);
