@@ -32,6 +32,8 @@ class ThemeEngine {
         Palette('#EAF2DF', '#7BB8D6', '#6FAF6A', '#A8D08D', '#E6DDB5', '#D9E4C8', '#FFFFFF', '#F4D77B', '#BFCFA6', '#1F3D1F', '#F4FAEC')),
     SayTheme('topo', 'طبوغرافي',
         Palette('#E9E1CF', '#9CC3D5', '#A9B98B', '#C5CFA1', '#E0CF9F', '#D8CDB4', '#F7EBD2', '#E3A857', '#B07A3A', '#4A3B2A', '#F3EBDA')),
+    SayTheme('osmand', 'بر وجبال',
+        Palette('#F4F1E8', '#8DB9E0', '#C8D7A8', '#D9E4B8', '#EFE3C0', '#E0D8C8', '#FFFFFF', '#F2D16B', '#BDB39A', '#3B2F6B', '#FFFFFF')),
     SayTheme('clear', 'طريق واضح',
         Palette('#F4F4EE', '#5BA3E0', '#9BCB7A', '#BFE0A0', '#F0E2A8', '#E4E0D6', '#FFFFFF', '#FFB300', '#7A6A3A', '#000000', '#FFFFFF')),
   ];
@@ -74,7 +76,8 @@ class ThemeEngine {
         final id = (l['id'] as String).toLowerCase();
         final type = l['type'] as String;
         final paint = Map<String, dynamic>.from((l['paint'] as Map?) ?? {});
-        final layout = (l['layout'] as Map?) ?? {};
+        final layout = Map<String, dynamic>.from((l['layout'] as Map?) ?? {});
+        if (_has(id, ['peak'])) l['minzoom'] = 9; // أسماء الجبال تظهر من بدري
 
         if (type == 'background') {
           paint['background-color'] = p.land;
@@ -97,6 +100,8 @@ class ThemeEngine {
             // نتركها
           } else if (_has(id, ['casing'])) {
             paint['line-color'] = p.casing;
+          } else if (_has(id, ['track'])) {
+            paint['line-color'] = '#B45309'; // الدروب الترابية بني واضح
           } else if (_has(id, ['motorway', 'trunk', 'primary'])) {
             paint['line-color'] = p.roadMajor;
           } else if (_has(id, ['road', 'highway', 'secondary', 'tertiary', 'minor', 'service', 'path', 'track', 'bridge', 'tunnel'])) {
@@ -105,8 +110,17 @@ class ThemeEngine {
         } else if (type == 'symbol' && layout['text-field'] != null) {
           paint['text-color'] = p.label;
           paint['text-halo-color'] = p.halo;
+          // الأسماء بالعربي أولاً (شعاب، جبال، طرق…) وإلا الاسم المحلي
+          if (!_has(id, ['housenumber', 'shield', 'ref'])) {
+            layout['text-field'] = [
+              'coalesce',
+              ['get', 'name:ar'],
+              ['get', 'name']
+            ];
+          }
         }
         l['paint'] = paint;
+        l['layout'] = layout;
       }
     } catch (_) {
       // أي مشكلة: نرجع الستايل زي ما هو
@@ -168,7 +182,8 @@ class BaseMaps {
         return _raster(
             'esri',
             'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-            'Esri, Maxar, Earthstar Geographics');
+            'Esri, Maxar, Earthstar Geographics',
+            maxzoom: 15); // بعد هذا المستوى يكبّر الصورة بدل رسالة «لا توجد بيانات»
     }
   }
 }
