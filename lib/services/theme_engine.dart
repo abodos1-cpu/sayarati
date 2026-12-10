@@ -47,15 +47,17 @@ class ThemeEngine {
 
   /// يرجّع ستايل الخريطة (JSON) بألوان الثيم.
   /// إذا ما فيه نت يستخدم آخر نسخة محفوظة، وإذا ما فيه شي يرجع للثيم الأصلي.
-  static Future<String> style(String themeId) async {
+  static Future<String> style(String themeId, {Set<String> opts = const {}}) async {
     final t = byId(themeId);
-    final cache = 'style_${t.id}.json';
+    final tag = (opts.toList()..sort()).join('-');
+    final cache = 'style_${t.id}${tag.isEmpty ? '' : '_$tag'}.json';
     try {
       final r = await http.get(Uri.parse(baseUrl)).timeout(const Duration(seconds: 10));
       if (r.statusCode == 200) {
         final map = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
-        final styled = _apply(map, t.p);
-        if (t.relief) _addRelief(styled);
+        final styled = _apply(map, t.p, borders: opts.contains('borders'));
+        if (t.relief || opts.contains('relief')) _addRelief(styled);
+        if (opts.contains('contours')) _addContours(styled);
         final out = jsonEncode(styled);
         try {
           await (await FileStore.file(cache)).writeAsString(out);
@@ -105,7 +107,31 @@ class ThemeEngine {
     } catch (_) {}
   }
 
-  static Map<String, dynamic> _apply(Map<String, dynamic> style, Palette p) {
+  /// خطوط الكنتور: نمزج خريطة OpenTopoMap (فيها كنتور وتظليل) بشفافية فوق الثيم، والأسماء تبقى فوقها
+  static void _addContours(Map<String, dynamic> style) {
+    try {
+      final sources = Map<String, dynamic>.from(style['sources'] as Map);
+      sources['say-topo'] = {
+        'type': 'raster',
+        'tiles': ['https://tile.opentopomap.org/{z}/{x}/{y}.png'],
+        'tileSize': 256,
+        'maxzoom': 17,
+        'attribution': '© OpenStreetMap contributors, SRTM | OpenTopoMap (CC-BY-SA)',
+      };
+      style['sources'] = sources;
+      final layers = style['layers'] as List;
+      var idx = layers.indexWhere((l) => l['type'] == 'symbol');
+      if (idx < 0) idx = layers.length;
+      layers.insert(idx, {
+        'id': 'say-contours',
+        'type': 'raster',
+        'source': 'say-topo',
+        'paint': {'raster-opacity': 0.55},
+      });
+    } catch (_) {}
+  }
+
+  static Map<String, dynamic> _apply(Map<String, dynamic> style, Palette p, {bool borders = false}) {
     try {
       final layers = style['layers'] as List;
       for (final raw in layers) {
@@ -131,7 +157,11 @@ class ThemeEngine {
             paint['fill-color'] = p.sand;
           }
         } else if (type == 'line') {
-          if (_has(id, ['waterway', 'river', 'stream', 'canal'])) {
+          if (borders && _has(id, ['boundary'])) {
+            paint['line-color'] = '#7E22CE'; // الحدود بلون بنفسجي بارز
+            paint['line-width'] = 1.8;
+            paint['line-opacity'] = 0.9;
+          } else if (_has(id, ['waterway', 'river', 'stream', 'canal'])) {
             paint['line-color'] = p.water;
           } else if (_has(id, ['rail', 'aeroway', 'boundary', 'ferry', 'cablecar'])) {
             // نتركها
