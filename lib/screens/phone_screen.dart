@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:maplibre_gl/maplibre_gl.dart' show LatLng;
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -17,6 +18,7 @@ import '../services/store.dart';
 import '../widgets/layers_sheet.dart';
 import '../widgets/map_controls.dart';
 import '../widgets/map_layers.dart';
+import '../widgets/place_sheet.dart';
 import '../widgets/ui.dart';
 import 'settings_screen.dart';
 
@@ -46,6 +48,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
   StreamSubscription? scanSub;
   String _ovKey = '';
   String? _lastMsg;
+  List<Map<String, dynamic>> pins = [];
 
   @override
   void initState() {
@@ -56,6 +59,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
   Future<void> _init() async {
     prefs = await SharedPreferences.getInstance();
     await cfg.load();
+    pins = (jsonDecode(prefs.getString('pins') ?? '[]') as List).cast<Map<String, dynamic>>();
     _ovKey = _key();
     cfg.addListener(_onCfg);
     final pair = prefs.getString('pair');
@@ -110,6 +114,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
       await layers.clearTrail();
     }
     await layers.setTracks(cfg.has('tracks'));
+    await layers.setPins(cfg.has('pins') ? pins : []);
     if (cfg.has('names')) {
       await refreshNames(layers, fetch: false);
     } else {
@@ -210,6 +215,18 @@ class _PhoneScreenState extends State<PhoneScreen> {
     if (mounted) setState(() => scanning = false);
   }
 
+  Future<void> _longPress(LatLng ll) async {
+    await layers.setPicked(ll.latitude, ll.longitude);
+    if (!mounted) return;
+    await showPlaceSheet(context, ll.latitude, ll.longitude, onSave: (name) async {
+      pins.add({'name': name, 'lat': ll.latitude, 'lng': ll.longitude, 't': DateTime.now().millisecondsSinceEpoch});
+      await prefs.setString('pins', jsonEncode(pins));
+      cfg.setOverlay('pins', true);
+      await layers.setPins(pins);
+    });
+    await layers.setPicked(null, null);
+  }
+
   Future<void> _goToCar() async {
     if (car == null) return;
     await launchUrl(Uri.parse('https://www.google.com/maps/dir/?api=1&destination=${car!.lat},${car!.lng}'),
@@ -239,7 +256,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
         'الخرائط والطبقات',
         LayersSheet(
           cfg: cfg,
-          overlays: const ['trail', 'names', 'tracks'],
+          overlays: const ['trail', 'pins', 'names', 'tracks'],
           onOffline: () {
             final c = layers.c;
             if (c == null) return;
@@ -291,6 +308,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
           myLocation: true,
           onStyleReady: _redraw,
           onIdle: _onIdle,
+          onLongPress: _longPress,
         ),
         Positioned(top: pad.top + 10, left: 10, child: CompassButton(layers: layers)),
         Positioned(

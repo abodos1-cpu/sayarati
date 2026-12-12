@@ -212,10 +212,12 @@ class BaseMap {
 class BaseMaps {
   static const builtin = <BaseMap>[
     BaseMap('esri', 'ستلايت', 'بدون مفتاح'),
+    BaseMap('esrimax', 'ستلايت أقصى دقة', 'بدون مفتاح'),
     BaseMap('clarity', 'ستلايت Clarity', 'بدون مفتاح'),
-    BaseMap('eox', 'سنتينل-2 بدون سحب', 'بدون مفتاح'),
+    BaseMap('eox', 'سنتينل-2 (أحدث تجميع)', 'بدون مفتاح'),
     BaseMap('opentopo', 'طبوغرافي بخطوط كنتور', 'بدون مفتاح'),
     BaseMap('nasa', 'ناسا آخر يوم', 'بدون مفتاح'),
+    BaseMap('nasamodis', 'ناسا آخر يوم (MODIS)', 'بدون مفتاح'),
     BaseMap('maptiler', 'ستلايت دقيق', 'يحتاج مفتاح MapTiler', 'maptiler'),
     BaseMap('hybrid', 'ستلايت + أسماء', 'يحتاج مفتاح MapTiler', 'maptiler'),
     BaseMap('sentinel', 'ستلايت آخر 30 يوم', 'يحتاج مفتاح Copernicus', 'sentinel'),
@@ -266,14 +268,19 @@ class BaseMaps {
 
   static const _glyphs = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
 
-  static String _raster(String id, String tiles, String attribution, {int maxzoom = 19}) => jsonEncode({
+  static String _raster(String id, String tiles, String attribution, {int maxzoom = 19, int minzoom = 0}) => jsonEncode({
         'version': 8,
         'glyphs': _glyphs,
         'sources': {
-          id: {'type': 'raster', 'tiles': [tiles], 'tileSize': 256, 'maxzoom': maxzoom, 'attribution': attribution}
+          id: {'type': 'raster', 'tiles': [tiles], 'tileSize': 256, 'minzoom': minzoom, 'maxzoom': maxzoom, 'attribution': attribution}
         },
         'layers': [
-          {'id': id, 'type': 'raster', 'source': id}
+          {
+            'id': id,
+            'type': 'raster',
+            'source': id,
+            'paint': {'raster-resampling': 'linear', 'raster-fade-duration': 150}
+          }
         ],
       });
 
@@ -288,19 +295,21 @@ class BaseMaps {
     switch (id) {
       case 'clarity':
         return _raster('clarity', 'https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-            'Esri, Maxar, Earthstar Geographics', maxzoom: 16);
+            'Esri, Maxar, Earthstar Geographics', maxzoom: 17);
       case 'eox':
-        return _raster('eox', 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/g/{z}/{y}/{x}.jpg',
-            'Sentinel-2 cloudless by EOX (contains modified Copernicus Sentinel data 2023)', maxzoom: 14);
+        return _raster('eox', 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg',
+            'Sentinel-2 cloudless by EOX (contains modified Copernicus Sentinel data 2024)', maxzoom: 14);
       case 'opentopo':
         return _raster('opentopo', 'https://tile.opentopomap.org/{z}/{x}/{y}.png',
             '© OpenStreetMap contributors, SRTM | OpenTopoMap (CC-BY-SA)', maxzoom: 17);
       case 'nasa':
-        final day = DateTime.now().toUtc().subtract(const Duration(days: 2)).toIso8601String().substring(0, 10);
+      case 'nasamodis':
+        final day = DateTime.now().toUtc().subtract(const Duration(days: 1)).toIso8601String().substring(0, 10);
+        final layer = id == 'nasa' ? 'VIIRS_SNPP_CorrectedReflectance_TrueColor' : 'MODIS_Terra_CorrectedReflectance_TrueColor';
         return _raster(
-            'nasa',
-            'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/$day/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
-            'NASA GIBS / VIIRS $day',
+            id,
+            'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/$layer/default/$day/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
+            'NASA GIBS $layer $day',
             maxzoom: 9);
       case 'maptiler':
         return 'https://api.maptiler.com/maps/satellite/style.json?key=${Keys.mapTiler}';
@@ -315,13 +324,19 @@ class BaseMaps {
             '&FORMAT=image/jpeg&TILEMATRIXSET=PopularWebMercator256'
             '&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&MAXCC=20&TIME=${d(from)}/${d(to)}';
         return _raster('s2', tiles, 'Copernicus Sentinel-2 ${d(from)} → ${d(to)}', maxzoom: 16);
+      case 'esrimax':
+        return _raster(
+            'esrimax',
+            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+            'Esri, Maxar, Earthstar Geographics',
+            maxzoom: 19); // أقصى دقة؛ بعض مناطق البر ما فيها صور بهالمستوى فتظهر «لا توجد بيانات»
       case 'esri':
       default:
         return _raster(
             'esri',
             'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
             'Esri, Maxar, Earthstar Geographics',
-            maxzoom: 15); // بعد هذا المستوى يكبّر الصورة بدل رسالة «لا توجد بيانات»
+            maxzoom: 17); // بعده يكبّر الصورة بدل رسالة «لا توجد بيانات»
     }
   }
 }

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:maplibre_gl/maplibre_gl.dart' show LatLng;
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,6 +17,7 @@ import '../widgets/gnss_sheet.dart';
 import '../widgets/layers_sheet.dart';
 import '../widgets/map_controls.dart';
 import '../widgets/map_layers.dart';
+import '../widgets/place_sheet.dart';
 import '../widgets/ui.dart';
 import '../widgets/update_flow.dart';
 import '../services/updater.dart';
@@ -208,6 +210,18 @@ class _CarScreenState extends State<CarScreen> {
     cfg.setOverlay('pins', true);
     await layers.setPins(pins);
     if (mounted) toast(context, 'انحفظ «${name.trim()}» ✅');
+  }
+
+  Future<void> _longPress(LatLng ll) async {
+    await layers.setPicked(ll.latitude, ll.longitude);
+    if (!mounted) return;
+    await showPlaceSheet(context, ll.latitude, ll.longitude, from: me, onSave: (name) async {
+      pins.add({'name': name, 'lat': ll.latitude, 'lng': ll.longitude, 't': DateTime.now().millisecondsSinceEpoch});
+      await prefs.setString('pins', jsonEncode(pins));
+      cfg.setOverlay('pins', true);
+      await layers.setPins(pins);
+    });
+    await layers.setPicked(null, null);
   }
 
   void _pinsList() {
@@ -498,6 +512,7 @@ class _CarScreenState extends State<CarScreen> {
             if (follow) setState(() => follow = false);
           },
           onIdle: _onIdle,
+          onLongPress: _longPress,
         ),
 
         // ---- أعلى: البوصلة + الحالة
@@ -566,7 +581,7 @@ class BackGuide extends StatelessWidget {
       Transform.rotate(angle: b * pi / 180, child: const Icon(Icons.navigation, color: Color(0xFF22C55E), size: 40)),
       const SizedBox(width: 12),
       Expanded(
-        child: Text('نقطة البداية: ${fmtDist(d)}\nباتجاه ${dirName(b)} — اتبع الخط البرتقالي للرجوع',
+        child: Text('نقطة البداية: ${fmtDist(d)}\nباتجاه ${dirName(b)} — اتبع الخط البرتقالي',
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
       ),
     ]);
