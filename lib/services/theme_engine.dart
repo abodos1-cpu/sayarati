@@ -39,6 +39,9 @@ class ThemeEngine {
     SayTheme('relief', 'تضاريس',
         Palette('#EFE9DA', '#8DB9E0', '#C3D3A0', '#D5E0B2', '#EADDB4', '#DDD3BE', '#FFFFFF', '#EFC96A', '#B8AC90', '#3A2B5C', '#FFFFFF'),
         relief: true),
+    SayTheme('bar', 'البر والمسميات',
+        Palette('#EFE9DA', '#8DB9E0', '#C3D3A0', '#D5E0B2', '#EADDB4', '#DDD3BE', '#FFFFFF', '#EFC96A', '#B8AC90', '#3A2B5C', '#FFFFFF'),
+        relief: true),
     SayTheme('clear', 'طريق واضح',
         Palette('#F4F4EE', '#5BA3E0', '#9BCB7A', '#BFE0A0', '#F0E2A8', '#E4E0D6', '#FFFFFF', '#FFB300', '#7A6A3A', '#000000', '#FFFFFF')),
   ];

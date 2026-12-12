@@ -7,7 +7,7 @@ import 'theme_engine.dart';
 class MapConfig extends ChangeNotifier {
   String themeId = 'sand';
   String baseId = 'theme'; // 'theme' = خريطة بثيم، غيره = ستلايت
-  Set<String> overlays = {'trail', 'pins', 'names'};
+  Set<String> overlays = {'trail', 'pins'};
   SharedPreferences? _p;
 
   Future<void> load() async {
@@ -15,7 +15,7 @@ class MapConfig extends ChangeNotifier {
     await BaseMaps.loadCustom();
     themeId = _p!.getString('map_theme') ?? themeId;
     baseId = _p!.getString('map_base') ?? baseId;
-    final o = _p!.getStringList('map_overlays');
+    final o = _p!.getStringList('map_overlays_v2');
     if (o != null) overlays = o.toSet();
     notifyListeners();
   }
@@ -23,7 +23,7 @@ class MapConfig extends ChangeNotifier {
   void _save() {
     _p?.setString('map_theme', themeId);
     _p?.setString('map_base', baseId);
-    _p?.setStringList('map_overlays', overlays.toList());
+    _p?.setStringList('map_overlays_v2', overlays.toList());
   }
 
   bool has(String o) => overlays.contains(o);
@@ -31,6 +31,8 @@ class MapConfig extends ChangeNotifier {
   void setTheme(String id) {
     themeId = id;
     baseId = 'theme';
+    // مسميات البر (وديان/جبال/نفود) مربوطة بثيم «البر والمسميات» فقط
+    overlays = id == 'bar' ? {...overlays, 'names'} : ({...overlays}..remove('names'));
     _save();
     notifyListeners();
   }

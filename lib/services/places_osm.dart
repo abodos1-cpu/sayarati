@@ -32,7 +32,7 @@ class NamedPlace {
 /// مرة وحدة لكل مربع 55 كم تقريباً، وبعدها تشتغل بدون نت.
 /// ⚠️ تغطية الأسماء تعتمد على اللي كتبه الناس في OpenStreetMap، وبعض المناطق ناقصة.
 class OsmNames {
-  static const _file = 'names_cache.jsonl';
+  static const _file = 'names_cache2.jsonl';
   static const _endpoint = 'https://overpass-api.de/api/interpreter';
   static const _cell = 0.5;
   static const _re = '^(ال)?(وادي|شعيب|شعيبات|فياض|فيضة|روضة|رباض|رياض|طعس|طعوس|نفود|عرق|جبل|جبال|لابة|قاع|قدير|كهف|ثنية|هضبة|حرة|خشم)';
@@ -47,13 +47,24 @@ class OsmNames {
     if (s.startsWith('جبل') || s.startsWith('جبال') || s.startsWith('هضبة') || s.startsWith('خشم') ||
         s.startsWith('ثنية') || s.startsWith('كهف')) return 'jabal';
     if (s.startsWith('لابة') || s.startsWith('حرة')) return 'laba';
-    if (tags['natural'] == 'peak' || tags['natural'] == 'ridge' || tags['natural'] == 'cave_entrance' || tags['natural'] == 'saddle') return 'jabal';
+    if (tags['natural'] == 'peak' || tags['natural'] == 'ridge' || tags['natural'] == 'cave_entrance' || tags['natural'] == 'saddle' || tags['natural'] == 'plateau' || tags['natural'] == 'escarpment') return 'jabal';
     if (s.startsWith('روضة') || s.startsWith('رباض') || s.startsWith('رياض')) return 'rawda';
     if (s.startsWith('طعس') || s.startsWith('طعوس')) return 'ta3s';
     if (s.startsWith('نفود') || s.startsWith('عرق')) return 'nafud';
     if (tags['waterway'] == 'wadi' || tags['natural'] == 'valley') return 'wadi';
     if (tags['natural'] == 'sand' || tags['natural'] == 'dune_field') return 'nafud';
     return 'other';
+  }
+
+  /// نستبعد أي شيء هو شارع/مبنى/حي/محل حتى لو اسمه يبدأ بـ«وادي» أو «جبل»
+  static bool _bad(Map tags) {
+    const keys = ['highway', 'building', 'amenity', 'shop', 'landuse', 'railway', 'leisure', 'tourism', 'office', 'boundary', 'man_made', 'public_transport', 'aeroway'];
+    for (final k in keys) {
+      if (tags.containsKey(k)) return true;
+    }
+    final pl = tags['place'];
+    if (pl != null && pl != 'locality') return true;
+    return false;
   }
 
   static Future<List<NamedPlace>> _load() async {
@@ -72,10 +83,12 @@ class OsmNames {
   static Future<int?> _fetchCell(int i, int j) async {
     final s = i * _cell, w = j * _cell, n = s + _cell, e = w + _cell;
     final bb = '($s,$w,$n,$e)';
+    // دقة أعلى: نجيب بس المعالم الطبيعية أو المواقع (locality) — مو الشوارع والأحياء والمحلات
     final q = '[out:json][timeout:40];('
-        'nwr["name"~"$_re"]$bb;'
         'nwr["waterway"="wadi"]["name"]$bb;'
-        'nwr["natural"~"^(valley|sand|dune_field|peak|ridge|cave_entrance|saddle)\$"]["name"]$bb;'
+        'nwr["natural"~"^(valley|sand|dune_field|peak|ridge|cave_entrance|saddle|plateau|rock|cliff|escarpment)\$"]["name"]$bb;'
+        'nwr["place"="locality"]["name"~"$_re"]$bb;'
+        'nwr["natural"]["name"~"$_re"]$bb;'
         ');out center 1500;';
     try {
       final r = await http
@@ -92,6 +105,7 @@ class OsmNames {
         final tags = (m['tags'] as Map?) ?? {};
         final name = (tags['name:ar'] ?? tags['name'])?.toString();
         if (name == null || name.trim().isEmpty) continue;
+        if (_bad(tags)) continue;
         double? lat, lng;
         if (m['lat'] != null) {
           lat = (m['lat'] as num).toDouble();
@@ -122,7 +136,7 @@ class OsmNames {
     final j0 = (w / _cell).floor(), j1 = (e / _cell).floor();
     if ((i1 - i0 + 1) * (j1 - j0 + 1) > 9) return 'قرّب الخريطة أكثر عشان نحمّل أسماء المنطقة';
     final p = await SharedPreferences.getInstance();
-    final done = (p.getStringList('names_cells2') ?? []).toSet();
+    final done = (p.getStringList('names_cells3') ?? []).toSet();
     var fetched = 0, added = 0;
     var failed = false;
     for (var i = i0; i <= i1 && fetched < 4; i++) {
@@ -139,7 +153,7 @@ class OsmNames {
         }
       }
     }
-    await p.setStringList('names_cells2', done.toList());
+    await p.setStringList('names_cells3', done.toList());
     if (failed) return 'تعذّر تحميل أسماء المنطقة (تأكد من النت وجرب مرة ثانية)';
     if (fetched > 0 && added == 0) return 'ما لقينا أسماء مسجلة في هذي المنطقة على الخريطة المفتوحة';
     if (added > 0) return 'تم تحميل $added اسم (وديان، فياض، رباض، طعوس، نفود…)';
@@ -148,7 +162,7 @@ class OsmNames {
 
   static Future<List<NamedPlace>> inBounds(double s, double w, double n, double e, {int limit = 400}) async {
     final all = await _load();
-    final res = all.where((p) => p.lat >= s && p.lat <= n && p.lng >= w && p.lng <= e).toList();
+    final res = all.where((p) => p.kind != 'other' && p.lat >= s && p.lat <= n && p.lng >= w && p.lng <= e).toList();
     if (res.length > limit) {
       final cy = (s + n) / 2, cx = (w + e) / 2;
       res.sort((a, b) => ((a.lat - cy) * (a.lat - cy) + (a.lng - cx) * (a.lng - cx))
