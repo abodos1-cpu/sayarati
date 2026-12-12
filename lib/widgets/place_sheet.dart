@@ -12,6 +12,8 @@ Future<void> showPlaceSheet(
   double lng, {
   required Future<void> Function(String name) onSave,
   Pt? from,
+  String? title,
+  Future<void> Function()? onNavigate,
 }) {
   final t = '${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}';
   String? info;
@@ -21,12 +23,22 @@ Future<void> showPlaceSheet(
   }
   return openSheet(
     context,
-    'المكان المحدد',
+    title ?? 'المكان المحدد',
     Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('📍 $t', textDirection: TextDirection.ltr, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700)),
       if (info != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text(info, style: const TextStyle(color: Colors.white70, fontSize: 15))),
       const SizedBox(height: 14),
       Wrap(spacing: 10, runSpacing: 10, children: [
+      if (onNavigate != null)
+        ActionTile(
+            icon: Icons.alt_route,
+            label: 'ابدأ الملاحة',
+            sub: 'مسار وتعليمات بالعربي',
+            active: true,
+            onTap: () {
+              Navigator.pop(context);
+              onNavigate();
+            }),
       ActionTile(
           icon: Icons.add_location_alt,
           label: 'حفظ مكان جديد',
@@ -42,7 +54,7 @@ Future<void> showPlaceSheet(
           }),
       ActionTile(
           icon: Icons.navigation,
-          label: 'الذهاب إلى هنا',
+          label: onNavigate != null ? 'خرائط قوقل' : 'الذهاب إلى هنا',
           sub: 'يفتح الملاحة (خرائط قوقل) للمكان',
           onTap: () async {
             Navigator.pop(context);
