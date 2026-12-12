@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
 import '../services/map_config.dart';
@@ -36,7 +37,7 @@ class _SayMapState extends State<SayMap> {
   bool loaded = false;
   Timer? guard;
 
-  String _k() => '${widget.cfg.baseId}/${widget.cfg.themeId}';
+  String _k() => '${widget.cfg.baseId}/${widget.cfg.themeId}/${widget.cfg.styleKey}';
 
   @override
   void initState() {
@@ -74,23 +75,64 @@ class _SayMapState extends State<SayMap> {
     if (style == null) {
       return const ColoredBox(color: kBg, child: Center(child: CircularProgressIndicator()));
     }
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerMove: (_) => widget.onUserMove?.call(),
-      child: MapLibreMap(
-        styleString: style!,
-        initialCameraPosition: const CameraPosition(target: LatLng(24.7136, 46.6753), zoom: 11),
-        trackCameraPosition: true,
-        compassEnabled: false,
-        myLocationEnabled: widget.myLocation,
-        onMapCreated: widget.layers.attach,
-        onStyleLoadedCallback: () async {
-          loaded = true;
-          await widget.layers.clearAll();
-          await widget.onStyleReady();
-        },
-        onCameraIdle: widget.onIdle,
+    final pad = MediaQuery.of(context).padding;
+    return Stack(children: [
+      Positioned.fill(
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerMove: (_) => widget.onUserMove?.call(),
+          child: MapLibreMap(
+            styleString: style!,
+            initialCameraPosition: const CameraPosition(target: LatLng(24.7136, 46.6753), zoom: 11),
+            trackCameraPosition: true,
+            compassEnabled: false,
+            myLocationEnabled: widget.myLocation,
+            onMapCreated: widget.layers.attach,
+            onStyleLoadedCallback: () async {
+              loaded = true;
+              await widget.layers.clearAll();
+              await widget.onStyleReady();
+            },
+            onCameraIdle: widget.onIdle,
+          ),
+        ),
       ),
+      Positioned(left: 10, bottom: pad.bottom + 46 + 96, child: CoordsBadge(layers: widget.layers)),
+    ]);
+  }
+}
+
+/// إحداثيات الموقع الحالي (اضغطها تنسخ)
+class CoordsBadge extends StatelessWidget {
+  final MapLayers layers;
+  const CoordsBadge({super.key, required this.layers});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: layers,
+      builder: (_, __) {
+        final la = layers.carLat, lo = layers.carLng;
+        if (la == null || lo == null) return const SizedBox.shrink();
+        final t = '${la.toStringAsFixed(5)}, ${lo.toStringAsFixed(5)}';
+        return Material(
+          color: kCard,
+          borderRadius: BorderRadius.circular(14),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () {
+              Clipboard.setData(ClipboardData(text: t));
+              toast(context, 'اننسخت الإحداثيات: $t');
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Text('📍 $t',
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -161,7 +203,7 @@ class _Needle extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter old) => false;
 }
 
-/// أزرار الزوم + و −
+/// أزرار الزوم + و − و 3D
 class ZoomButtons extends StatelessWidget {
   final MapLayers layers;
   const ZoomButtons({super.key, required this.layers});
@@ -170,5 +212,17 @@ class ZoomButtons extends StatelessWidget {
         SideBtn(icon: Icons.add, tip: 'تقريب', onTap: () => layers.c?.animateCamera(CameraUpdate.zoomIn())),
         const SizedBox(height: 10),
         SideBtn(icon: Icons.remove, tip: 'تبعيد', onTap: () => layers.c?.animateCamera(CameraUpdate.zoomOut())),
+        const SizedBox(height: 10),
+        AnimatedBuilder(
+          animation: layers,
+          builder: (_, __) {
+            final on = (layers.c?.cameraPosition?.tilt ?? 0) > 5;
+            return SideBtn(
+                icon: Icons.view_in_ar,
+                tip: '3D',
+                active: on,
+                onTap: () => layers.c?.animateCamera(CameraUpdate.tiltTo(on ? 0 : 60)));
+          },
+        ),
       ]);
 }

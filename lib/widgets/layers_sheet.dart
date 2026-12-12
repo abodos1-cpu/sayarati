@@ -21,6 +21,9 @@ class LayersSheet extends StatelessWidget {
     'names': ('أسماء البر', 'وديان • فياض • رباض • طعوس • نفود'),
     'towers': ('أبراج الاتصالات', 'تحتاج مفتاح OpenCelliD'),
     'tracks': ('الدروب الترابية', 'تبرز الدروب والخطوط في البر'),
+    'relief': ('التضاريس', 'تظليل الجبال والأودية والمرتفعات'),
+    'contours': ('خطوط الكنتور', 'خطوط الارتفاع (من OpenTopoMap — تحتاج نت)'),
+    'borders': ('الحدود', 'حدود الدول والمناطق بلون بارز'),
   };
 
   Future<void> _askKey(BuildContext context, BaseMap b) async {
@@ -116,7 +119,7 @@ class LayersSheet extends StatelessWidget {
           ),
         ]),
         _h('الطبقات'),
-        for (final o in overlays)
+        for (final o in [...overlays, 'relief', 'contours', 'borders'])
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             activeColor: kAccent,

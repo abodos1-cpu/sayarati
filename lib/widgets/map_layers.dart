@@ -77,7 +77,12 @@ class MapLayers extends ChangeNotifier {
         circleStrokeWidth: 3));
   }
 
+  double? carLat, carLng; // آخر موقع للسيارة (يظهر كإحداثيات على الخريطة)
+
   Future<void> setCar(double lat, double lng, String color) async {
+    carLat = lat;
+    carLng = lng;
+    notifyListeners();
     final m = c;
     if (m == null) return;
     if (_car == null) {
