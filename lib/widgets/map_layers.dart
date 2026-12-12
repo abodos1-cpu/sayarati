@@ -9,7 +9,7 @@ import '../services/towers.dart';
 class MapLayers extends ChangeNotifier {
   MapLibreMapController? c;
   Line? _trail;
-  Circle? _car, _start;
+  Circle? _car, _start, _picked;
   final List<Circle> _towers = [], _pinDots = [], _nameDots = [];
   final List<Symbol> _pins = [], _names = [];
 
@@ -25,6 +25,7 @@ class MapLayers extends ChangeNotifier {
     _trail = null;
     _car = null;
     _start = null;
+    _picked = null;
     _towers.clear();
     _pinDots.clear();
     _nameDots.clear();
@@ -73,6 +74,23 @@ class MapLayers extends ChangeNotifier {
         geometry: LatLng(p.lat, p.lng),
         circleRadius: 9,
         circleColor: '#22C55E',
+        circleStrokeColor: '#FFFFFF',
+        circleStrokeWidth: 3));
+  }
+
+  /// علامة مؤقتة للمكان اللي ضغطت عليه ضغطة طويلة
+  Future<void> setPicked(double? lat, double? lng) async {
+    final m = c;
+    if (m == null) return;
+    if (_picked != null) {
+      try { await m.removeCircle(_picked!); } catch (_) {}
+      _picked = null;
+    }
+    if (lat == null || lng == null) return;
+    _picked = await m.addCircle(CircleOptions(
+        geometry: LatLng(lat, lng),
+        circleRadius: 10,
+        circleColor: '#EF4444',
         circleStrokeColor: '#FFFFFF',
         circleStrokeWidth: 3));
   }

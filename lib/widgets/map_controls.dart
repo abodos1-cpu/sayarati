@@ -17,6 +17,7 @@ class SayMap extends StatefulWidget {
   final Future<void> Function() onStyleReady;
   final VoidCallback? onUserMove;
   final VoidCallback? onIdle;
+  final void Function(LatLng)? onLongPress;
   final bool myLocation;
   const SayMap(
       {super.key,
@@ -25,6 +26,7 @@ class SayMap extends StatefulWidget {
       required this.onStyleReady,
       this.onUserMove,
       this.onIdle,
+      this.onLongPress,
       this.myLocation = false});
 
   @override
@@ -93,6 +95,7 @@ class _SayMapState extends State<SayMap> {
               await widget.layers.clearAll();
               await widget.onStyleReady();
             },
+            onMapLongClick: (_, ll) => widget.onLongPress?.call(ll),
             onCameraIdle: widget.onIdle,
           ),
         ),
