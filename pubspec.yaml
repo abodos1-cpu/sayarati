@@ -24,6 +24,7 @@ dependencies:
   url_launcher: ^6.3.0
   ota_update: ^7.0.0              # تنزيل وتثبيت التحديث من داخل التطبيق
   package_info_plus: ^8.0.0
+  flutter_tts: ^4.2.0             # صوت الملاحة وتنبيهات السرعة
 
 dev_dependencies:
   flutter_test:
