@@ -88,8 +88,9 @@ Future<void> onStart(ServiceInstance service) async {
     bt = 'غير متاح';
   }
 
+  var bleFailed = false; // الخدمة بالخلفية ما تقدر تبث على بعض الأجهزة، فتتولاها الواجهة
   Future<void> broadcast(Pt p) async {
-    if (!bleSupported || carId.isEmpty) return;
+    if (!bleSupported || carId.isEmpty || bleFailed) return;
     try {
       if (await ble.isAdvertising) await ble.stop();
       await ble.start(
@@ -101,8 +102,8 @@ Future<void> onStart(ServiceInstance service) async {
       );
       bt = 'يبث';
     } catch (e) {
-      final t = e.toString();
-      bt = 'فشل البث: ${t.length > 60 ? t.substring(0, 60) : t}';
+      bleFailed = true;
+      bt = 'يبث من الواجهة';
     }
   }
 
@@ -140,7 +141,7 @@ Future<void> onStart(ServiceInstance service) async {
     busy = true;
     try {
       if (db.contains('YOUR-PROJECT') || carId.isEmpty) {
-        net = 'Firebase غير مضبوط';
+        net = 'Firebase غير مضبوط — ضيف الرابط من المزيد ← المفاتيح';
       } else if (latest != null) {
         final now = DateTime.now().millisecondsSinceEpoch;
         final due = !latestSent || now - lastSentAt >= Config.parkedHeartbeatSeconds * 1000;

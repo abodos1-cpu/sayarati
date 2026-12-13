@@ -5,10 +5,13 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' show LatLng;
 import 'package:flutter_background_service/flutter_background_service.dart';
+import 'package:flutter_ble_peripheral/flutter_ble_peripheral.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/beacon.dart';
 import '../services/car_service.dart';
+import '../config.dart';
 import '../services/keys.dart';
 import '../services/map_config.dart';
 import '../services/store.dart';
@@ -78,6 +81,7 @@ class _CarScreenState extends State<CarScreen> {
         if (pos is Map) me = Pt.fromJson(pos);
       });
       if (me != null) {
+        _ble(me!);
         layers.setCar(me!.lat, me!.lng, '#2563EB');
         if (nav.active) nav.update(me!.lat, me!.lng);
         if (follow) layers.pan(me!.lat, me!.lng);
@@ -91,8 +95,43 @@ class _CarScreenState extends State<CarScreen> {
     }).catchError((_) {});
   }
 
+  // بث البلوتوث من الواجهة (أضمن من الخدمة بالخلفية)
+  final _bleP = FlutterBlePeripheral();
+  int _bleAt = 0;
+  bool _bleBusy = false, _bleDead = false;
+  String? _btUi;
+
+  Future<void> _ble(Pt p) async {
+    final id = prefs.getString('car_id') ?? '';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_bleDead || _bleBusy || id.isEmpty || now - _bleAt < 5000) return;
+    _bleBusy = true;
+    _bleAt = now;
+    try {
+      if (!await _bleP.isSupported) {
+        _bleDead = true;
+        _btUi = 'الشاشة ما تدعم البث';
+      } else {
+        if (await _bleP.isAdvertising) await _bleP.stop();
+        await _bleP.start(
+          advertiseData: AdvertiseData(
+            manufacturerId: Config.bleManufacturerId,
+            manufacturerData: Beacon.encode(id, p.lat, p.lng),
+            includeDeviceName: false,
+          ),
+        );
+        _btUi = 'يبث';
+      }
+    } catch (_) {
+      _btUi = 'البلوتوث مقفل — شغّله وأعطِ صلاحية «أجهزة قريبة»';
+    }
+    _bleBusy = false;
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    try { _bleP.stop(); } catch (_) {}
     sub?.cancel();
     trailTimer?.cancel();
     idleTimer?.cancel();
@@ -501,7 +540,6 @@ class _CarScreenState extends State<CarScreen> {
                   children: const [
                     Text('الخرائط: © OpenStreetMap contributors عبر OpenFreeMap.\n'
                         'الستلايت: Esri / MapTiler / Copernicus Sentinel.\n'
-                        'المسارات: OSRM • البحث: Photon.\n'
                         'الأبراج: OpenCelliD (CC BY-SA 4.0).\n'
                         'أسماء البر: OpenStreetMap (ODbL) عبر Overpass.'),
                   ],
@@ -515,7 +553,7 @@ class _CarScreenState extends State<CarScreen> {
     final gps = me == null ? 'ينتظر GPS' : 'GPS ${me!.acc} م';
     final net = '${status['net'] ?? '—'}';
     final netOk = net.startsWith('متصل');
-    final bt = '${status['bt'] ?? '—'}';
+    final bt = _btUi ?? '${status['bt'] ?? '—'}';
     return GlassCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
         InkWell(
