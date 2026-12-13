@@ -1,10 +1,11 @@
 /// ⚙️ القيم الافتراضية. الأسهل: تدخل المفاتيح من داخل التطبيق
 /// (المزيد ← المفاتيح والإعدادات) بدل ما تعدّل هذا الملف.
 class Config {
-  static const firebaseUrl = 'https://YOUR-PROJECT-default-rtdb.firebaseio.com';
-  static const openCellIdToken = 'YOUR-OPENCELLID-TOKEN';
-  static const mapTilerKey = 'YOUR-MAPTILER-KEY';
-  static const sentinelInstanceId = 'YOUR-SENTINEL-INSTANCE-ID';
+  // تُحقن وقت البناء من أسرار GitHub (--dart-define) فتشتغل عند كل المستخدمين بدون إدخال
+  static const firebaseUrl = String.fromEnvironment('FIREBASE_URL', defaultValue: 'https://YOUR-PROJECT-default-rtdb.firebaseio.com');
+  static const openCellIdToken = String.fromEnvironment('OPENCELLID_TOKEN', defaultValue: 'YOUR-OPENCELLID-TOKEN');
+  static const mapTilerKey = String.fromEnvironment('MAPTILER_KEY', defaultValue: 'YOUR-MAPTILER-KEY');
+  static const sentinelInstanceId = String.fromEnvironment('SENTINEL_ID', defaultValue: 'YOUR-SENTINEL-INSTANCE-ID');
 
   /// رمز دولة السعودية في شبكات الجوال
   static const saudiMcc = 420;
