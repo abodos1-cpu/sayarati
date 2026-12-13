@@ -37,5 +37,7 @@ class Updater {
     return UpdateInfo(build, tag, (d['body'] ?? '').toString().trim(), url);
   }
 
-  static Stream<OtaEvent> install(String url) => OtaUpdate().execute(url, destinationFilename: 'sayarati-update.apk');
+  /// اسم ملف فريد لكل نسخة: لا يعاد تثبيت ملف قديم محفوظ بالغلط
+  static Stream<OtaEvent> install(String url, int build) =>
+      OtaUpdate().execute(url, destinationFilename: 'sayarati-$build-${DateTime.now().millisecondsSinceEpoch}.apk');
 }
