@@ -4,8 +4,19 @@ import 'package:flutter/material.dart';
 
 import '../services/routing.dart';
 import '../services/store.dart';
+import '../services/voice.dart';
 import 'map_layers.dart';
 import 'ui.dart';
+
+/// إذا الوجهة بعيدة عن آخر نقطة بالطريق (طريق ترابي/بر) نمد خط مباشر لها
+NavRoute _ext(NavRoute r, Place to) {
+  final l = r.pts.last;
+  final d = meters(l[0], l[1], to.lat, to.lng);
+  if (d < 60) return r;
+  final pts = [...r.pts, [to.lat, to.lng]];
+  final cum = [...r.cum, r.cum.last + d];
+  return NavRoute(pts, cum, r.steps, r.distance + d, r.duration + d / 8);
+}
 
 /// الملاحة: يحسب المسار، يتابع موقعك، ويعطيك التعليمة الجاية
 class NavController extends ChangeNotifier {
@@ -20,6 +31,7 @@ class NavController extends ChangeNotifier {
   NavStep? next;
   double toNext = 0, remaining = 0;
   int _i = 0;
+  final Set<String> _said = {};
   DateTime _lastFetch = DateTime.fromMillisecondsSinceEpoch(0);
 
   bool get active => route != null;
@@ -35,13 +47,16 @@ class NavController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
-    route = r;
+    route = _ext(r, to);
     dest = to;
     arrived = false;
     _i = 0;
+    _said.clear();
+    Voice.load();
+    Voice.say('بدأت الملاحة');
     _lastFetch = DateTime.now();
-    await layers.setRoute(r.pts);
-    await layers.fitRoute(r.pts);
+    await layers.setRoute(route!.pts);
+    await layers.fitRoute(route!.pts);
     update(lat, lng);
     return true;
   }
@@ -80,7 +95,21 @@ class NavController extends ChangeNotifier {
         break;
       }
     }
+    final was = arrived;
     arrived = remaining < 40;
+    if (arrived && !was) Voice.say('وصلت إلى وجهتك');
+    final nx = next;
+    if (nx != null && !arrived) {
+      for (final th in [1000, 300, 80]) {
+        if (toNext <= th && toNext > th * 0.4) {
+          final key = '${nx.vi}_$th';
+          if (_said.add(key)) {
+            Voice.say(th == 80 ? nx.text : 'بعد ${th == 1000 ? 'كيلو' : '$th متر'}، ${nx.text}');
+          }
+          break;
+        }
+      }
+    }
     notifyListeners();
   }
 
@@ -90,9 +119,9 @@ class NavController extends ChangeNotifier {
     _lastFetch = DateTime.now();
     final r = await Osrm.route(lat, lng, to.lat, to.lng);
     if (r == null || route == null) return;
-    route = r;
+    route = _ext(r, to);
     _i = 0;
-    await layers.setRoute(r.pts);
+    await layers.setRoute(route!.pts);
     update(lat, lng);
   }
 
@@ -165,6 +194,13 @@ class NavBanner extends StatelessWidget {
                 Expanded(
                   child: Text('${nav.dest?.name ?? ''}\nالمتبقي ${fmtDist(nav.remaining)} • ${_eta(r, nav.remaining)}',
                       style: const TextStyle(color: Colors.white70, fontSize: 14)),
+                ),
+                ValueListenableBuilder<bool>(
+                  valueListenable: Voice.on,
+                  builder: (_, on, __) => IconButton(
+                    onPressed: Voice.toggle,
+                    icon: Icon(on ? Icons.volume_up : Icons.volume_off, color: Colors.white70),
+                  ),
                 ),
                 TextButton.icon(
                   onPressed: onStop,

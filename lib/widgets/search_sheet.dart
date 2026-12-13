@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../services/routing.dart';
@@ -25,10 +27,26 @@ class _SearchBodyState extends State<_SearchBody> {
   bool loading = false;
   String? msg;
 
-  Future<void> _text() async {
+  Timer? _deb;
+  int _seq = 0;
+
+  @override
+  void dispose() {
+    _deb?.cancel();
+    ctl.dispose();
+    super.dispose();
+  }
+
+  void _typing(String _) {
+    _deb?.cancel();
+    _deb = Timer(const Duration(milliseconds: 700), () => _text(hide: false));
+  }
+
+  Future<void> _text({bool hide = true}) async {
     final q = ctl.text.trim();
     if (q.length < 2) return;
-    FocusScope.of(context).unfocus();
+    final my = ++_seq;
+    if (hide) FocusScope.of(context).unfocus();
     setState(() {
       loading = true;
       msg = null;
@@ -36,7 +54,7 @@ class _SearchBodyState extends State<_SearchBody> {
     try {
       final o = await widget.origin();
       final r = await Geo.search(q, lat: o?.$1, lng: o?.$2);
-      if (!mounted) return;
+      if (!mounted || my != _seq) return;
       setState(() {
         results = r;
         msg = r.isEmpty ? 'ما لقينا «$q». جرب اسم ثاني أو اسم الحي/المدينة معه' : null;
@@ -44,7 +62,7 @@ class _SearchBodyState extends State<_SearchBody> {
     } catch (_) {
       if (mounted) setState(() => msg = 'تعذّر البحث — تأكد من النت');
     }
-    if (mounted) setState(() => loading = false);
+    if (mounted && my == _seq) setState(() => loading = false);
   }
 
   Future<void> _cat(Cat c) async {
@@ -80,6 +98,7 @@ class _SearchBodyState extends State<_SearchBody> {
         TextField(
           controller: ctl,
           textInputAction: TextInputAction.search,
+          onChanged: _typing,
           onSubmitted: (_) => _text(),
           decoration: InputDecoration(
             hintText: 'ابحث عن مكان أو حي أو مدينة…',

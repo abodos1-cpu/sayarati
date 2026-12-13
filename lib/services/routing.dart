@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
+import 'keys.dart';
 import 'store.dart';
 
 /// مكان (نتيجة بحث أو أقرب خدمة)
@@ -39,14 +40,88 @@ const _h = {'User-Agent': 'Sayarati/0.1'};
 /// بحث بالاسم (Photon على بيانات OpenStreetMap) ومحصور بالسعودية وما حولها
 class Geo {
   static Future<List<Place>> search(String q, {double? lat, double? lng}) async {
+    final qs = <String>{q};
+    final stripped = q.replaceFirst(RegExp(r'^\s*(حي|حى|مدينة|شارع)\s+'), '');
+    if (stripped != q && stripped.isNotEmpty) qs.add(stripped);
+    final futures = <Future<List<Place>>>[];
+    for (final t in qs) {
+      futures.add(_photon(t, lat, lng).catchError((_) => <Place>[]));
+      futures.add(_nominatim(t).catchError((_) => <Place>[]));
+      if (Keys.isSet(Keys.mapTiler)) futures.add(_maptiler(t, lat, lng).catchError((_) => <Place>[]));
+    }
+    final all = (await Future.wait(futures)).expand((e) => e).toList();
+    final seen = <String>{};
+    final out = <Place>[];
+    for (final p in all) {
+      final k = '${p.name}|${p.lat.toStringAsFixed(2)}|${p.lng.toStringAsFixed(2)}';
+      if (seen.add(k)) out.add(p);
+    }
+    if (lat != null && lng != null) {
+      out.sort((a, b) => meters(lat, lng, a.lat, a.lng).compareTo(meters(lat, lng, b.lat, b.lng)));
+    }
+    return out.take(15).toList();
+  }
+
+  static Future<List<Place>> _nominatim(String q) async {
+    final uri = Uri.https('nominatim.openstreetmap.org', '/search', {
+      'q': q,
+      'format': 'jsonv2',
+      'accept-language': 'ar',
+      'countrycodes': 'sa',
+      'addressdetails': '1',
+      'limit': '10',
+    });
+    final r = await http.get(uri, headers: _h).timeout(const Duration(seconds: 12));
+    if (r.statusCode != 200) return [];
+    final out = <Place>[];
+    for (final e in (jsonDecode(utf8.decode(r.bodyBytes)) as List)) {
+      final m = e as Map;
+      final a = (m['address'] as Map?) ?? {};
+      final name = (m['name'] ?? '').toString().isNotEmpty
+          ? m['name'].toString()
+          : (m['display_name'] ?? '').toString().split('،').first;
+      if (name.isEmpty) continue;
+      final sub = [a['suburb'] ?? a['neighbourhood'], a['city'] ?? a['town'] ?? a['village'], a['state']]
+          .where((x) => x != null && x.toString().isNotEmpty && x.toString() != name)
+          .map((x) => x.toString())
+          .join('، ');
+      out.add(Place(name, sub, double.parse('${m['lat']}'), double.parse('${m['lon']}')));
+    }
+    return out;
+  }
+
+  static Future<List<Place>> _maptiler(String q, double? lat, double? lng) async {
+    final uri = Uri.https('api.maptiler.com', '/geocoding/${Uri.encodeComponent(q)}.json', {
+      'key': Keys.mapTiler,
+      'language': 'ar',
+      'country': 'sa',
+      'limit': '8',
+      if (lat != null && lng != null) 'proximity': '$lng,$lat',
+    });
+    final r = await http.get(uri, headers: _h).timeout(const Duration(seconds: 12));
+    if (r.statusCode != 200) return [];
+    final out = <Place>[];
+    for (final f in ((jsonDecode(utf8.decode(r.bodyBytes)) as Map)['features'] as List? ?? [])) {
+      final c = (f['center'] as List?) ?? (f['geometry']?['coordinates'] as List?);
+      if (c == null || c.length < 2) continue;
+      final name = (f['text'] ?? '').toString();
+      if (name.isEmpty) continue;
+      final pn = (f['place_name'] ?? '').toString();
+      out.add(Place(name, pn.startsWith(name) ? pn.substring(name.length).replaceFirst(RegExp(r'^[,،\s]+'), '') : pn,
+          (c[1] as num).toDouble(), (c[0] as num).toDouble()));
+    }
+    return out;
+  }
+
+  static Future<List<Place>> _photon(String q, double? lat, double? lng) async {
     final uri = Uri.https('photon.komoot.io', '/api/', {
       'q': q,
       'limit': '10',
       'bbox': '34.4,16.2,55.8,32.3',
       if (lat != null && lng != null) ...{'lat': '$lat', 'lon': '$lng'},
     });
-    final r = await http.get(uri, headers: _h).timeout(const Duration(seconds: 15));
-    if (r.statusCode != 200) throw Exception('search ${r.statusCode}');
+    final r = await http.get(uri, headers: _h).timeout(const Duration(seconds: 12));
+    if (r.statusCode != 200) return [];
     final d = jsonDecode(utf8.decode(r.bodyBytes)) as Map;
     final out = <Place>[];
     for (final f in (d['features'] as List? ?? [])) {
