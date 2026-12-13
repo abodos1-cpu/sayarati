@@ -144,6 +144,10 @@ class ThemeEngine {
         final paint = Map<String, dynamic>.from((l['paint'] as Map?) ?? {});
         final layout = Map<String, dynamic>.from((l['layout'] as Map?) ?? {});
         if (_has(id, ['peak'])) l['minzoom'] = 9; // أسماء الجبال تظهر من بدري
+        if (_has(id, ['poi'])) {
+          final mz = l['minzoom']; // المعالم والخدمات تظهر من بدري
+          if (mz is num && mz > 13) l['minzoom'] = 13;
+        }
 
         if (type == 'background') {
           paint['background-color'] = p.land;

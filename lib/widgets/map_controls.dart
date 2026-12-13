@@ -8,6 +8,7 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import '../services/map_config.dart';
 import '../services/theme_engine.dart';
 import 'map_layers.dart';
+import 'speed_badge.dart';
 import 'ui.dart';
 
 /// الخريطة نفسها: تتغير تلقائياً مع الثيم، وتعيد رسم الطبقات بعد كل تغيير
@@ -45,12 +46,14 @@ class _SayMapState extends State<SayMap> {
   void initState() {
     super.initState();
     widget.cfg.addListener(_changed);
+    widget.layers.speed.start();
     _resolve();
   }
 
   @override
   void dispose() {
     widget.cfg.removeListener(_changed);
+    widget.layers.speed.stop();
     guard?.cancel();
     super.dispose();
   }
@@ -101,6 +104,7 @@ class _SayMapState extends State<SayMap> {
         ),
       ),
       Positioned(left: 10, bottom: pad.bottom + 46 + 96, child: CoordsBadge(layers: widget.layers)),
+      Positioned(left: 10, bottom: pad.bottom + 46 + 96 + 52, child: SpeedBadge(g: widget.layers.speed)),
     ]);
   }
 }
@@ -206,7 +210,7 @@ class _Needle extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter old) => false;
 }
 
-/// أزرار الزوم + و − و 3D
+/// أزرار الزوم + و −
 class ZoomButtons extends StatelessWidget {
   final MapLayers layers;
   const ZoomButtons({super.key, required this.layers});

@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
 import '../services/places_osm.dart';
+import '../services/speed.dart';
 import '../services/store.dart';
 import '../services/towers.dart';
 
 /// يرسم طبقات «سيارتي» فوق الخريطة: المسار، السيارة، الأبراج، الكشتات، الأسماء، الدروب
 class MapLayers extends ChangeNotifier {
   MapLibreMapController? c;
+  final SpeedGuard speed = SpeedGuard();
   Line? _trail, _route;
   List<List<double>>? _routePts;
   Circle? _car, _start, _picked;
