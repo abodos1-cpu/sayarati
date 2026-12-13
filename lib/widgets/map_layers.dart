@@ -8,7 +8,8 @@ import '../services/towers.dart';
 /// يرسم طبقات «سيارتي» فوق الخريطة: المسار، السيارة، الأبراج، الكشتات، الأسماء، الدروب
 class MapLayers extends ChangeNotifier {
   MapLibreMapController? c;
-  Line? _trail;
+  Line? _trail, _route;
+  List<List<double>>? _routePts;
   Circle? _car, _start, _picked;
   final List<Circle> _towers = [], _pinDots = [], _nameDots = [];
   final List<Symbol> _pins = [], _names = [];
@@ -23,6 +24,7 @@ class MapLayers extends ChangeNotifier {
 
   void _forget() {
     _trail = null;
+    _route = null;
     _car = null;
     _start = null;
     _picked = null;
@@ -42,6 +44,42 @@ class MapLayers extends ChangeNotifier {
       try { await m.clearSymbols(); } catch (_) {}
     }
     _forget();
+    if (_routePts != null) await _drawRoute();
+  }
+
+  Future<void> _drawRoute() async {
+    final m = c, p = _routePts;
+    if (m == null || p == null) return;
+    _route = await m.addLine(LineOptions(
+        geometry: [for (final q in p) LatLng(q[0], q[1])], lineColor: '#2563EB', lineWidth: 7, lineOpacity: .9));
+  }
+
+  /// مسار الملاحة (null = يمسحه)
+  Future<void> setRoute(List<List<double>>? pts) async {
+    final m = c;
+    if (m != null && _route != null) {
+      try { await m.removeLine(_route!); } catch (_) {}
+      _route = null;
+    }
+    _routePts = pts;
+    if (pts != null) await _drawRoute();
+  }
+
+  Future<void> fitRoute(List<List<double>> pts) async {
+    final m = c;
+    if (m == null || pts.isEmpty) return;
+    var s = 90.0, w = 180.0, n = -90.0, e = -180.0;
+    for (final q in pts) {
+      if (q[0] < s) s = q[0];
+      if (q[0] > n) n = q[0];
+      if (q[1] < w) w = q[1];
+      if (q[1] > e) e = q[1];
+    }
+    try {
+      await m.animateCamera(CameraUpdate.newLatLngBounds(
+          LatLngBounds(southwest: LatLng(s, w), northeast: LatLng(n, e)),
+          left: 60, right: 60, top: 150, bottom: 170));
+    } catch (_) {}
   }
 
   Future<void> setTrail(List<Pt> pts, {String color = '#F97316'}) async {

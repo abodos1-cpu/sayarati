@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' show LatLng;
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -18,7 +19,10 @@ import '../services/store.dart';
 import '../widgets/layers_sheet.dart';
 import '../widgets/map_controls.dart';
 import '../widgets/map_layers.dart';
+import '../services/routing.dart';
+import '../widgets/nav.dart';
 import '../widgets/place_sheet.dart';
+import '../widgets/search_sheet.dart';
 import '../widgets/ui.dart';
 import 'settings_screen.dart';
 
@@ -36,6 +40,8 @@ class _PhoneScreenState extends State<PhoneScreen> {
   String carId = '', carName = 'سيارتي';
   final layers = MapLayers();
   final cfg = MapConfig();
+  late final NavController nav = NavController(layers);
+  StreamSubscription<Position>? navSub;
 
   Pt? car;
   int up = 0;
@@ -62,6 +68,9 @@ class _PhoneScreenState extends State<PhoneScreen> {
     pins = (jsonDecode(prefs.getString('pins') ?? '[]') as List).cast<Map<String, dynamic>>();
     _ovKey = _key();
     cfg.addListener(_onCfg);
+    nav.addListener(() {
+      if (mounted) setState(() {});
+    });
     final pair = prefs.getString('pair');
     if (pair != null) _applyPair(jsonDecode(pair) as Map);
     setState(() => ready = true);
@@ -91,6 +100,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
     poll?.cancel();
     idleTimer?.cancel();
     scanSub?.cancel();
+    navSub?.cancel();
     cfg.removeListener(_onCfg);
     super.dispose();
   }
@@ -218,7 +228,9 @@ class _PhoneScreenState extends State<PhoneScreen> {
   Future<void> _longPress(LatLng ll) async {
     await layers.setPicked(ll.latitude, ll.longitude);
     if (!mounted) return;
-    await showPlaceSheet(context, ll.latitude, ll.longitude, onSave: (name) async {
+    await showPlaceSheet(context, ll.latitude, ll.longitude,
+        onNavigate: () => _startNav(ll.latitude, ll.longitude, 'الوجهة'),
+        onSave: (name) async {
       pins.add({'name': name, 'lat': ll.latitude, 'lng': ll.longitude, 't': DateTime.now().millisecondsSinceEpoch});
       await prefs.setString('pins', jsonEncode(pins));
       cfg.setOverlay('pins', true);
@@ -226,6 +238,60 @@ class _PhoneScreenState extends State<PhoneScreen> {
     });
     await layers.setPicked(null, null);
   }
+
+  Future<(double, double)?> _origin() async {
+    try {
+      final p = await Geolocator.getCurrentPosition(timeLimit: const Duration(seconds: 10));
+      return (p.latitude, p.longitude);
+    } catch (_) {
+      final t = layers.c?.cameraPosition?.target;
+      return t == null ? null : (t.latitude, t.longitude);
+    }
+  }
+
+  Future<void> _startNav(double lat, double lng, String name) async {
+    Position? p;
+    try {
+      p = await Geolocator.getCurrentPosition(timeLimit: const Duration(seconds: 10));
+    } catch (_) {}
+    if (p == null) {
+      if (mounted) toast(context, 'ما قدرنا نحدد موقعك — فعّل الـ GPS وأعطِ التطبيق إذن الموقع');
+      return;
+    }
+    final ok = await nav.start(p.latitude, p.longitude, Place(name, '', lat, lng));
+    if (!mounted) return;
+    if (!ok) {
+      toast(context, nav.error ?? 'تعذّر بدء الملاحة', long: true);
+      return;
+    }
+    navSub?.cancel();
+    navSub = Geolocator.getPositionStream(
+            locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 10))
+        .listen((q) => nav.update(q.latitude, q.longitude));
+  }
+
+  void _stopNav() {
+    navSub?.cancel();
+    nav.stop();
+  }
+
+  Future<void> _goPlace(Place p) async {
+    await layers.goTo(p.lat, p.lng, zoom: 16);
+    await layers.setPicked(p.lat, p.lng);
+    if (!mounted) return;
+    await showPlaceSheet(context, p.lat, p.lng,
+        title: p.name,
+        onNavigate: () => _startNav(p.lat, p.lng, p.name),
+        onSave: (name) async {
+          pins.add({'name': name, 'lat': p.lat, 'lng': p.lng, 't': DateTime.now().millisecondsSinceEpoch});
+          await prefs.setString('pins', jsonEncode(pins));
+          cfg.setOverlay('pins', true);
+          await layers.setPins(pins);
+        });
+    await layers.setPicked(null, null);
+  }
+
+  void _search() => showSearchSheet(context, origin: _origin, onPick: _goPlace);
 
   Future<void> _goToCar() async {
     if (car == null) return;
@@ -315,7 +381,9 @@ class _PhoneScreenState extends State<PhoneScreen> {
           top: pad.top + 10,
           left: 88,
           right: 10,
-          child: GlassCard(
+          child: (nav.active || nav.loading)
+              ? NavBanner(nav: nav, onStop: _stopNav)
+              : GlassCard(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
               Text(carName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
               StatusLine('🚗', _state()),
@@ -338,6 +406,8 @@ class _PhoneScreenState extends State<PhoneScreen> {
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               ZoomButtons(layers: layers),
               const SizedBox(height: 22),
+              SideBtn(icon: Icons.search, tip: 'بحث', onTap: _search),
+              const SizedBox(height: 10),
               SideBtn(
                   icon: Icons.directions_car,
                   tip: 'وين سيارتي',

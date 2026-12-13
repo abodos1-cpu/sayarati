@@ -17,7 +17,10 @@ import '../widgets/gnss_sheet.dart';
 import '../widgets/layers_sheet.dart';
 import '../widgets/map_controls.dart';
 import '../widgets/map_layers.dart';
+import '../services/routing.dart';
+import '../widgets/nav.dart';
 import '../widgets/place_sheet.dart';
+import '../widgets/search_sheet.dart';
 import '../widgets/ui.dart';
 import '../widgets/update_flow.dart';
 import '../services/updater.dart';
@@ -33,6 +36,7 @@ class CarScreen extends StatefulWidget {
 class _CarScreenState extends State<CarScreen> {
   final layers = MapLayers();
   final cfg = MapConfig();
+  late final NavController nav = NavController(layers);
   late SharedPreferences prefs;
   Map<String, dynamic> status = {};
   Pt? me;
@@ -61,6 +65,9 @@ class _CarScreenState extends State<CarScreen> {
     await cfg.load();
     _ovKey = _key();
     cfg.addListener(_onCfg);
+    nav.addListener(() {
+      if (mounted) setState(() {});
+    });
     pins = (jsonDecode(prefs.getString('pins') ?? '[]') as List).cast<Map<String, dynamic>>();
     await CarService.start();
     sub = FlutterBackgroundService().on('status').listen((e) {
@@ -72,6 +79,7 @@ class _CarScreenState extends State<CarScreen> {
       });
       if (me != null) {
         layers.setCar(me!.lat, me!.lng, '#2563EB');
+        if (nav.active) nav.update(me!.lat, me!.lng);
         if (follow) layers.pan(me!.lat, me!.lng);
       }
     });
@@ -215,7 +223,10 @@ class _CarScreenState extends State<CarScreen> {
   Future<void> _longPress(LatLng ll) async {
     await layers.setPicked(ll.latitude, ll.longitude);
     if (!mounted) return;
-    await showPlaceSheet(context, ll.latitude, ll.longitude, from: me, onSave: (name) async {
+    await showPlaceSheet(context, ll.latitude, ll.longitude,
+        from: me,
+        onNavigate: () => _startNav(ll.latitude, ll.longitude, 'الوجهة'),
+        onSave: (name) async {
       pins.add({'name': name, 'lat': ll.latitude, 'lng': ll.longitude, 't': DateTime.now().millisecondsSinceEpoch});
       await prefs.setString('pins', jsonEncode(pins));
       cfg.setOverlay('pins', true);
@@ -223,6 +234,43 @@ class _CarScreenState extends State<CarScreen> {
     });
     await layers.setPicked(null, null);
   }
+
+  Future<(double, double)?> _origin() async {
+    if (me != null) return (me!.lat, me!.lng);
+    final t = layers.c?.cameraPosition?.target;
+    return t == null ? null : (t.latitude, t.longitude);
+  }
+
+  Future<void> _startNav(double lat, double lng, String name) async {
+    if (me == null) return toast(context, 'ننتظر إشارة الـ GPS عشان نبدأ الملاحة');
+    final ok = await nav.start(me!.lat, me!.lng, Place(name, '', lat, lng));
+    if (!mounted) return;
+    if (!ok) {
+      toast(context, nav.error ?? 'تعذّر بدء الملاحة', long: true);
+    } else {
+      setState(() => follow = false);
+    }
+  }
+
+  Future<void> _goPlace(Place p) async {
+    follow = false;
+    await layers.goTo(p.lat, p.lng, zoom: 16);
+    await layers.setPicked(p.lat, p.lng);
+    if (!mounted) return;
+    await showPlaceSheet(context, p.lat, p.lng,
+        title: p.name,
+        from: me,
+        onNavigate: () => _startNav(p.lat, p.lng, p.name),
+        onSave: (name) async {
+          pins.add({'name': name, 'lat': p.lat, 'lng': p.lng, 't': DateTime.now().millisecondsSinceEpoch});
+          await prefs.setString('pins', jsonEncode(pins));
+          cfg.setOverlay('pins', true);
+          await layers.setPins(pins);
+        });
+    await layers.setPicked(null, null);
+  }
+
+  void _search() => showSearchSheet(context, origin: _origin, onPick: _goPlace);
 
   void _pinsList() {
     showDialog(
@@ -453,6 +501,7 @@ class _CarScreenState extends State<CarScreen> {
                   children: const [
                     Text('الخرائط: © OpenStreetMap contributors عبر OpenFreeMap.\n'
                         'الستلايت: Esri / MapTiler / Copernicus Sentinel.\n'
+                        'المسارات: OSRM • البحث: Photon.\n'
                         'الأبراج: OpenCelliD (CC BY-SA 4.0).\n'
                         'أسماء البر: OpenStreetMap (ODbL) عبر Overpass.'),
                   ],
@@ -523,7 +572,11 @@ class _CarScreenState extends State<CarScreen> {
           right: 10,
           child: Align(
             alignment: Alignment.topRight,
-            child: ConstrainedBox(constraints: BoxConstraints(maxWidth: big ? 520 : 600), child: _statusCard(big)),
+            child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: big ? 520 : 600),
+                child: (nav.active || nav.loading)
+                    ? NavBanner(nav: nav, onStop: nav.stop)
+                    : _statusCard(big)),
           ),
         ),
 
@@ -536,6 +589,8 @@ class _CarScreenState extends State<CarScreen> {
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               ZoomButtons(layers: layers),
               const SizedBox(height: 22),
+              SideBtn(icon: Icons.search, tip: 'بحث', onTap: _search),
+              const SizedBox(height: 10),
               SideBtn(
                   icon: Icons.my_location,
                   active: follow,
