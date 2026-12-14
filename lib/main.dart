@@ -13,6 +13,7 @@ import 'widgets/ui.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Keys.load();
+  await UiPrefs.load();
   final prefs = await SharedPreferences.getInstance();
   final mode = prefs.getString('mode');
   if (mode == 'car') await CarService.configure();

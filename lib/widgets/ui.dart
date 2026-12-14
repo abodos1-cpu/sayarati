@@ -1,8 +1,48 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const kBg = Color(0xFF0F1720);
 const kCard = Color(0xF0162130);
 const kAccent = Color(0xFFF97316); // برتقالي رملي
+
+/// مظهر خلفيات الأزرار والبطاقات: الشفافية ودرجة الغمقان (تنحفظ)
+class UiPrefs {
+  static double opacity = 0.94; // 0.15 شفاف … 1.0 صلب
+  static double tone = 0.0; // 0 غامق جداً … 1 رمادي فاتح
+  static final rev = ValueNotifier<int>(0);
+
+  static Color get card {
+    final base = Color.lerp(const Color(0xFF0A0F16), const Color(0xFF5B6B80), tone)!;
+    return base.withOpacity(opacity);
+  }
+
+  static Future<void> load() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      opacity = p.getDouble('ui_opacity') ?? opacity;
+      tone = p.getDouble('ui_tone') ?? tone;
+    } catch (_) {}
+  }
+
+  static Future<void> save() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setDouble('ui_opacity', opacity);
+      await p.setDouble('ui_tone', tone);
+    } catch (_) {}
+  }
+
+  static void apply() => rev.value++;
+}
+
+/// يعيد بناء الأزرار لما يتغير المظهر
+class UiPrefsBuilder extends StatelessWidget {
+  final Widget Function(BuildContext, Color) builder;
+  const UiPrefsBuilder(this.builder, {super.key});
+  @override
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<int>(valueListenable: UiPrefs.rev, builder: (c, _, __) => builder(c, UiPrefs.card));
+}
 
 Color hexColor(String h) => Color(0xFF000000 | int.parse(h.substring(1), radix: 16));
 
@@ -12,17 +52,17 @@ class GlassCard extends StatelessWidget {
   final EdgeInsets padding;
   const GlassCard({super.key, required this.child, this.width, this.padding = const EdgeInsets.fromLTRB(14, 10, 14, 10)});
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => UiPrefsBuilder((ctx, card) => Container(
         width: width,
         padding: padding,
         decoration: BoxDecoration(
-          color: kCard,
+          color: card,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(color: Colors.white12),
           boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 24, offset: Offset(0, 8))],
         ),
         child: DefaultTextStyle(style: const TextStyle(color: Colors.white, fontSize: 15), child: child),
-      );
+      ));
 }
 
 class StatusLine extends StatelessWidget {
@@ -64,10 +104,10 @@ class SideBtn extends StatelessWidget {
   Widget build(BuildContext context) {
     final big = MediaQuery.of(context).size.shortestSide >= 500;
     final d = big ? 60.0 : 50.0;
-    return Tooltip(
+    return UiPrefsBuilder((ctx, card) => Tooltip(
       message: tip ?? '',
       child: Material(
-        color: active ? kAccent : kCard,
+        color: active ? kAccent : card,
         shape: CircleBorder(side: BorderSide(color: Colors.white.withOpacity(.14))),
         elevation: 6,
         child: InkWell(
@@ -76,7 +116,7 @@ class SideBtn extends StatelessWidget {
           child: SizedBox(width: d, height: d, child: Icon(icon, color: Colors.white, size: big ? 30 : 25)),
         ),
       ),
-    );
+    ));
   }
 }
 
@@ -134,11 +174,11 @@ class SayNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final big = MediaQuery.of(context).size.shortestSide >= 500;
-    return ConstrainedBox(
+    return UiPrefsBuilder((ctx, card) => ConstrainedBox(
       constraints: BoxConstraints(maxWidth: big ? 640 : 520),
       child: Container(
         decoration: BoxDecoration(
-          color: kCard,
+          color: card,
           borderRadius: BorderRadius.circular(26),
           border: Border.all(color: Colors.white12),
           boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 26, offset: Offset(0, 8))],
@@ -163,7 +203,7 @@ class SayNavBar extends StatelessWidget {
             ),
         ]),
       ),
-    );
+    ));
   }
 }
 

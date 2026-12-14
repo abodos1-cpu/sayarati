@@ -39,7 +39,7 @@ class SpeedBadge extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
-                  color: over ? const Color(0xFFDC2626) : kCard, borderRadius: BorderRadius.circular(16)),
+                  color: over ? const Color(0xFFDC2626) : UiPrefs.card, borderRadius: BorderRadius.circular(16)),
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Text('${g.speed}', style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900)),
                 Text(g.camDist != null ? '📷 ${g.camDist!.round()} م' : 'كم/س',

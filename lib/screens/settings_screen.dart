@@ -120,6 +120,64 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const Divider(height: 32),
       ]);
 
+  Widget _uiSection() => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('مظهر الأزرار والبطاقات', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 4),
+        const Text('تحكم بغمقان الخلفية وشفافيتها (يتغير مباشرة)',
+            style: TextStyle(color: Colors.white54, fontSize: 13)),
+        const SizedBox(height: 10),
+        Container(
+          height: 90,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            gradient: const LinearGradient(colors: [Color(0xFFF59E0B), Color(0xFF16A34A), Color(0xFF2563EB)]),
+          ),
+          alignment: Alignment.center,
+          child: const GlassCard(child: Text('معاينة الشكل', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
+        ),
+        Row(children: [
+          const SizedBox(width: 70, child: Text('الغمقان')),
+          Expanded(
+            child: Slider(
+              value: UiPrefs.tone,
+              onChanged: (v) {
+                UiPrefs.tone = v;
+                UiPrefs.apply();
+                setState(() {});
+              },
+              onChangeEnd: (_) => UiPrefs.save(),
+            ),
+          ),
+        ]),
+        Row(children: [
+          const SizedBox(width: 70, child: Text('الشفافية')),
+          Expanded(
+            child: Slider(
+              value: UiPrefs.opacity,
+              min: 0.15,
+              max: 1.0,
+              onChanged: (v) {
+                UiPrefs.opacity = v;
+                UiPrefs.apply();
+                setState(() {});
+              },
+              onChangeEnd: (_) => UiPrefs.save(),
+            ),
+          ),
+        ]),
+        TextButton(
+          onPressed: () {
+            UiPrefs.opacity = 0.94;
+            UiPrefs.tone = 0.0;
+            UiPrefs.apply();
+            UiPrefs.save();
+            setState(() {});
+          },
+          child: const Text('الرجوع للافتراضي'),
+        ),
+        const Divider(height: 32),
+      ]);
+
   Widget _field(String k, String title, String hint, String where) => Padding(
         padding: const EdgeInsets.only(bottom: 18),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -156,6 +214,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       appBar: AppBar(title: const Text('المفاتيح والإعدادات')),
       body: ListView(padding: const EdgeInsets.all(18), children: [
         _carSection(),
+        _uiSection(),
         const Text(
             'المفاتيح كلها مجانية، وكلها اختيارية ما عدا Firebase للتتبع عن بعد. الصق المفتاح وبس.',
             style: TextStyle(color: Colors.white70, height: 1.6)),
