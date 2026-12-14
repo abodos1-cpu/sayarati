@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'keys.dart';
 import 'theme_engine.dart';
 
 /// اختيارات المستخدم للخريطة: الثيم، صورة القمر، والطبقات (تنحفظ)
@@ -14,7 +15,8 @@ class MapConfig extends ChangeNotifier {
     _p = await SharedPreferences.getInstance();
     await BaseMaps.loadCustom();
     themeId = _p!.getString('map_theme') ?? themeId;
-    baseId = _p!.getString('map_base') ?? baseId;
+    // الافتراضي: ستلايت عالي الدقة + أسماء (إذا مفتاح MapTiler موجود)، وإلا أقصى دقة من Esri
+    baseId = _p!.getString('map_base') ?? (Keys.isSet(Keys.mapTiler) ? 'hybrid' : 'esrimax');
     final o = _p!.getStringList('map_overlays_v2');
     if (o != null) overlays = o.toSet();
     notifyListeners();
