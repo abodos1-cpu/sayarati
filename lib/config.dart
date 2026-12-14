@@ -5,7 +5,7 @@ class Config {
   static const firebaseUrl = String.fromEnvironment('FIREBASE_URL', defaultValue: 'https://sayarati-c2694-default-rtdb.firebaseio.com');
   static const openCellIdToken = String.fromEnvironment('OPENCELLID_TOKEN', defaultValue: 'pk.403289af568a523e8c51fa5e4ef4d06c');
   static const mapTilerKey = String.fromEnvironment('MAPTILER_KEY', defaultValue: 'FD9Ytk4f2beaajVvxo8N');
-  static const sentinelInstanceId = String.fromEnvironment('SENTINEL_ID', defaultValue: 'YOUR-SENTINEL-INSTANCE-ID');
+  static const sentinelInstanceId = String.fromEnvironment('SENTINEL_ID', defaultValue: 'e2d571c0-5564-4ab8-b3eb-0d489bfb498b');
 
   /// رمز دولة السعودية في شبكات الجوال
   static const saudiMcc = 420;

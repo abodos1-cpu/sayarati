@@ -270,6 +270,28 @@ class BaseMaps {
     return Keys.isSet(b.keyName == 'maptiler' ? Keys.mapTiler : Keys.sentinel);
   }
 
+  /// يسأل خدمة Copernicus عن أسماء الطبقات ويختار طبقة الألوان الطبيعية (الاسم يختلف حسب القالب)
+  static Future<String> _sentinelLayer() async {
+    try {
+      final r = await http
+          .get(Uri.parse('https://sh.dataspace.copernicus.eu/ogc/wmts/${Keys.sentinel}?REQUEST=GetCapabilities&SERVICE=WMTS'))
+          .timeout(const Duration(seconds: 10));
+      if (r.statusCode == 200) {
+        final names = <String>[];
+        for (final m in RegExp(r'<Layer>[\s\S]*?</Layer>').allMatches(utf8.decode(r.bodyBytes))) {
+          final id = RegExp(r'<ows:Identifier>([^<]+)</ows:Identifier>').firstMatch(m.group(0)!)?.group(1);
+          if (id != null) names.add(id.trim());
+        }
+        for (final n in names) {
+          final l = n.toLowerCase();
+          if (RegExp(r'true[-_ ]?colou?r').hasMatch(l) && !l.contains('false')) return n;
+        }
+        if (names.isNotEmpty) return names.first;
+      }
+    } catch (_) {}
+    return 'TRUE_COLOR';
+  }
+
   static const _glyphs = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
 
   static String _raster(String id, String tiles, String attribution, {int maxzoom = 19, int minzoom = 0}) => jsonEncode({
@@ -321,11 +343,12 @@ class BaseMaps {
       case 'hybrid':
         return 'https://api.maptiler.com/maps/hybrid/style.json?key=${Keys.mapTiler}';
       case 'sentinel':
+        final layerName = await _sentinelLayer();
         final to = DateTime.now();
         final from = to.subtract(const Duration(days: 30));
         String d(DateTime x) => x.toIso8601String().substring(0, 10);
         final tiles = 'https://sh.dataspace.copernicus.eu/ogc/wmts/${Keys.sentinel}'
-            '?REQUEST=GetTile&SERVICE=WMTS&VERSION=1.0.0&LAYER=TRUE_COLOR&STYLE=default'
+            '?REQUEST=GetTile&SERVICE=WMTS&VERSION=1.0.0&LAYER=$layerName&STYLE=default'
             '&FORMAT=image/jpeg&TILEMATRIXSET=PopularWebMercator256'
             '&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&MAXCC=20&TIME=${d(from)}/${d(to)}';
         return _raster('s2', tiles, 'Copernicus Sentinel-2 ${d(from)} → ${d(to)}', maxzoom: 16);
