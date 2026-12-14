@@ -220,8 +220,8 @@ class BaseMaps {
     BaseMap('clarity', 'ستلايت Clarity', 'بدون مفتاح'),
     BaseMap('eox', 'سنتينل-2 (أحدث تجميع)', 'بدون مفتاح'),
     BaseMap('opentopo', 'طبوغرافي بخطوط كنتور', 'بدون مفتاح'),
-    BaseMap('nasa', 'ناسا آخر يوم', 'بدون مفتاح'),
-    BaseMap('nasamodis', 'ناسا آخر يوم (MODIS)', 'بدون مفتاح'),
+    BaseMap('nasa', 'ناسا آخر يوم (NOAA-21)', 'بدون مفتاح'),
+    BaseMap('nasamodis', 'ناسا آخر يوم (NOAA-20)', 'بدون مفتاح'),
     BaseMap('maptiler', 'ستلايت دقيق', 'يحتاج مفتاح MapTiler', 'maptiler'),
     BaseMap('hybrid', 'ستلايت + أسماء', 'يحتاج مفتاح MapTiler', 'maptiler'),
     BaseMap('sentinel', 'ستلايت آخر 30 يوم', 'يحتاج مفتاح Copernicus', 'sentinel'),
@@ -309,7 +309,8 @@ class BaseMaps {
       case 'nasa':
       case 'nasamodis':
         final day = DateTime.now().toUtc().subtract(const Duration(days: 1)).toIso8601String().substring(0, 10);
-        final layer = id == 'nasa' ? 'VIIRS_SNPP_CorrectedReflectance_TrueColor' : 'MODIS_Terra_CorrectedReflectance_TrueColor';
+        // أقمار SNPP وTerra توقفت — نستخدم NOAA-21 وNOAA-20
+        final layer = id == 'nasa' ? 'VIIRS_NOAA21_CorrectedReflectance_TrueColor' : 'VIIRS_NOAA20_CorrectedReflectance_TrueColor';
         return _raster(
             id,
             'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/$layer/default/$day/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg',
