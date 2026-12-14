@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
+import '../services/car_icon.dart';
 import '../services/places_osm.dart';
 import '../services/speed.dart';
 import '../services/store.dart';
@@ -12,7 +13,11 @@ class MapLayers extends ChangeNotifier {
   final SpeedGuard speed = SpeedGuard();
   Line? _trail, _route;
   List<List<double>>? _routePts;
-  Circle? _car, _start, _picked;
+  Symbol? _car;
+  Circle? _start, _picked;
+  String? _carImg;
+  String _lastCarColor = '#2563EB';
+  Future<void> _carLock = Future.value();
   final List<Circle> _towers = [], _pinDots = [], _nameDots = [];
   final List<Symbol> _pins = [], _names = [];
 
@@ -20,6 +25,8 @@ class MapLayers extends ChangeNotifier {
     c?.removeListener(notifyListeners);
     c = controller;
     c!.addListener(notifyListeners); // عشان البوصلة تتحرك مع الخريطة
+    CarIcon.rev.removeListener(_redrawCar);
+    CarIcon.rev.addListener(_redrawCar);
     _forget();
     notifyListeners();
   }
@@ -28,6 +35,7 @@ class MapLayers extends ChangeNotifier {
     _trail = null;
     _route = null;
     _car = null;
+    _carImg = null;
     _start = null;
     _picked = null;
     _towers.clear();
@@ -137,22 +145,44 @@ class MapLayers extends ChangeNotifier {
 
   double? carLat, carLng; // آخر موقع للسيارة (يظهر كإحداثيات على الخريطة)
 
-  Future<void> setCar(double lat, double lng, String color) async {
+  Future<void> setCar(double lat, double lng, String color) {
     carLat = lat;
     carLng = lng;
+    _lastCarColor = color;
     notifyListeners();
+    _carLock = _carLock.then((_) => _drawCar(lat, lng, color)).catchError((_) {});
+    return _carLock;
+  }
+
+  void _redrawCar() {
+    if (carLat != null && carLng != null) setCar(carLat!, carLng!, _lastCarColor);
+  }
+
+  Future<void> _drawCar(double lat, double lng, String color) async {
     final m = c;
     if (m == null) return;
-    if (_car == null) {
-      _car = await m.addCircle(CircleOptions(
-          geometry: LatLng(lat, lng),
-          circleRadius: 11,
-          circleColor: color,
-          circleStrokeColor: '#FFFFFF',
-          circleStrokeWidth: 4));
-    } else {
-      await m.updateCircle(_car!, CircleOptions(geometry: LatLng(lat, lng), circleColor: color));
-    }
+    await CarIcon.ensureLoaded();
+    final body = CarIcon.bodyColor(color);
+    final key = CarIcon.imageKey(body);
+    try {
+      if (_carImg != key) {
+        await m.addImage(key, await CarIcon.render(CarIcon.model, body));
+        _carImg = key;
+      }
+      final opt = SymbolOptions(
+          geometry: LatLng(lat, lng), iconImage: key, iconSize: 0.4 * CarIcon.size, iconAnchor: 'center');
+      if (_car == null) {
+        _car = await m.addSymbol(opt);
+      } else {
+        await m.updateSymbol(_car!, opt);
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    CarIcon.rev.removeListener(_redrawCar);
+    super.dispose();
   }
 
   Future<void> setTowers(List<Tower> list) async {
