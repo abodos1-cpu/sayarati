@@ -123,7 +123,7 @@ class CoordsBadge extends StatelessWidget {
         if (la == null || lo == null) return const SizedBox.shrink();
         final t = '${la.toStringAsFixed(5)}, ${lo.toStringAsFixed(5)}';
         return Material(
-          color: kCard,
+          color: UiPrefs.card,
           borderRadius: BorderRadius.circular(14),
           child: InkWell(
             borderRadius: BorderRadius.circular(14),
@@ -156,7 +156,7 @@ class CompassButton extends StatelessWidget {
       builder: (_, __) {
         final b = layers.c?.cameraPosition?.bearing ?? 0;
         return Material(
-          color: kCard,
+          color: UiPrefs.card,
           elevation: 6,
           shape: CircleBorder(side: BorderSide(color: Colors.white.withOpacity(.16))),
           child: InkWell(

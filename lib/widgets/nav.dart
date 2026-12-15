@@ -8,6 +8,7 @@ import '../services/voice.dart';
 import 'map_layers.dart';
 import 'ui.dart';
 
+/// الملاحة: يحسب المسار، يتابع موقعك، ويعطيك التعليمة الجاية
 /// إذا الوجهة بعيدة عن آخر نقطة بالطريق (طريق ترابي/بر) نمد خط مباشر لها
 NavRoute _ext(NavRoute r, Place to) {
   final l = r.pts.last;
@@ -18,7 +19,6 @@ NavRoute _ext(NavRoute r, Place to) {
   return NavRoute(pts, cum, r.steps, r.distance + d, r.duration + d / 8);
 }
 
-/// الملاحة: يحسب المسار، يتابع موقعك، ويعطيك التعليمة الجاية
 class NavController extends ChangeNotifier {
   final MapLayers layers;
   NavController(this.layers);
@@ -172,7 +172,7 @@ class NavBanner extends StatelessWidget {
         if (r == null) return const SizedBox.shrink();
         final s = nav.next;
         return Material(
-          color: kCard,
+          color: UiPrefs.card,
           borderRadius: BorderRadius.circular(20),
           child: Padding(
             padding: const EdgeInsets.all(12),

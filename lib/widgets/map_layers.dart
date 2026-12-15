@@ -16,6 +16,8 @@ class MapLayers extends ChangeNotifier {
   Symbol? _car;
   Circle? _start, _picked;
   String? _carImg;
+  double? _pLat, _pLng;
+  double heading = 0; // اتجاه الحركة بالدرجات (0 = شمال)
   String _lastCarColor = '#2563EB';
   Future<void> _carLock = Future.value();
   final List<Circle> _towers = [], _pinDots = [], _nameDots = [];
@@ -149,6 +151,14 @@ class MapLayers extends ChangeNotifier {
     carLat = lat;
     carLng = lng;
     _lastCarColor = color;
+    if (_pLat == null) {
+      _pLat = lat;
+      _pLng = lng;
+    } else if (meters(_pLat!, _pLng!, lat, lng) > 6) {
+      heading = bearing(_pLat!, _pLng!, lat, lng);
+      _pLat = lat;
+      _pLng = lng;
+    }
     notifyListeners();
     _carLock = _carLock.then((_) => _drawCar(lat, lng, color)).catchError((_) {});
     return _carLock;
@@ -169,8 +179,13 @@ class MapLayers extends ChangeNotifier {
         await m.addImage(key, await CarIcon.render(CarIcon.model, body));
         _carImg = key;
       }
+      final rot = CarIcon.rotate ? (heading - (m.cameraPosition?.bearing ?? 0)) : 0.0;
       final opt = SymbolOptions(
-          geometry: LatLng(lat, lng), iconImage: key, iconSize: 0.4 * CarIcon.size, iconAnchor: 'center');
+          geometry: LatLng(lat, lng),
+          iconImage: key,
+          iconSize: 0.3 * CarIcon.size,
+          iconRotate: rot,
+          iconAnchor: 'center');
       if (_car == null) {
         _car = await m.addSymbol(opt);
       } else {
