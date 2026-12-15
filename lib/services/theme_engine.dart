@@ -17,7 +17,9 @@ class SayTheme {
   final String id, name;
   final Palette p;
   final bool relief; // تظليل تضاريس (جبال ووديان) من بيانات ارتفاعات مجانية
-  const SayTheme(this.id, this.name, this.p, {this.relief = false});
+  final String? wadi; // لون الشعاب والأودية (خطوط أوضح) — للثيم الصحراوي
+  final bool peaks; // رمز ▲ قبل أسماء الجبال
+  const SayTheme(this.id, this.name, this.p, {this.relief = false, this.wadi, this.peaks = false});
 }
 
 /// ثيمات «سيارتي»: نفس بيانات الخريطة المفتوحة (OpenStreetMap) بألوان مختلفة.
@@ -26,6 +28,9 @@ class ThemeEngine {
   static const baseUrl = 'https://tiles.openfreemap.org/styles/liberty';
 
   static const themes = <SayTheme>[
+    SayTheme('desert', 'صحراء سعودية',
+        Palette('#F5F2EB', '#8FC1D4', '#CFD6A8', '#DDE3BF', '#E6D5B8', '#D9CDB5', '#FFFFFF', '#F2C879', '#C9B58E', '#3E2F1C', '#FFFFFF'),
+        relief: true, wadi: '#4DB8D1', peaks: true),
     SayTheme('sand', 'رمال',
         Palette('#F3E6C8', '#8FC1D4', '#B9C98C', '#CFDBA4', '#EAD7A5', '#E2CFA3', '#FFF9EA', '#F6C26B', '#C9A66B', '#5B3A1A', '#FFF3D6')),
     SayTheme('night', 'ليلي',
@@ -58,7 +63,7 @@ class ThemeEngine {
       final r = await http.get(Uri.parse(baseUrl)).timeout(const Duration(seconds: 10));
       if (r.statusCode == 200) {
         final map = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
-        final styled = _apply(map, t.p, borders: opts.contains('borders'));
+        final styled = _apply(map, t.p, borders: opts.contains('borders'), wadi: t.wadi, peaks: t.peaks);
         if (t.relief || opts.contains('relief')) _addRelief(styled);
         if (opts.contains('contours')) _addContours(styled);
         final out = jsonEncode(styled);
@@ -134,7 +139,8 @@ class ThemeEngine {
     } catch (_) {}
   }
 
-  static Map<String, dynamic> _apply(Map<String, dynamic> style, Palette p, {bool borders = false}) {
+  static Map<String, dynamic> _apply(Map<String, dynamic> style, Palette p,
+      {bool borders = false, String? wadi, bool peaks = false}) {
     try {
       final layers = style['layers'] as List;
       for (final raw in layers) {
@@ -169,7 +175,22 @@ class ThemeEngine {
             paint['line-width'] = 1.8;
             paint['line-opacity'] = 0.9;
           } else if (_has(id, ['waterway', 'river', 'stream', 'canal'])) {
-            paint['line-color'] = p.water;
+            paint['line-color'] = wadi ?? p.water;
+            if (wadi != null) {
+              // الشعاب والأودية: خط أسمك وأوضح
+              paint['line-width'] = [
+                'interpolate',
+                ['linear'],
+                ['zoom'],
+                8,
+                1.4,
+                12,
+                2.4,
+                16,
+                4
+              ];
+              paint['line-opacity'] = 0.95;
+            }
           } else if (_has(id, ['rail', 'aeroway', 'boundary', 'ferry', 'cablecar'])) {
             // نتركها
           } else if (_has(id, ['casing'])) {
@@ -184,13 +205,16 @@ class ThemeEngine {
         } else if (type == 'symbol' && layout['text-field'] != null) {
           paint['text-color'] = p.label;
           paint['text-halo-color'] = p.halo;
+          paint['text-halo-width'] = 3; // هالة سميكة عشان الاسم يبين فوق التضاريس
+          paint['text-halo-blur'] = 0.4;
           // الأسماء بالعربي أولاً (شعاب، جبال، طرق…) وإلا الاسم المحلي
           if (!_has(id, ['housenumber', 'shield', 'ref'])) {
-            layout['text-field'] = [
+            final name = [
               'coalesce',
               ['get', 'name:ar'],
               ['get', 'name']
             ];
+            layout['text-field'] = (peaks && _has(id, ['peak'])) ? ['concat', '▲ ', name] : name;
           }
         }
         l['paint'] = paint;
