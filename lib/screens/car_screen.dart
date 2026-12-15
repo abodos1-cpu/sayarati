@@ -12,9 +12,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/beacon.dart';
 import '../services/car_service.dart';
 import '../config.dart';
+import '../services/cloud.dart';
 import '../services/keys.dart';
 import '../services/map_config.dart';
 import '../services/pin_icon.dart';
+import '../services/pin_sync.dart';
 import '../services/store.dart';
 import '../services/tabs_prefs.dart';
 import '../services/towers.dart';
@@ -58,6 +60,31 @@ class _CarScreenState extends State<CarScreen> {
   String _ovKey = '';
   String? _lastMsg;
   bool _towerAsked = false;
+  int _tick = 0;
+
+  Cloud? _cloud() {
+    final id = prefs.getString('car_id');
+    if (id == null || id.isEmpty || !Keys.isSet(Keys.firebaseUrl)) return null;
+    return Cloud(Keys.firebaseUrl, id);
+  }
+
+  /// يحفظ الكشتات ويرسمها ويزامنها مع الجوال
+  Future<void> _commitPins({bool showLayer = true}) async {
+    await PinStore.save(prefs, pins);
+    if (showLayer) cfg.setOverlay('pins', true);
+    await layers.setPins(pins);
+    if (mounted) setState(() {});
+    _syncAll();
+  }
+
+  Future<void> _syncAll() async {
+    final c = _cloud();
+    if (c == null) return;
+    final changed = await PinStore.sync(prefs, pins, c);
+    final look = await LookSync.pull();
+    if (changed && layers.c != null) await layers.setPins(cfg.has('pins') ? pins : []);
+    if ((changed || look) && mounted) setState(() {});
+  }
 
   @override
   void initState() {
@@ -75,8 +102,10 @@ class _CarScreenState extends State<CarScreen> {
     nav.addListener(() {
       if (mounted) setState(() {});
     });
-    pins = (jsonDecode(prefs.getString('pins') ?? '[]') as List).cast<Map<String, dynamic>>();
+    pins = PinStore.load(prefs);
     await CarService.start();
+    await LookSync.start(prefs, _cloud);
+    _syncAll();
     sub = FlutterBackgroundService().on('status').listen((e) {
       if (e == null) return;
       final pos = e['pos'];
@@ -91,7 +120,10 @@ class _CarScreenState extends State<CarScreen> {
         if (follow) layers.pan(me!.lat, me!.lng);
       }
     });
-    trailTimer = Timer.periodic(const Duration(seconds: 10), (_) => _loadTrail());
+    trailTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      _loadTrail();
+      if (++_tick % 3 == 0) _syncAll(); // كل 30 ثانية: مزامنة الكشتات والمظهر مع الجوال
+    });
     if (mounted) setState(() => ready = true);
     // فحص هادي للتحديثات
     Updater.check().then((u) {
@@ -257,10 +289,8 @@ class _CarScreenState extends State<CarScreen> {
     final name = await ask(context, 'ثبّت الموقع', 'اسم المكان (مخيم، روضة، بئر…)');
     if (name == null || name.trim().isEmpty || !mounted) return;
     final icon = await PinIcon.pick(context);
-    pins.add({'name': name.trim(), 'icon': icon, 'lat': me!.lat, 'lng': me!.lng, 't': DateTime.now().millisecondsSinceEpoch});
-    await prefs.setString('pins', jsonEncode(pins));
-    cfg.setOverlay('pins', true);
-    await layers.setPins(pins);
+    pins.add(PinStore.make(name.trim(), me!.lat, me!.lng, icon));
+    await _commitPins();
     if (mounted) toast(context, 'انحفظ «${name.trim()}» ✅');
   }
 
@@ -272,10 +302,8 @@ class _CarScreenState extends State<CarScreen> {
         onNavigate: () => _startNav(ll.latitude, ll.longitude, 'الوجهة'),
         onSave: (name) async {
       final icon = mounted ? await PinIcon.pick(context) : 'pin';
-      pins.add({'name': name, 'icon': icon, 'lat': ll.latitude, 'lng': ll.longitude, 't': DateTime.now().millisecondsSinceEpoch});
-      await prefs.setString('pins', jsonEncode(pins));
-      cfg.setOverlay('pins', true);
-      await layers.setPins(pins);
+      pins.add(PinStore.make(name, ll.latitude, ll.longitude, icon));
+      await _commitPins();
     });
     await layers.setPicked(null, null);
   }
@@ -308,10 +336,8 @@ class _CarScreenState extends State<CarScreen> {
         onNavigate: () => _startNav(p.lat, p.lng, p.name),
         onSave: (name) async {
           final icon = mounted ? await PinIcon.pick(context) : 'pin';
-          pins.add({'name': name, 'icon': icon, 'lat': p.lat, 'lng': p.lng, 't': DateTime.now().millisecondsSinceEpoch});
-          await prefs.setString('pins', jsonEncode(pins));
-          cfg.setOverlay('pins', true);
-          await layers.setPins(pins);
+          pins.add(PinStore.make(name, p.lat, p.lng, icon));
+          await _commitPins();
         });
     await layers.setPicked(null, null);
   }
@@ -345,17 +371,16 @@ class _CarScreenState extends State<CarScreen> {
                             onPressed: () async {
                               final icon = await PinIcon.pick(ctx, current: pins[i]['icon'] as String?);
                               pins[i]['icon'] = icon;
-                              await prefs.setString('pins', jsonEncode(pins));
-                              await layers.setPins(pins);
+                              PinStore.touch(pins[i]);
+                              await _commitPins(showLayer: false);
                               setS(() {});
                             },
                           ),
                           IconButton(
                             icon: const Icon(Icons.delete_outline),
                             onPressed: () async {
-                              pins.removeAt(i);
-                              await prefs.setString('pins', jsonEncode(pins));
-                              await layers.setPins(pins);
+                              await PinStore.removeAt(prefs, pins, i);
+                              await _commitPins(showLayer: false);
                               setS(() {});
                             },
                           ),
