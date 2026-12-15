@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
 import '../services/car_icon.dart';
+import '../services/pin_icon.dart';
 import '../services/places_osm.dart';
 import '../services/speed.dart';
 import '../services/store.dart';
+import '../services/tower_icon.dart';
 import '../services/towers.dart';
 
 /// يرسم طبقات «سيارتي» فوق الخريطة: المسار، السيارة، الأبراج، الكشتات، الأسماء، الدروب
@@ -20,7 +22,9 @@ class MapLayers extends ChangeNotifier {
   double heading = 0; // اتجاه الحركة بالدرجات (0 = شمال)
   String _lastCarColor = '#2563EB';
   Future<void> _carLock = Future.value();
-  final List<Circle> _towers = [], _pinDots = [], _nameDots = [];
+  final List<Circle> _pinDots = [], _nameDots = [];
+  final List<Symbol> _towerSyms = [];
+  final Set<String> _towerImgs = {}, _pinImgs = {};
   final List<Symbol> _pins = [], _names = [];
 
   void attach(MapLibreMapController controller) {
@@ -40,7 +44,9 @@ class MapLayers extends ChangeNotifier {
     _carImg = null;
     _start = null;
     _picked = null;
-    _towers.clear();
+    _towerSyms.clear();
+    _towerImgs.clear();
+    _pinImgs.clear();
     _pinDots.clear();
     _nameDots.clear();
     _pins.clear();
@@ -203,21 +209,34 @@ class MapLayers extends ChangeNotifier {
   Future<void> setTowers(List<Tower> list) async {
     final m = c;
     if (m == null) return;
-    if (_towers.isNotEmpty) {
-      try { await m.removeCircles(List.of(_towers)); } catch (_) {}
-      _towers.clear();
+    if (_towerSyms.isNotEmpty) {
+      try { await m.removeSymbols(List.of(_towerSyms)); } catch (_) {}
+      _towerSyms.clear();
     }
     if (list.isEmpty) return;
-    _towers.addAll(await m.addCircles([
-      for (final t in list)
-        CircleOptions(
-            geometry: LatLng(t.lat, t.lng),
-            circleRadius: 6,
-            circleColor: t.color,
-            circleStrokeColor: '#FFFFFF',
-            circleStrokeWidth: 1.5,
-            circleOpacity: .9),
-    ]));
+    // الاسم يظهر على اللوحة لما تقرّب (وإلا نكتفي بشكل البرج بدون ازدحام)
+    final withLabel = (m.cameraPosition?.zoom ?? 0) >= 12.5;
+    final keys = <String>[];
+    for (final t in list) {
+      final key = 'tw-${t.net}-${t.gen}-${withLabel ? 1 : 0}';
+      keys.add(key);
+      if (_towerImgs.contains(key)) continue;
+      try {
+        await m.addImage(
+            key, await TowerIcon.render(TowerIcon.parse(t.color), '${t.operator} ${t.gen}', withLabel: withLabel));
+        _towerImgs.add(key);
+      } catch (_) {}
+    }
+    try {
+      _towerSyms.addAll(await m.addSymbols([
+        for (var i = 0; i < list.length; i++)
+          SymbolOptions(
+              geometry: LatLng(list[i].lat, list[i].lng),
+              iconImage: keys[i],
+              iconSize: 0.3,
+              iconAnchor: 'center'),
+      ]));
+    } catch (_) {}
   }
 
   Future<void> setPins(List<Map<String, dynamic>> pins) async {
@@ -233,25 +252,34 @@ class MapLayers extends ChangeNotifier {
     }
     if (pins.isEmpty) return;
     LatLng ll(Map<String, dynamic> p) => LatLng((p['lat'] as num).toDouble(), (p['lng'] as num).toDouble());
-    _pinDots.addAll(await m.addCircles([
-      for (final p in pins)
-        CircleOptions(
-            geometry: ll(p),
-            circleRadius: 8,
-            circleColor: '#F97316',
-            circleStrokeColor: '#FFFFFF',
-            circleStrokeWidth: 3),
-    ]));
+    // صورة لكل شكل مستخدم (تنضاف مرة وحدة)
+    final ok = <String>{};
+    for (final p in pins) {
+      final id = PinIcon.byId(p['icon'] as String?).id;
+      final key = PinIcon.key(id);
+      if (_pinImgs.contains(key)) {
+        ok.add(key);
+        continue;
+      }
+      try {
+        await m.addImage(key, await PinIcon.png(id));
+        _pinImgs.add(key);
+        ok.add(key);
+      } catch (_) {}
+    }
     _pins.addAll(await m.addSymbols([
       for (final p in pins)
         SymbolOptions(
           geometry: ll(p),
+          iconImage: ok.contains(PinIcon.key(p['icon'] as String?)) ? PinIcon.key(p['icon'] as String?) : null,
+          iconSize: 0.34,
+          iconAnchor: 'bottom',
           textField: '${p['name']}',
           textSize: 16,
           textColor: '#7C2D12',
           textHaloColor: '#FFFFFF',
           textHaloWidth: 2,
-          textOffset: const Offset(0, 1.1),
+          textOffset: const Offset(0, 0.3),
           textAnchor: 'top',
           fontNames: const ['Noto Sans Bold'],
         ),
