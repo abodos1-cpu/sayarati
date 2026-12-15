@@ -15,9 +15,11 @@ import '../config.dart';
 import '../services/keys.dart';
 import '../services/map_config.dart';
 import '../services/store.dart';
+import '../services/tabs_prefs.dart';
 import '../services/towers.dart';
 import '../widgets/gnss_sheet.dart';
 import '../widgets/layers_sheet.dart';
+import '../widgets/look_sheet.dart';
 import '../widgets/map_controls.dart';
 import '../widgets/map_layers.dart';
 import '../services/routing.dart';
@@ -66,6 +68,7 @@ class _CarScreenState extends State<CarScreen> {
     prefs = await SharedPreferences.getInstance();
     await prefs.setString('db', Keys.firebaseUrl);
     await cfg.load();
+    await TabsPrefs.load();
     _ovKey = _key();
     cfg.addListener(_onCfg);
     nav.addListener(() {
@@ -320,7 +323,7 @@ class _CarScreenState extends State<CarScreen> {
           content: SizedBox(
             width: 380,
             child: pins.isEmpty
-                ? const Text('ما ثبّتت أي مكان للحين. اضغط «ثبّت كشتة» وأنت في المكان.')
+                ? const Text('ما ثبّتت أي مكان لللحين. اضغط «ثبّت كشتة» وأنت في المكان.')
                 : ListView(shrinkWrap: true, children: [
                     for (var i = 0; i < pins.length; i++)
                       ListTile(
@@ -497,6 +500,22 @@ class _CarScreenState extends State<CarScreen> {
         'المزيد',
         Wrap(spacing: 12, runSpacing: 12, children: [
           ActionTile(
+              icon: Icons.directions_car,
+              label: 'المظهر والأيقونة',
+              sub: 'شكل السيارة • لون • غمقان الأزرار',
+              onTap: () {
+                Navigator.pop(context);
+                openSheet(context, 'المظهر والأيقونة', const LookSheet());
+              }),
+          ActionTile(
+              icon: Icons.tab,
+              label: 'ترتيب الأزرار',
+              sub: 'أضف أو الغِ أو رتّب التبويبات',
+              onTap: () {
+                Navigator.pop(context);
+                openSheet(context, 'ترتيب الأزرار', const TabsSheet());
+              }),
+          ActionTile(
               icon: Icons.satellite_alt,
               label: 'الأقمار',
               sub: 'GPS • GLONASS • Galileo • BeiDou',
@@ -547,6 +566,24 @@ class _CarScreenState extends State<CarScreen> {
               }),
         ]),
       );
+
+  NavItem _tabItem(String id) {
+    final d = TabsPrefs.def(id);
+    return NavItem(d.icon, d.label, switch (id) {
+      'trip' => _tripSheet,
+      'wild' => _wildSheet,
+      'map' => _mapSheet,
+      'search' => _search,
+      'locate' => () {
+          setState(() => follow = true);
+          if (me != null) layers.goTo(me!.lat, me!.lng, zoom: 16);
+        },
+      'pin' => _pin,
+      'tower' => _nearestTower,
+      'gnss' => () => GnssSheet.show(context, me?.acc),
+      _ => _moreSheet,
+    });
+  }
 
   // ---------------------------------------------------------------- الواجهة
   Widget _statusCard(bool big) {
@@ -649,12 +686,10 @@ class _CarScreenState extends State<CarScreen> {
           right: 12,
           bottom: pad.bottom + 46,
           child: Center(
-            child: SayNavBar(items: [
-              NavItem(Icons.route, 'الرحلة', _tripSheet),
-              NavItem(Icons.terrain, 'البر', _wildSheet),
-              NavItem(Icons.layers, 'الخرائط', _mapSheet),
-              NavItem(Icons.apps, 'المزيد', _moreSheet),
-            ]),
+            child: ValueListenableBuilder<int>(
+              valueListenable: TabsPrefs.rev,
+              builder: (_, __, ___) => SayNavBar(items: [for (final id in TabsPrefs.visible) _tabItem(id)]),
+            ),
           ),
         ),
       ]),
