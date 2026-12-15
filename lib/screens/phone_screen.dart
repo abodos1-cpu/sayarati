@@ -15,8 +15,14 @@ import '../services/beacon.dart';
 import '../services/cloud.dart';
 import '../services/keys.dart';
 import '../services/map_config.dart';
+import '../services/pin_icon.dart';
+import '../services/pin_sync.dart';
 import '../services/store.dart';
+import '../services/tabs_prefs.dart';
+import '../services/towers.dart';
+import '../widgets/gnss_sheet.dart';
 import '../widgets/layers_sheet.dart';
+import '../widgets/look_sheet.dart';
 import '../widgets/map_controls.dart';
 import '../widgets/map_layers.dart';
 import '../services/routing.dart';
@@ -24,9 +30,11 @@ import '../widgets/nav.dart';
 import '../widgets/place_sheet.dart';
 import '../widgets/search_sheet.dart';
 import '../widgets/ui.dart';
+import '../widgets/update_flow.dart';
+import '../services/updater.dart';
 import 'settings_screen.dart';
 
-/// شاشة الجوال: وين سيارتي؟
+/// شاشة الجوال: وين سيارتي؟ (نفس مزايا شاشة السيارة + ودّني لها وبلوتوث وتنبيه الحركة)
 class PhoneScreen extends StatefulWidget {
   const PhoneScreen({super.key});
   @override
@@ -54,6 +62,8 @@ class _PhoneScreenState extends State<PhoneScreen> {
   StreamSubscription? scanSub;
   String _ovKey = '';
   String? _lastMsg;
+  bool _towerAsked = false;
+  int _tick = 0;
   List<Map<String, dynamic>> pins = [];
 
   @override
@@ -65,16 +75,21 @@ class _PhoneScreenState extends State<PhoneScreen> {
   Future<void> _init() async {
     prefs = await SharedPreferences.getInstance();
     await cfg.load();
-    pins = (jsonDecode(prefs.getString('pins') ?? '[]') as List).cast<Map<String, dynamic>>();
+    await TabsPrefs.load(phone: true);
+    pins = PinStore.load(prefs);
     _ovKey = _key();
     cfg.addListener(_onCfg);
     nav.addListener(() {
       if (mounted) setState(() {});
     });
+    await LookSync.start(prefs, () => cloud);
     final pair = prefs.getString('pair');
     if (pair != null) _applyPair(jsonDecode(pair) as Map);
     setState(() => ready = true);
     await Permission.locationWhenInUse.request();
+    Updater.check().then((u) {
+      if (u != null && mounted) toast(context, '🔔 فيه نسخة جديدة (${u.name}) — المزيد ← تحديث التطبيق', long: true);
+    }).catchError((_) {});
   }
 
   String _key() => (cfg.overlays.toList()..sort()).join(',');
@@ -82,8 +97,13 @@ class _PhoneScreenState extends State<PhoneScreen> {
   void _onCfg() {
     final k = _key();
     if (k == _ovKey) return;
+    final wasTowers = _ovKey.split(',').contains('towers');
     _ovKey = k;
-    _redraw();
+    if (cfg.has('towers') && !wasTowers) {
+      _ensureTowers().then((_) => _redraw());
+    } else {
+      _redraw();
+    }
   }
 
   void _applyPair(Map p) {
@@ -91,8 +111,12 @@ class _PhoneScreenState extends State<PhoneScreen> {
     carName = (p['n'] as String?) ?? 'سيارتي';
     cloud = Cloud((p['db'] as String?) ?? Keys.firebaseUrl, carId);
     poll?.cancel();
-    poll = Timer.periodic(const Duration(seconds: 5), (_) => _pollLast());
+    poll = Timer.periodic(const Duration(seconds: 5), (_) {
+      _pollLast();
+      if (++_tick % 4 == 0) _syncAll(); // كل 20 ثانية: كشتات + مظهر
+    });
     _pollLast();
+    _syncAll();
   }
 
   @override
@@ -103,6 +127,24 @@ class _PhoneScreenState extends State<PhoneScreen> {
     navSub?.cancel();
     cfg.removeListener(_onCfg);
     super.dispose();
+  }
+
+  // ---------------- المزامنة مع شاشة السيارة
+  Future<void> _syncAll() async {
+    final c = cloud;
+    if (c == null) return;
+    final changed = await PinStore.sync(prefs, pins, c);
+    final look = await LookSync.pull();
+    if (changed && layers.c != null) await layers.setPins(cfg.has('pins') ? pins : []);
+    if ((changed || look) && mounted) setState(() {});
+  }
+
+  Future<void> _commitPins({bool showLayer = true}) async {
+    await PinStore.save(prefs, pins);
+    if (showLayer) cfg.setOverlay('pins', true);
+    await layers.setPins(pins);
+    if (mounted) setState(() {});
+    _syncAll();
   }
 
   Future<void> _pollLast() async {
@@ -125,6 +167,11 @@ class _PhoneScreenState extends State<PhoneScreen> {
     }
     await layers.setTracks(cfg.has('tracks'));
     await layers.setPins(cfg.has('pins') ? pins : []);
+    if (cfg.has('towers')) {
+      await refreshTowers(layers);
+    } else {
+      await layers.setTowers([]);
+    }
     if (cfg.has('names')) {
       await refreshNames(layers, fetch: false);
     } else {
@@ -136,7 +183,9 @@ class _PhoneScreenState extends State<PhoneScreen> {
   void _onIdle() {
     idleTimer?.cancel();
     idleTimer = Timer(const Duration(milliseconds: 800), () async {
-      if (!mounted || !cfg.has('names')) return;
+      if (!mounted) return;
+      if (cfg.has('towers')) await refreshTowers(layers);
+      if (!cfg.has('names')) return;
       final m = await refreshNames(layers, fetch: true);
       if (m != null && m != _lastMsg && mounted) {
         _lastMsg = m;
@@ -225,16 +274,87 @@ class _PhoneScreenState extends State<PhoneScreen> {
     if (mounted) setState(() => scanning = false);
   }
 
+  // ---------------- موقعي
+  Future<Position?> _myPos() async {
+    try {
+      return await Geolocator.getCurrentPosition(timeLimit: const Duration(seconds: 10));
+    } catch (_) {
+      if (mounted) toast(context, 'ما قدرنا نحدد موقعك — فعّل الـ GPS وأعطِ التطبيق إذن الموقع');
+      return null;
+    }
+  }
+
+  Future<void> _locate() async {
+    final p = await _myPos();
+    if (p != null) await layers.goTo(p.latitude, p.longitude, zoom: 16);
+  }
+
+  // ---------------- الأبراج
+  Future<void> _ensureTowers() async {
+    if (await Towers.downloaded()) return;
+    if (!mounted) return;
+    if (!Keys.isSet(Keys.openCellId)) {
+      cfg.setOverlay('towers', false);
+      final go = await confirm(context, 'مفتاح الأبراج ناقص',
+          'عشان تظهر أبراج الاتصالات نحتاج مفتاح OpenCelliD المجاني. تبي تضيفه الحين؟');
+      if (go && mounted) _openSettings();
+      return;
+    }
+    if (_towerAsked) return;
+    _towerAsked = true;
+    final ok = await confirm(context, 'تنزيل أبراج الاتصالات',
+        'أول مرة نحتاج ننزّل مواقع أبراج السعودية (يحتاج نت مرة وحدة). نبدأ؟');
+    if (!ok) {
+      cfg.setOverlay('towers', false);
+      _towerAsked = false;
+      return;
+    }
+    if (mounted) toast(context, 'جاري تنزيل الأبراج… ممكن ياخذ دقيقة');
+    final r = await Towers.download();
+    if (mounted) toast(context, r);
+    if (!await Towers.downloaded()) cfg.setOverlay('towers', false);
+    _towerAsked = false;
+  }
+
+  Future<void> _nearestTower() async {
+    if (!await Towers.downloaded()) {
+      cfg.setOverlay('towers', true);
+      return;
+    }
+    final p = await _myPos();
+    if (p == null) return;
+    final t = await Towers.nearest(p.latitude, p.longitude);
+    if (!mounted) return;
+    if (t == null) return toast(context, 'ما فيه أبراج معروفة قريبة');
+    final d = meters(p.latitude, p.longitude, t.lat, t.lng);
+    final b = bearing(p.latitude, p.longitude, t.lat, t.lng);
+    cfg.setOverlay('towers', true);
+    await layers.goTo(t.lat, t.lng, zoom: 13);
+    if (!mounted) return;
+    toast(context, '📡 أقرب برج: ${t.operator} ${t.gen} — ${fmtDist(d)} باتجاه ${dirName(b)} (الموقع تقديري)', long: true);
+  }
+
+  // ---------------- الكشتات
+  Future<void> _pinHere() async {
+    final p = await _myPos();
+    if (p == null || !mounted) return;
+    final name = await ask(context, 'ثبّت الموقع', 'اسم المكان (مخيم، روضة، بئر…)');
+    if (name == null || name.trim().isEmpty || !mounted) return;
+    final icon = await PinIcon.pick(context);
+    pins.add(PinStore.make(name.trim(), p.latitude, p.longitude, icon));
+    await _commitPins();
+    if (mounted) toast(context, 'انحفظ «${name.trim()}» ✅');
+  }
+
   Future<void> _longPress(LatLng ll) async {
     await layers.setPicked(ll.latitude, ll.longitude);
     if (!mounted) return;
     await showPlaceSheet(context, ll.latitude, ll.longitude,
         onNavigate: () => _startNav(ll.latitude, ll.longitude, 'الوجهة'),
         onSave: (name) async {
-      pins.add({'name': name, 'lat': ll.latitude, 'lng': ll.longitude, 't': DateTime.now().millisecondsSinceEpoch});
-      await prefs.setString('pins', jsonEncode(pins));
-      cfg.setOverlay('pins', true);
-      await layers.setPins(pins);
+      final icon = mounted ? await PinIcon.pick(context) : 'pin';
+      pins.add(PinStore.make(name, ll.latitude, ll.longitude, icon));
+      await _commitPins();
     });
     await layers.setPicked(null, null);
   }
@@ -250,14 +370,8 @@ class _PhoneScreenState extends State<PhoneScreen> {
   }
 
   Future<void> _startNav(double lat, double lng, String name) async {
-    Position? p;
-    try {
-      p = await Geolocator.getCurrentPosition(timeLimit: const Duration(seconds: 10));
-    } catch (_) {}
-    if (p == null) {
-      if (mounted) toast(context, 'ما قدرنا نحدد موقعك — فعّل الـ GPS وأعطِ التطبيق إذن الموقع');
-      return;
-    }
+    final p = await _myPos();
+    if (p == null) return;
     final ok = await nav.start(p.latitude, p.longitude, Place(name, '', lat, lng));
     if (!mounted) return;
     if (!ok) {
@@ -283,20 +397,84 @@ class _PhoneScreenState extends State<PhoneScreen> {
         title: p.name,
         onNavigate: () => _startNav(p.lat, p.lng, p.name),
         onSave: (name) async {
-          pins.add({'name': name, 'lat': p.lat, 'lng': p.lng, 't': DateTime.now().millisecondsSinceEpoch});
-          await prefs.setString('pins', jsonEncode(pins));
-          cfg.setOverlay('pins', true);
-          await layers.setPins(pins);
+          final icon = mounted ? await PinIcon.pick(context) : 'pin';
+          pins.add(PinStore.make(name, p.lat, p.lng, icon));
+          await _commitPins();
         });
     await layers.setPicked(null, null);
   }
 
   void _search() => showSearchSheet(context, origin: _origin, onPick: _goPlace);
 
+  void _pinsList() {
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: const Text('كشتاتي'),
+          content: SizedBox(
+            width: 380,
+            child: pins.isEmpty
+                ? const Text('ما ثبّتت أي مكان للحين. اضغط «ثبّت كشتة» وأنت في المكان، أو اضغط ضغطة طويلة على الخريطة.')
+                : ListView(shrinkWrap: true, children: [
+                    for (var i = 0; i < pins.length; i++)
+                      ListTile(
+                        title: Text('${pins[i]['name']}'),
+                        leading: PinIcon.preview(pins[i]['icon'] as String?, size: 36),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          layers.goTo((pins[i]['lat'] as num).toDouble(), (pins[i]['lng'] as num).toDouble(), zoom: 16);
+                        },
+                        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                          IconButton(
+                            tooltip: 'غيّر الشكل',
+                            icon: const Icon(Icons.edit_outlined),
+                            onPressed: () async {
+                              final icon = await PinIcon.pick(ctx, current: pins[i]['icon'] as String?);
+                              pins[i]['icon'] = icon;
+                              PinStore.touch(pins[i]);
+                              await _commitPins(showLayer: false);
+                              setS(() {});
+                            },
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () async {
+                              await PinStore.removeAt(prefs, pins, i);
+                              await _commitPins(showLayer: false);
+                              setS(() {});
+                            },
+                          ),
+                        ]),
+                      ),
+                  ]),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق'))],
+        ),
+      ),
+    );
+  }
+
   Future<void> _goToCar() async {
     if (car == null) return;
     await launchUrl(Uri.parse('https://www.google.com/maps/dir/?api=1&destination=${car!.lat},${car!.lng}'),
         mode: LaunchMode.externalApplication);
+  }
+
+  void _findCar() {
+    if (car != null) layers.goTo(car!.lat, car!.lng, zoom: 17);
+  }
+
+  void _toggleGuard() {
+    setState(() {
+      guard = guard == null ? car : null;
+      alarm = false;
+    });
+  }
+
+  void _openSettings() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+    if (mounted) setState(() {});
   }
 
   String _ago() {
@@ -317,17 +495,18 @@ class _PhoneScreenState extends State<PhoneScreen> {
     return 'الشاشة مطفية • آخر موقع';
   }
 
+  // ---------------- النوافذ
   void _mapSheet() => openSheet(
         context,
         'الخرائط والطبقات',
         LayersSheet(
           cfg: cfg,
-          overlays: const ['trail', 'pins', 'names', 'tracks'],
+          overlays: const ['trail', 'pins', 'names', 'towers', 'tracks'],
           onOffline: () {
             final c = layers.c;
             if (c == null) return;
             if (!cfg.offlineOk) {
-              toast(context, 'تنزيل الخرائط بدون نت يكون من الثيمات (مو الستلايت)');
+              toast(context, 'تنزيل الخرائط بدون نت يكون من الثيمات (مو الستلايت). اختر ثيم ثم نزّل');
               return;
             }
             Navigator.pop(context);
@@ -335,10 +514,164 @@ class _PhoneScreenState extends State<PhoneScreen> {
           },
           onKeys: () {
             Navigator.pop(context);
-            Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+            _openSettings();
           },
         ),
       );
+
+  void _wildSheet() => openSheet(
+        context,
+        'البر والكشتات',
+        Wrap(spacing: 12, runSpacing: 12, children: [
+          ActionTile(
+              icon: Icons.add_location_alt,
+              label: 'ثبّت كشتة',
+              sub: 'احفظ مكانك الحين',
+              onTap: () {
+                Navigator.pop(context);
+                _pinHere();
+              }),
+          ActionTile(
+              icon: Icons.bookmarks,
+              label: 'كشتاتي',
+              sub: '${pins.length} مكان',
+              onTap: () {
+                Navigator.pop(context);
+                _pinsList();
+              }),
+          ActionTile(
+              icon: Icons.near_me,
+              label: 'أقرب برج',
+              sub: 'اتصالات وإنترنت',
+              onTap: () {
+                Navigator.pop(context);
+                _nearestTower();
+              }),
+          ActionTile(
+              icon: Icons.travel_explore,
+              label: 'حدّث الأسماء هنا',
+              sub: 'وديان • طعوس • رباض',
+              onTap: () async {
+                Navigator.pop(context);
+                cfg.setOverlay('names', true);
+                final m = await refreshNames(layers, fetch: true);
+                if (m != null && mounted) toast(context, m, long: true);
+              }),
+        ]),
+      );
+
+  void _moreSheet() => openSheet(
+        context,
+        'المزيد',
+        Wrap(spacing: 12, runSpacing: 12, children: [
+          ActionTile(
+              icon: Icons.directions_car,
+              label: 'المظهر والأيقونة',
+              sub: 'شكل السيارة • لون • غمقان الأزرار',
+              onTap: () {
+                Navigator.pop(context);
+                openSheet(context, 'المظهر والأيقونة', const LookSheet());
+              }),
+          ActionTile(
+              icon: Icons.tab,
+              label: 'ترتيب الأزرار',
+              sub: 'أضف أو الغِ أو رتّب التبويبات',
+              onTap: () {
+                Navigator.pop(context);
+                openSheet(context, 'ترتيب الأزرار', const TabsSheet());
+              }),
+          ActionTile(
+              icon: Icons.sync,
+              label: 'مزامنة الآن',
+              sub: 'كشتات + مظهر مع شاشة السيارة',
+              onTap: () async {
+                Navigator.pop(context);
+                if (cloud == null) return toast(context, 'اربط الجوال بالسيارة أول');
+                await _syncAll();
+                if (mounted) toast(context, 'تمت المزامنة ✅');
+              }),
+          ActionTile(
+              icon: Icons.satellite_alt,
+              label: 'الأقمار',
+              sub: 'GPS • GLONASS • Galileo • BeiDou',
+              onTap: () {
+                Navigator.pop(context);
+                GnssSheet.show(context, null);
+              }),
+          ActionTile(
+              icon: Icons.qr_code_scanner,
+              label: 'ربط بسيارة',
+              sub: 'امسح رمز الشاشة',
+              onTap: () {
+                Navigator.pop(context);
+                _scanPair();
+              }),
+          ActionTile(
+              icon: Icons.key,
+              label: 'المفاتيح والإعدادات',
+              sub: 'Firebase • الأبراج • الستلايت',
+              onTap: () {
+                Navigator.pop(context);
+                _openSettings();
+              }),
+          ActionTile(
+              icon: Icons.system_update,
+              label: 'تحديث التطبيق',
+              sub: 'نزّل الجديد فوق القديم',
+              onTap: () {
+                Navigator.pop(context);
+                showUpdateFlow(context);
+              }),
+          ActionTile(
+              icon: Icons.info_outline,
+              label: 'حول',
+              sub: 'مصادر الخرائط',
+              onTap: () {
+                Navigator.pop(context);
+                showAboutDialog(
+                  context: context,
+                  applicationName: 'سيارتي',
+                  children: const [
+                    Text('الخرائط: © OpenStreetMap contributors عبر OpenFreeMap.\n'
+                        'الستلايت: Esri / MapTiler / Copernicus Sentinel.\n'
+                        'الأبراج: OpenCelliD (CC BY-SA 4.0).\n'
+                        'أسماء البر: OpenStreetMap (ODbL) عبر Overpass.'),
+                  ],
+                );
+              }),
+        ]),
+      );
+
+  NavItem _tabItem(String id) {
+    final d = TabsPrefs.def(id);
+    switch (id) {
+      case 'gocar':
+        return NavItem(d.icon, d.label, _goToCar);
+      case 'bt':
+        return NavItem(scanning ? Icons.bluetooth_searching : Icons.bluetooth, scanning ? 'يدوّر…' : 'بلوتوث', _bluetooth);
+      case 'guard':
+        return NavItem(guard == null ? Icons.shield_outlined : Icons.shield,
+            guard == null ? 'تنبيه الحركة' : 'التنبيه شغال', _toggleGuard);
+      case 'findcar':
+        return NavItem(d.icon, d.label, _findCar);
+      case 'map':
+        return NavItem(d.icon, d.label, _mapSheet);
+      case 'search':
+        return NavItem(d.icon, d.label, _search);
+      case 'locate':
+        return NavItem(d.icon, d.label, _locate);
+      case 'pin':
+        return NavItem(d.icon, d.label, _pinHere);
+      case 'wild':
+        return NavItem(d.icon, d.label, _wildSheet);
+      case 'tower':
+        return NavItem(d.icon, d.label, _nearestTower);
+      case 'gnss':
+        return NavItem(d.icon, d.label, () => GnssSheet.show(context, null));
+      default:
+        return NavItem(d.icon, d.label, _moreSheet);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -384,19 +717,19 @@ class _PhoneScreenState extends State<PhoneScreen> {
           child: (nav.active || nav.loading)
               ? NavBanner(nav: nav, onStop: _stopNav)
               : GlassCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Text(carName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-              StatusLine('🚗', _state()),
-              StatusLine('🕒', 'آخر تحديث: ${_ago()}'),
-              if (alarm)
-                Container(
-                  margin: const EdgeInsets.only(top: 8),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(12)),
-                  child: const Text('⚠️ السيارة تحركت من مكانها!', style: TextStyle(fontWeight: FontWeight.bold)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                    Text(carName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                    StatusLine('🚗', _state()),
+                    StatusLine('🕒', 'آخر تحديث: ${_ago()}'),
+                    if (alarm)
+                      Container(
+                        margin: const EdgeInsets.only(top: 8),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(12)),
+                        child: const Text('⚠️ السيارة تحركت من مكانها!', style: TextStyle(fontWeight: FontWeight.bold)),
+                      ),
+                  ]),
                 ),
-            ]),
-          ),
         ),
         Positioned(
           right: 10,
@@ -408,12 +741,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
               const SizedBox(height: 22),
               SideBtn(icon: Icons.search, tip: 'بحث', onTap: _search),
               const SizedBox(height: 10),
-              SideBtn(
-                  icon: Icons.directions_car,
-                  tip: 'وين سيارتي',
-                  onTap: () {
-                    if (car != null) layers.goTo(car!.lat, car!.lng, zoom: 17);
-                  }),
+              SideBtn(icon: Icons.directions_car, tip: 'وين سيارتي', onTap: _findCar),
               const SizedBox(height: 10),
               SideBtn(icon: Icons.layers, tip: 'الخرائط والطبقات', onTap: _mapSheet),
             ]),
@@ -424,17 +752,10 @@ class _PhoneScreenState extends State<PhoneScreen> {
           right: 12,
           bottom: pad.bottom + 46,
           child: Center(
-            child: SayNavBar(items: [
-              NavItem(Icons.directions_walk, 'ودّني لها', _goToCar),
-              NavItem(scanning ? Icons.bluetooth_searching : Icons.bluetooth, scanning ? 'يدوّر…' : 'بلوتوث', _bluetooth),
-              NavItem(guard == null ? Icons.shield_outlined : Icons.shield, guard == null ? 'تنبيه الحركة' : 'التنبيه شغال', () {
-                setState(() {
-                  guard = guard == null ? car : null;
-                  alarm = false;
-                });
-              }),
-              NavItem(Icons.layers, 'الخرائط', _mapSheet),
-            ]),
+            child: ValueListenableBuilder<int>(
+              valueListenable: TabsPrefs.rev,
+              builder: (_, __, ___) => SayNavBar(items: [for (final id in TabsPrefs.visible) _tabItem(id)]),
+            ),
           ),
         ),
       ]),
