@@ -6,7 +6,7 @@ import 'theme_engine.dart';
 
 /// اختيارات المستخدم للخريطة: الثيم، صورة القمر، والطبقات (تنحفظ)
 class MapConfig extends ChangeNotifier {
-  String themeId = 'sand';
+  String themeId = 'desert';
   String baseId = 'theme'; // 'theme' = خريطة بثيم، غيره = ستلايت
   Set<String> overlays = {'trail', 'pins'};
   SharedPreferences? _p;
