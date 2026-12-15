@@ -8,6 +8,7 @@ import '../services/speed.dart';
 import '../services/store.dart';
 import '../services/tower_icon.dart';
 import '../services/towers.dart';
+import 'offline_picker.dart';
 
 /// يرسم طبقات «سيارتي» فوق الخريطة: المسار، السيارة، الأبراج، الكشتات، الأسماء، الدروب
 class MapLayers extends ChangeNotifier {
@@ -340,7 +341,7 @@ class MapLayers extends ChangeNotifier {
         minzoom: 7,
       );
     } catch (_) {
-      // الستلايت ما فيه بيانات طرق — عادي
+      // الستلايتات ما فيه بيانات طرق — عادي
     }
   }
 
@@ -377,56 +378,6 @@ Future<void> refreshTowers(MapLayers l) async {
   await l.setTowers(await Towers.around(t.latitude, t.longitude, 25));
 }
 
-/// تنزيل منطقة للاستخدام بدون نت
-Future<void> downloadOfflineArea(BuildContext context, MapLibreMapController c, String styleUrl) async {
-  final b = await c.getVisibleRegion();
-  final zoom = c.cameraPosition?.zoom ?? 10;
-  if (!context.mounted) return;
-  if (zoom < 8) {
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('قرّب الخريطة أكثر على المنطقة اللي تبي تنزلها (مثلاً منطقة الكشتة)')));
-    return;
-  }
-  final progress = ValueNotifier<double>(0);
-  final msg = ValueNotifier<String>('جاري التنزيل…');
-  showDialog(
-    context: context,
-    barrierDismissible: false,
-    builder: (ctx) => AlertDialog(
-      title: const Text('تنزيل الخريطة بدون نت'),
-      content: ValueListenableBuilder<double>(
-        valueListenable: progress,
-        builder: (_, v, __) => Column(mainAxisSize: MainAxisSize.min, children: [
-          LinearProgressIndicator(value: v / 100),
-          const SizedBox(height: 12),
-          ValueListenableBuilder<String>(valueListenable: msg, builder: (_, m, __) => Text(m)),
-        ]),
-      ),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق'))],
-    ),
-  );
-  try {
-    await downloadOfflineRegion(
-      OfflineRegionDefinition(
-        bounds: b,
-        mapStyleUrl: styleUrl,
-        minZoom: (zoom - 2).clamp(5, 12).toDouble(),
-        maxZoom: 15,
-      ),
-      metadata: {'name': 'منطقة ${DateTime.now().toIso8601String().substring(0, 10)}'},
-      onEvent: (e) {
-        if (e is InProgress) {
-          progress.value = e.progress;
-          msg.value = 'جاري التنزيل… ${e.progress.round()}%';
-        } else if (e is Success) {
-          progress.value = 100;
-          msg.value = 'تم ✅ — هذي المنطقة تشتغل الحين بدون نت (كل الثيمات)';
-        } else if (e is Error) {
-          msg.value = 'صار خطأ — تأكد من النت وجرب منطقة أصغر';
-        }
-      },
-    );
-  } catch (_) {
-    msg.value = 'صار خطأ — تأكد من النت وجرب منطقة أصغر';
-  }
-}
+/// تنزيل منطقة للاستخدام بدون نت (نافذة اختيار المنطقة: الظاهرة، الرياض، الصمان، المملكة)
+Future<void> downloadOfflineArea(BuildContext context, MapLibreMapController c, String styleUrl) =>
+    showOfflinePicker(context, c, styleUrl);
