@@ -33,6 +33,37 @@ class Cloud {
     }
   }
 
+  /// يقرأ عقدة (مثل pins أو look). يرجّع {} إذا فاضية، و null إذا فشل الاتصال
+  Future<Map<String, dynamic>?> getMap(String path) async {
+    try {
+      final r = await http.get(_u(path)).timeout(const Duration(seconds: 10));
+      if (r.statusCode != 200) return null;
+      final d = jsonDecode(r.body);
+      if (d == null) return <String, dynamic>{};
+      return d is Map ? Map<String, dynamic>.from(d) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> patchMap(String path, Map<String, dynamic> body) async {
+    try {
+      final r = await http.patch(_u(path), body: jsonEncode(body)).timeout(const Duration(seconds: 12));
+      return r.statusCode >= 200 && r.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> putMap(String path, Map<String, dynamic> body) async {
+    try {
+      final r = await http.put(_u(path), body: jsonEncode(body)).timeout(const Duration(seconds: 12));
+      return r.statusCode >= 200 && r.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<Map<String, dynamic>?> getLast() async {
     try {
       final r = await http.get(_u('last')).timeout(const Duration(seconds: 8));

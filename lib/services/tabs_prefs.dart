@@ -7,9 +7,9 @@ class TabDef {
   const TabDef(this.id, this.label, this.icon);
 }
 
-/// التبويبات السفلية: اختر اللي تبيه ورتّبه (تنحفظ)
+/// التبويبات السفلية: اختر اللي تبيه ورتّبه (تنحفظ). لكل جهاز (سيارة/جوال) قائمته.
 class TabsPrefs {
-  static const all = <TabDef>[
+  static const _carTabs = <TabDef>[
     TabDef('trip', 'الرحلة', Icons.route),
     TabDef('wild', 'البر', Icons.terrain),
     TabDef('map', 'الخرائط', Icons.layers),
@@ -20,18 +20,40 @@ class TabsPrefs {
     TabDef('gnss', 'الأقمار', Icons.satellite_alt),
     TabDef('more', 'المزيد', Icons.apps),
   ];
-  static const maxTabs = 5;
-  static const _defaultOn = ['trip', 'wild', 'map', 'more'];
+  static const _phoneTabs = <TabDef>[
+    TabDef('gocar', 'ودّني لها', Icons.directions_walk),
+    TabDef('bt', 'بلوتوث', Icons.bluetooth),
+    TabDef('guard', 'تنبيه الحركة', Icons.shield_outlined),
+    TabDef('findcar', 'وين سيارتي', Icons.directions_car),
+    TabDef('map', 'الخرائط', Icons.layers),
+    TabDef('search', 'بحث', Icons.search),
+    TabDef('locate', 'موقعي', Icons.my_location),
+    TabDef('pin', 'ثبّت كشتة', Icons.add_location_alt),
+    TabDef('wild', 'البر', Icons.terrain),
+    TabDef('tower', 'أقرب برج', Icons.cell_tower),
+    TabDef('gnss', 'الأقمار', Icons.satellite_alt),
+    TabDef('more', 'المزيد', Icons.apps),
+  ];
 
-  static List<String> order = [for (final t in all) t.id];
-  static Set<String> on = {..._defaultOn};
+  static const maxTabs = 5;
+  static bool phone = false;
+
+  static List<TabDef> get all => phone ? _phoneTabs : _carTabs;
+  static List<String> get _defaultOn =>
+      phone ? ['gocar', 'bt', 'guard', 'map', 'more'] : ['trip', 'wild', 'map', 'more'];
+
+  static List<String> order = [for (final t in _carTabs) t.id];
+  static Set<String> on = {'trip', 'wild', 'map', 'more'};
   static final rev = ValueNotifier<int>(0);
 
-  static TabDef def(String id) => all.firstWhere((t) => t.id == id);
+  static TabDef def(String id) => all.firstWhere((t) => t.id == id, orElse: () => all.last);
 
   static List<String> get visible => [for (final id in order) if (on.contains(id)) id];
 
-  static Future<void> load() async {
+  static Future<void> load({bool phone = false}) async {
+    TabsPrefs.phone = phone;
+    order = [for (final t in all) t.id];
+    on = {..._defaultOn};
     try {
       final p = await SharedPreferences.getInstance();
       final o = p.getStringList('tabs_order');
