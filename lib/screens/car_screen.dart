@@ -14,6 +14,7 @@ import '../services/car_service.dart';
 import '../config.dart';
 import '../services/keys.dart';
 import '../services/map_config.dart';
+import '../services/pin_icon.dart';
 import '../services/store.dart';
 import '../services/tabs_prefs.dart';
 import '../services/towers.dart';
@@ -254,8 +255,9 @@ class _CarScreenState extends State<CarScreen> {
   Future<void> _pin() async {
     if (me == null) return toast(context, 'ننتظر إشارة الـ GPS');
     final name = await ask(context, 'ثبّت الموقع', 'اسم المكان (مخيم، روضة، بئر…)');
-    if (name == null || name.trim().isEmpty) return;
-    pins.add({'name': name.trim(), 'lat': me!.lat, 'lng': me!.lng, 't': DateTime.now().millisecondsSinceEpoch});
+    if (name == null || name.trim().isEmpty || !mounted) return;
+    final icon = await PinIcon.pick(context);
+    pins.add({'name': name.trim(), 'icon': icon, 'lat': me!.lat, 'lng': me!.lng, 't': DateTime.now().millisecondsSinceEpoch});
     await prefs.setString('pins', jsonEncode(pins));
     cfg.setOverlay('pins', true);
     await layers.setPins(pins);
@@ -269,7 +271,8 @@ class _CarScreenState extends State<CarScreen> {
         from: me,
         onNavigate: () => _startNav(ll.latitude, ll.longitude, 'الوجهة'),
         onSave: (name) async {
-      pins.add({'name': name, 'lat': ll.latitude, 'lng': ll.longitude, 't': DateTime.now().millisecondsSinceEpoch});
+      final icon = mounted ? await PinIcon.pick(context) : 'pin';
+      pins.add({'name': name, 'icon': icon, 'lat': ll.latitude, 'lng': ll.longitude, 't': DateTime.now().millisecondsSinceEpoch});
       await prefs.setString('pins', jsonEncode(pins));
       cfg.setOverlay('pins', true);
       await layers.setPins(pins);
@@ -304,7 +307,8 @@ class _CarScreenState extends State<CarScreen> {
         from: me,
         onNavigate: () => _startNav(p.lat, p.lng, p.name),
         onSave: (name) async {
-          pins.add({'name': name, 'lat': p.lat, 'lng': p.lng, 't': DateTime.now().millisecondsSinceEpoch});
+          final icon = mounted ? await PinIcon.pick(context) : 'pin';
+          pins.add({'name': name, 'icon': icon, 'lat': p.lat, 'lng': p.lng, 't': DateTime.now().millisecondsSinceEpoch});
           await prefs.setString('pins', jsonEncode(pins));
           cfg.setOverlay('pins', true);
           await layers.setPins(pins);
@@ -323,26 +327,39 @@ class _CarScreenState extends State<CarScreen> {
           content: SizedBox(
             width: 380,
             child: pins.isEmpty
-                ? const Text('ما ثبّتت أي مكان لللحين. اضغط «ثبّت كشتة» وأنت في المكان.')
+                ? const Text('ما ثبّتت أي مكان للحين. اضغط «ثبّت كشتة» وأنت في المكان.')
                 : ListView(shrinkWrap: true, children: [
                     for (var i = 0; i < pins.length; i++)
                       ListTile(
                         title: Text('${pins[i]['name']}'),
-                        leading: const Icon(Icons.place, color: kAccent),
+                        leading: PinIcon.preview(pins[i]['icon'] as String?, size: 36),
                         onTap: () {
                           Navigator.pop(ctx);
                           follow = false;
                           layers.goTo((pins[i]['lat'] as num).toDouble(), (pins[i]['lng'] as num).toDouble(), zoom: 16);
                         },
-                        trailing: IconButton(
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () async {
-                            pins.removeAt(i);
-                            await prefs.setString('pins', jsonEncode(pins));
-                            await layers.setPins(pins);
-                            setS(() {});
-                          },
-                        ),
+                        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                          IconButton(
+                            tooltip: 'غيّر الشكل',
+                            icon: const Icon(Icons.edit_outlined),
+                            onPressed: () async {
+                              final icon = await PinIcon.pick(ctx, current: pins[i]['icon'] as String?);
+                              pins[i]['icon'] = icon;
+                              await prefs.setString('pins', jsonEncode(pins));
+                              await layers.setPins(pins);
+                              setS(() {});
+                            },
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () async {
+                              pins.removeAt(i);
+                              await prefs.setString('pins', jsonEncode(pins));
+                              await layers.setPins(pins);
+                              setS(() {});
+                            },
+                          ),
+                        ]),
                       ),
                   ]),
           ),
