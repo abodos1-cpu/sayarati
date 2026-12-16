@@ -154,11 +154,16 @@ class MapLayers extends ChangeNotifier {
 
   double? carLat, carLng; // آخر موقع للسيارة (يظهر كإحداثيات على الخريطة)
 
-  Future<void> setCar(double lat, double lng, String color) {
+  /// [hdg] = اتجاه الحركة من الـ GPS نفسه (أدق من حسابه من الحركة)، و[moving] = السيارة تتحرك فعلاً
+  Future<void> setCar(double lat, double lng, String color, {int hdg = -1, bool moving = true}) {
     carLat = lat;
     carLng = lng;
     _lastCarColor = color;
-    if (_pLat == null) {
+    if (hdg >= 0 && moving) {
+      heading = hdg.toDouble();
+      _pLat = lat;
+      _pLng = lng;
+    } else if (_pLat == null) {
       _pLat = lat;
       _pLng = lng;
     } else if (meters(_pLat!, _pLng!, lat, lng) > 6) {
@@ -341,7 +346,7 @@ class MapLayers extends ChangeNotifier {
         minzoom: 7,
       );
     } catch (_) {
-      // الستلايتات ما فيه بيانات طرق — عادي
+      // الستلايت ما فيه بيانات طرق — عادي
     }
   }
 

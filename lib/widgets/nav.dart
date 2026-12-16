@@ -28,6 +28,9 @@ class NavController extends ChangeNotifier {
   bool loading = false;
   String? error;
   bool arrived = false;
+  bool weak = false; // إشارة GPS ضعيفة (موقع متوقّع)
+  bool offRoute = false;
+  int _off = 0;
   NavStep? next;
   double toNext = 0, remaining = 0;
   int _i = 0;
@@ -50,6 +53,8 @@ class NavController extends ChangeNotifier {
     route = _ext(r, to);
     dest = to;
     arrived = false;
+    offRoute = false;
+    _off = 0;
     _i = 0;
     _said.clear();
     Voice.load();
@@ -61,7 +66,14 @@ class NavController extends ChangeNotifier {
     return true;
   }
 
-  void update(double lat, double lng) {
+  void setWeak(bool v) {
+    if (weak == v) return;
+    weak = v;
+    notifyListeners();
+  }
+
+  /// [acc] = دقة الـ GPS بالمتر؛ كل ما كانت أضعف نتساهل أكثر قبل ما نعتبرك خرجت من المسار
+  void update(double lat, double lng, {int acc = 0}) {
     final r = route;
     if (r == null) return;
     final n = r.pts.length;
@@ -77,11 +89,21 @@ class NavController extends ChangeNotifier {
     }
 
     scan(max(0, _i - 3), min(n - 2, _i + 150));
-    if (best > 150) scan(0, n - 2);
-    if (best > 150) {
-      _reroute(lat, lng);
+    final limit = max(130.0, acc * 2.5);
+    if (best > limit) scan(0, n - 2);
+    if (best > limit) {
+      // لازم 3 قراءات ورا بعض خارج المسار قبل ما نعيد الحساب (يمنع القطع من قفزة GPS وحدة)
+      _off++;
+      offRoute = true;
+      if (_off >= 3) {
+        _off = 0;
+        _reroute(lat, lng);
+      }
+      notifyListeners();
       return;
     }
+    _off = 0;
+    offRoute = false;
     _i = bj;
     final v = r.pts[bj + 1];
     final toV = meters(lat, lng, v[0], v[1]);
@@ -121,6 +143,7 @@ class NavController extends ChangeNotifier {
     if (r == null || route == null) return;
     route = _ext(r, to);
     _i = 0;
+    offRoute = false;
     await layers.setRoute(route!.pts);
     update(lat, lng);
   }
@@ -130,6 +153,8 @@ class NavController extends ChangeNotifier {
     dest = null;
     next = null;
     arrived = false;
+    weak = false;
+    offRoute = false;
     await layers.setRoute(null);
     notifyListeners();
   }
@@ -189,6 +214,13 @@ class NavBanner extends StatelessWidget {
                   ]),
                 ),
               ]),
+              if (nav.offRoute || nav.weak)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                      nav.weak ? '📡 إشارة الـ GPS ضعيفة — موقعك متوقّع مؤقتاً' : '↩️ خرجت عن المسار… نعيد الحساب',
+                      style: const TextStyle(color: Color(0xFFFBBF24), fontSize: 14, fontWeight: FontWeight.w700)),
+                ),
               const Divider(color: Colors.white24, height: 16),
               Row(children: [
                 Expanded(

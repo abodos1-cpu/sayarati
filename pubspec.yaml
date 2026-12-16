@@ -25,6 +25,7 @@ dependencies:
   ota_update: ^7.0.0              # تنزيل وتثبيت التحديث من داخل التطبيق
   package_info_plus: ^8.0.0
   flutter_tts: ^4.2.0             # صوت الملاحة وتنبيهات السرعة
+  wakelock_plus: ^1.2.8           # إبقاء الشاشة شغالة أثناء الملاحة
 
 dev_dependencies:
   flutter_test:

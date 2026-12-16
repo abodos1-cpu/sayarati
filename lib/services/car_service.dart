@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
 import 'beacon.dart';
 import 'cloud.dart';
+import 'gps_prefs.dart';
 import 'store.dart';
 
 /// خدمة جهاز السيارة: تشتغل بالخلفية دائماً، وتقوم تلقائياً مع تشغيل الشاشة.
@@ -108,14 +109,36 @@ Future<void> onStart(ServiceInstance service) async {
   }
 
   // ---------------- GPS
-  final settings = AndroidSettings(
-    accuracy: LocationAccuracy.best,
-    distanceFilter: 0,
-    intervalDuration: const Duration(seconds: 2),
-  );
-  Geolocator.getPositionStream(locationSettings: settings).listen((pos) async {
-    final p = Pt(pos.latitude, pos.longitude, DateTime.now().millisecondsSinceEpoch,
-        spd: (pos.speed * 3.6).round().clamp(0, 400), acc: pos.accuracy.round());
+  // «قمر مباشر» (افتراضي للسيارة): نقرأ من شريحة الـ GPS نفسها بدون دمج الشبكة، وهذا يمنع القفزات
+  final rawGps = prefs.getBool('gps_raw') ?? true;
+  StreamSubscription<Position>? gpsSub;
+  var lastFixAt = DateTime.now();
+  var lastAccepted = DateTime.fromMillisecondsSinceEpoch(0);
+  var skipped = 0;
+
+  Future<void> onFix(Position pos) async {
+    lastFixAt = DateTime.now();
+    final now = lastFixAt.millisecondsSinceEpoch;
+    final prev = latest;
+    // نتجاهل القراءات الضعيفة جداً أو القفزات المستحيلة (بس لا نتجاهل أكثر من 6 قراءات ورا بعض)
+    if (prev != null && skipped < 6) {
+      final dt = (now - prev.t) / 1000.0;
+      final jump = meters(prev.lat, prev.lng, pos.latitude, pos.longitude);
+      final weak = pos.accuracy > 80 && now - prev.t < 20000;
+      final impossible = dt > 0 && dt < 30 && jump / dt > 90 && pos.accuracy > 15;
+      if (weak || impossible) {
+        skipped++;
+        gps = 'إشارة ضعيفة (دقة ${pos.accuracy.round()} م) — نتجاهل القراءة';
+        report();
+        return;
+      }
+    }
+    skipped = 0;
+    lastAccepted = lastFixAt;
+    final moving = pos.speed > 1.0;
+    final h = (moving && pos.heading.isFinite && pos.heading >= 0) ? pos.heading.round() % 360 : -1;
+    final p = Pt(pos.latitude, pos.longitude, now,
+        spd: (pos.speed * 3.6).round().clamp(0, 400), acc: pos.accuracy.round(), hdg: h);
     final firstFix = latest == null;
     latest = p;
     latestSent = false;
@@ -130,9 +153,27 @@ Future<void> onStart(ServiceInstance service) async {
       await broadcast(p);
     }
     report();
-  }, onError: (_) {
-    gps = 'ما فيه صلاحية الموقع أو الـ GPS مطفي';
-    report();
+  }
+
+  void listenGps() {
+    gpsSub?.cancel();
+    gpsSub = Geolocator.getPositionStream(locationSettings: GpsPrefs.settings(distance: 0, seconds: 1, forceRaw: rawGps))
+        .listen(onFix, onError: (_) {
+      gps = 'ما فيه صلاحية الموقع أو الـ GPS مطفي';
+      report();
+    });
+  }
+
+  listenGps();
+
+  // حارس: إذا انقطعت القراءات أكثر من 20 ثانية نعيد تشغيل الاستقبال (يعالج «يقطع وسط الطريق»)
+  Timer.periodic(const Duration(seconds: 10), (_) {
+    if (DateTime.now().difference(lastFixAt).inSeconds > 20) {
+      lastFixAt = DateTime.now();
+      gps = 'انقطع الاستقبال — نعيد تشغيل الـ GPS…';
+      listenGps();
+      report();
+    }
   });
 
   // ---------------- الرفع للسحابة

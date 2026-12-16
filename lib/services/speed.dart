@@ -7,6 +7,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'gps_prefs.dart';
 import 'store.dart';
 import 'voice.dart';
 
@@ -35,8 +36,7 @@ class SpeedGuard extends ChangeNotifier {
       await Voice.load();
       var perm = await Geolocator.checkPermission();
       if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return;
-      _sub = Geolocator.getPositionStream(
-              locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 5))
+      _sub = Geolocator.getPositionStream(locationSettings: GpsPrefs.settings(distance: 3, seconds: 1))
           .listen((q) => update(q.latitude, q.longitude, (q.speed * 3.6).round().clamp(0, 300)),
               onError: (_) {});
     } catch (_) {}

@@ -19,6 +19,8 @@ class SayMap extends StatefulWidget {
   final VoidCallback? onUserMove;
   final VoidCallback? onIdle;
   final void Function(LatLng)? onLongPress;
+  /// ضغطة عادية: (مكان الإصبع على الشاشة، الإحداثيات، نقطة الخريطة)
+  final void Function(Offset, LatLng, Point<double>)? onTap;
   final bool myLocation;
   const SayMap(
       {super.key,
@@ -28,6 +30,7 @@ class SayMap extends StatefulWidget {
       this.onUserMove,
       this.onIdle,
       this.onLongPress,
+      this.onTap,
       this.myLocation = false});
 
   @override
@@ -39,6 +42,8 @@ class _SayMapState extends State<SayMap> {
   String key = '';
   bool loaded = false;
   Timer? guard;
+  Offset? _down, _lastUp;
+  DateTime _upAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   String _k() => '${widget.cfg.baseId}/${widget.cfg.themeId}/${widget.cfg.styleKey}';
 
@@ -85,7 +90,16 @@ class _SayMapState extends State<SayMap> {
       Positioned.fill(
         child: Listener(
           behavior: HitTestBehavior.translucent,
-          onPointerMove: (_) => widget.onUserMove?.call(),
+          onPointerDown: (e) => _down = e.position,
+          onPointerUp: (e) {
+            _lastUp = e.position;
+            _upAt = DateTime.now();
+          },
+          onPointerMove: (e) {
+            // حركة بسيطة (رجفة إصبع) ما تعتبر تحريك للخريطة
+            final d = _down;
+            if (d == null || (e.position - d).distance > 16) widget.onUserMove?.call();
+          },
           child: MapLibreMap(
             styleString: style!,
             initialCameraPosition: const CameraPosition(target: LatLng(24.7136, 46.6753), zoom: 11),
@@ -99,6 +113,10 @@ class _SayMapState extends State<SayMap> {
               await widget.onStyleReady();
             },
             onMapLongClick: (_, ll) => widget.onLongPress?.call(ll),
+            onMapClick: (pt, ll) {
+              final fresh = _lastUp != null && DateTime.now().difference(_upAt).inMilliseconds < 900;
+              widget.onTap?.call(fresh ? _lastUp! : Offset(pt.x.toDouble(), pt.y.toDouble()), ll, pt);
+            },
             onCameraIdle: widget.onIdle,
           ),
         ),

@@ -10,11 +10,16 @@ class Pt {
   final int t; // ms
   final int spd; // كم/س
   final int acc; // متر
-  Pt(this.lat, this.lng, this.t, {this.spd = 0, this.acc = 0});
+  final int hdg; // اتجاه الحركة بالدرجات (-1 = غير معروف)
+  Pt(this.lat, this.lng, this.t, {this.spd = 0, this.acc = 0, this.hdg = -1});
 
-  Map<String, dynamic> toJson() => {'lat': lat, 'lng': lng, 't': t, 'spd': spd, 'acc': acc};
+  Map<String, dynamic> toJson() =>
+      {'lat': lat, 'lng': lng, 't': t, 'spd': spd, 'acc': acc, if (hdg >= 0) 'hdg': hdg};
   static Pt fromJson(Map m) => Pt((m['lat'] as num).toDouble(), (m['lng'] as num).toDouble(),
-      (m['t'] as num).toInt(), spd: (m['spd'] ?? 0 as num).toInt(), acc: (m['acc'] ?? 0 as num).toInt());
+      (m['t'] as num).toInt(),
+      spd: (m['spd'] ?? 0 as num).toInt(),
+      acc: (m['acc'] ?? 0 as num).toInt(),
+      hdg: ((m['hdg'] ?? -1) as num).toInt());
 
   double distanceTo(Pt o) => meters(lat, lng, o.lat, o.lng);
 }
