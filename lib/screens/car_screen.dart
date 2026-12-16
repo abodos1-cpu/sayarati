@@ -9,10 +9,14 @@ import 'package:flutter_ble_peripheral/flutter_ble_peripheral.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/awake.dart';
 import '../services/beacon.dart';
 import '../services/car_service.dart';
 import '../config.dart';
 import '../services/cloud.dart';
+import '../services/follow.dart';
+import '../services/gps_prefs.dart';
+import '../services/identify.dart';
 import '../services/keys.dart';
 import '../services/map_config.dart';
 import '../services/pin_icon.dart';
@@ -21,6 +25,8 @@ import '../services/store.dart';
 import '../services/tabs_prefs.dart';
 import '../services/towers.dart';
 import '../widgets/gnss_sheet.dart';
+import '../widgets/gps_source.dart';
+import '../widgets/identify_bubble.dart';
 import '../widgets/layers_sheet.dart';
 import '../widgets/look_sheet.dart';
 import '../widgets/map_controls.dart';
@@ -48,7 +54,10 @@ class _CarScreenState extends State<CarScreen> {
   late SharedPreferences prefs;
   Map<String, dynamic> status = {};
   Pt? me;
-  bool follow = true;
+  late final FollowCtl fol = FollowCtl(layers);
+  final idc = IdentifyCtl();
+  bool weak = false; // نعتمد على موقع متوقّع لأن الـ GPS انقطع
+  Timer? _drTimer;
   bool backMode = false;
   bool statusOpen = false;
   bool ready = false;
@@ -97,9 +106,17 @@ class _CarScreenState extends State<CarScreen> {
     await prefs.setString('db', Keys.firebaseUrl);
     await cfg.load();
     await TabsPrefs.load();
+    await fol.load();
+    await GpsPrefs.load(defaultRaw: true);
+    await Awake.load();
     _ovKey = _key();
     cfg.addListener(_onCfg);
+    fol.addListener(() {
+      if (mounted) setState(() {});
+    });
     nav.addListener(() {
+      fol.navActive = nav.active;
+      Awake.nav(nav.active || nav.loading); // الشاشة ما تنطفي أثناء الملاحة
       if (mounted) setState(() {});
     });
     pins = PinStore.load(prefs);
@@ -115,11 +132,17 @@ class _CarScreenState extends State<CarScreen> {
       });
       if (me != null) {
         _ble(me!);
-        layers.setCar(me!.lat, me!.lng, '#2563EB');
-        if (nav.active) nav.update(me!.lat, me!.lng);
-        if (follow) layers.pan(me!.lat, me!.lng);
+        final fresh = DateTime.now().millisecondsSinceEpoch - me!.t < 3000;
+        // القراءة القديمة ما نرسمها (يتولاها التوقّع)، إلا أول مرة عشان تظهر السيارة
+        if (fresh || layers.carLat == null) _applyFix(me!.lat, me!.lng, me!);
+        if (fresh && weak) {
+          weak = false;
+          nav.setWeak(false);
+        }
       }
     });
+    // إذا انقطع الـ GPS ثواني (نفق، جسر…) نكمل نتوقع مكانك على اتجاهك وسرعتك بدل ما تقف الملاحة
+    _drTimer = Timer.periodic(const Duration(seconds: 1), (_) => _deadReckon());
     trailTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       _loadTrail();
       if (++_tick % 3 == 0) _syncAll(); // كل 30 ثانية: مزامنة الكشتات والمظهر مع الجوال
@@ -129,6 +152,49 @@ class _CarScreenState extends State<CarScreen> {
     Updater.check().then((u) {
       if (u != null && mounted) toast(context, '🔔 فيه نسخة جديدة (${u.name}) — المزيد ← تحديث التطبيق', long: true);
     }).catchError((_) {});
+  }
+
+  /// موقع جديد (حقيقي أو متوقّع): السيارة + الملاحة + متابعة الكاميرا
+  void _applyFix(double lat, double lng, Pt src) {
+    final moving = src.spd >= 3;
+    layers.setCar(lat, lng, '#2563EB', hdg: src.hdg, moving: moving);
+    if (nav.active) nav.update(lat, lng, acc: src.acc);
+    fol.update(lat, lng,
+        heading: src.hdg >= 0 ? src.hdg.toDouble() : layers.heading,
+        speed: src.spd,
+        toNext: nav.active ? nav.toNext : null);
+  }
+
+  (double, double) _move(double lat, double lng, double brg, double d) {
+    const r = 6371000.0;
+    final b = brg * pi / 180, la = lat * pi / 180, lo = lng * pi / 180, dr = d / r;
+    final la2 = asin(sin(la) * cos(dr) + cos(la) * sin(dr) * cos(b));
+    final lo2 = lo + atan2(sin(b) * sin(dr) * cos(la), cos(dr) - sin(la) * sin(la2));
+    return (la2 * 180 / pi, lo2 * 180 / pi);
+  }
+
+  void _deadReckon() {
+    final p = me;
+    if (p == null || !mounted) return;
+    final age = (DateTime.now().millisecondsSinceEpoch - p.t) / 1000.0;
+    if (age < 3.5) return;
+    // نتوقع بس إذا كنا نتحرك بسرعة معقولة وما مرّ وقت طويل
+    if (age > 25 || p.spd < 12) {
+      if (weak && age > 25) {
+        weak = false;
+        nav.setWeak(false);
+        setState(() {});
+      }
+      return;
+    }
+    final h = p.hdg >= 0 ? p.hdg.toDouble() : layers.heading;
+    final (la, lo) = _move(p.lat, p.lng, h, p.spd / 3.6 * age);
+    if (!weak) {
+      weak = true;
+      nav.setWeak(true);
+      setState(() {});
+    }
+    _applyFix(la, lo, p);
   }
 
   // بث البلوتوث من الواجهة (أضمن من الخدمة بالخلفية)
@@ -171,6 +237,10 @@ class _CarScreenState extends State<CarScreen> {
     sub?.cancel();
     trailTimer?.cancel();
     idleTimer?.cancel();
+    _drTimer?.cancel();
+    idc.dispose();
+    fol.dispose();
+    Awake.nav(false);
     cfg.removeListener(_onCfg);
     super.dispose();
   }
@@ -276,7 +346,7 @@ class _CarScreenState extends State<CarScreen> {
     if (t == null) return toast(context, 'ما فيه أبراج معروفة قريبة');
     final d = meters(me!.lat, me!.lng, t.lat, t.lng);
     final b = bearing(me!.lat, me!.lng, t.lat, t.lng);
-    follow = false;
+    fol.pause();
     cfg.setOverlay('towers', true);
     await layers.goTo(t.lat, t.lng, zoom: 13);
     if (!mounted) return;
@@ -321,12 +391,15 @@ class _CarScreenState extends State<CarScreen> {
     if (!ok) {
       toast(context, nav.error ?? 'تعذّر بدء الملاحة', long: true);
     } else {
-      setState(() => follow = false);
+      // الكاميرا تتابعك طول الملاحة
+      fol.navActive = true;
+      fol.engage();
+      _applyFix(me!.lat, me!.lng, me!);
     }
   }
 
   Future<void> _goPlace(Place p) async {
-    follow = false;
+    fol.pause();
     await layers.goTo(p.lat, p.lng, zoom: 16);
     await layers.setPicked(p.lat, p.lng);
     if (!mounted) return;
@@ -361,7 +434,7 @@ class _CarScreenState extends State<CarScreen> {
                         leading: PinIcon.preview(pins[i]['icon'] as String?, size: 36),
                         onTap: () {
                           Navigator.pop(ctx);
-                          follow = false;
+                          fol.pause();
                           layers.goTo((pins[i]['lat'] as num).toDouble(), (pins[i]['lng'] as num).toDouble(), zoom: 16);
                         },
                         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -392,6 +465,65 @@ class _CarScreenState extends State<CarScreen> {
         ),
       ),
     );
+  }
+
+  /// «موقعي»: يرجّع المتابعة ويروح لمكانك
+  void _locate() {
+    fol.engage();
+    if (me != null) layers.goTo(me!.lat, me!.lng, zoom: 16);
+  }
+
+  /// زر المتابعة: إذا واقفة يرجّعها، وإذا شغالة يبدّل الوضع (ثابت ← زوم تلقائي ← اتجاه ← بدون)
+  void _followTap() {
+    if (!fol.following) {
+      _locate();
+      toast(context, '✅ ${fol.label}');
+      return;
+    }
+    fol.cycle();
+    toast(context, fol.following ? '✅ ${fol.label}' : '⏸️ بدون متابعة — الخريطة حرّة');
+  }
+
+  // ---------------------------------------------------------------- الضغط الذكي
+  Future<void> _mapTap(Offset at, LatLng ll, Point<double> pt) async {
+    final c = layers.c;
+    if (c == null) return;
+    final zoom = c.cameraPosition?.zoom ?? 14.0;
+    layers.setPicked(ll.latitude, ll.longitude);
+    idc.tap(at, ll.latitude, ll.longitude, zoom,
+        mc: c,
+        pt: pt,
+        pins: cfg.has('pins') ? pins : const [],
+        towers: cfg.has('towers'),
+        carLat: me?.lat,
+        carLng: me?.lng,
+        following: fol.following,
+        onHide: () {
+          if (!idc.visible) layers.setPicked(null, null);
+        });
+  }
+
+  Future<void> _identifyDetails() async {
+    final lat = idc.lat, lng = idc.lng;
+    if (lat == null || lng == null) return;
+    final hits = List<Hit>.of(idc.hits);
+    final top = hits.isEmpty ? null : hits.first;
+    final tlat = top?.lat ?? lat, tlng = top?.lng ?? lng;
+    final details = hits.isEmpty
+        ? 'ما لقيت شي مسجّل في الخريطة هنا (ممكن المكان ما انرسم في OpenStreetMap).'
+        : hits.take(8).map((h) => '• ${h.title}${h.sub == null ? '' : ' — ${h.sub}'}').join('\n');
+    idc.clear();
+    await showPlaceSheet(context, tlat, tlng,
+        title: top?.title ?? 'المكان المحدد',
+        details: details,
+        from: me,
+        onNavigate: () => _startNav(tlat, tlng, top?.title ?? 'الوجهة'),
+        onSave: (name) async {
+      final icon = mounted ? await PinIcon.pick(context) : 'pin';
+      pins.add(PinStore.make(name, tlat, tlng, icon));
+      await _commitPins();
+    });
+    await layers.setPicked(null, null);
   }
 
   Future<void> _newTrip() async {
@@ -446,11 +578,10 @@ class _CarScreenState extends State<CarScreen> {
               icon: Icons.my_location,
               label: 'موقعي',
               sub: 'يتبعك على الخريطة',
-              active: follow,
+              active: fol.following,
               onTap: () {
                 Navigator.pop(context);
-                setState(() => follow = true);
-                if (me != null) layers.goTo(me!.lat, me!.lng, zoom: 16);
+                _locate();
               }),
           ActionTile(
               icon: Icons.u_turn_left,
@@ -566,6 +697,22 @@ class _CarScreenState extends State<CarScreen> {
                 GnssSheet.show(context, me?.acc);
               }),
           ActionTile(
+              icon: Icons.gps_fixed,
+              label: 'مصدر الـ GPS',
+              sub: GpsPrefs.raw ? 'قمر مباشر (أدق)' : 'تلقائي (قوقل)',
+              onTap: () {
+                Navigator.pop(context);
+                pickGpsSource(context, restartCar: true);
+              }),
+          ActionTile(
+              icon: Icons.brightness_high,
+              label: 'الشاشة شغالة دائماً',
+              sub: Awake.always ? 'مفعّل' : 'أثناء الملاحة بس',
+              onTap: () {
+                Navigator.pop(context);
+                toggleAwake(context);
+              }),
+          ActionTile(
               icon: Icons.qr_code_2,
               label: 'ربط الجوال',
               sub: 'رمز QR',
@@ -616,10 +763,7 @@ class _CarScreenState extends State<CarScreen> {
       'wild' => _wildSheet,
       'map' => _mapSheet,
       'search' => _search,
-      'locate' => () {
-          setState(() => follow = true);
-          if (me != null) layers.goTo(me!.lat, me!.lng, zoom: 16);
-        },
+      'locate' => _locate,
       'pin' => _pin,
       'tower' => _nearestTower,
       'gnss' => () => GnssSheet.show(context, me?.acc),
@@ -675,11 +819,14 @@ class _CarScreenState extends State<CarScreen> {
           layers: layers,
           onStyleReady: _redrawAll,
           onUserMove: () {
-            if (follow) setState(() => follow = false);
+            idc.clear();
+            fol.pause();
           },
           onIdle: _onIdle,
           onLongPress: _longPress,
+          onTap: _mapTap,
         ),
+        IdentifyBubble(ctl: idc, onDetails: _identifyDetails),
 
         // ---- أعلى: البوصلة + الحالة
         Positioned(top: pad.top + 10, left: 10, child: CompassButton(layers: layers)),
@@ -708,14 +855,7 @@ class _CarScreenState extends State<CarScreen> {
               const SizedBox(height: 22),
               SideBtn(icon: Icons.search, tip: 'بحث', onTap: _search),
               const SizedBox(height: 10),
-              SideBtn(
-                  icon: Icons.my_location,
-                  active: follow,
-                  tip: 'موقعي',
-                  onTap: () {
-                    setState(() => follow = true);
-                    if (me != null) layers.goTo(me!.lat, me!.lng, zoom: 16);
-                  }),
+              SideBtn(icon: fol.icon, active: fol.following, tip: 'متابعة المؤشر', onTap: _followTap),
               const SizedBox(height: 10),
               SideBtn(icon: Icons.layers, tip: 'الخرائط والطبقات', onTap: _mapSheet),
             ]),

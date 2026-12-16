@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Point;
 
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
@@ -11,8 +12,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config.dart';
+import '../services/awake.dart';
 import '../services/beacon.dart';
 import '../services/cloud.dart';
+import '../services/follow.dart';
+import '../services/gps_prefs.dart';
+import '../services/identify.dart';
 import '../services/keys.dart';
 import '../services/map_config.dart';
 import '../services/pin_icon.dart';
@@ -21,6 +26,8 @@ import '../services/store.dart';
 import '../services/tabs_prefs.dart';
 import '../services/towers.dart';
 import '../widgets/gnss_sheet.dart';
+import '../widgets/gps_source.dart';
+import '../widgets/identify_bubble.dart';
 import '../widgets/layers_sheet.dart';
 import '../widgets/look_sheet.dart';
 import '../widgets/map_controls.dart';
@@ -50,6 +57,8 @@ class _PhoneScreenState extends State<PhoneScreen> {
   final cfg = MapConfig();
   late final NavController nav = NavController(layers);
   StreamSubscription<Position>? navSub;
+  late final FollowCtl fol = FollowCtl(layers);
+  final idc = IdentifyCtl();
 
   Pt? car;
   int up = 0;
@@ -76,10 +85,18 @@ class _PhoneScreenState extends State<PhoneScreen> {
     prefs = await SharedPreferences.getInstance();
     await cfg.load();
     await TabsPrefs.load(phone: true);
+    await fol.load();
+    await GpsPrefs.load(defaultRaw: false);
+    await Awake.load();
     pins = PinStore.load(prefs);
     _ovKey = _key();
     cfg.addListener(_onCfg);
+    fol.addListener(() {
+      if (mounted) setState(() {});
+    });
     nav.addListener(() {
+      fol.navActive = nav.active;
+      Awake.nav(nav.active || nav.loading); // الشاشة ما تنطفي أثناء الملاحة
       if (mounted) setState(() {});
     });
     await LookSync.start(prefs, () => cloud);
@@ -125,6 +142,9 @@ class _PhoneScreenState extends State<PhoneScreen> {
     idleTimer?.cancel();
     scanSub?.cancel();
     navSub?.cancel();
+    idc.dispose();
+    fol.dispose();
+    Awake.nav(false);
     cfg.removeListener(_onCfg);
     super.dispose();
   }
@@ -379,14 +399,72 @@ class _PhoneScreenState extends State<PhoneScreen> {
       return;
     }
     navSub?.cancel();
-    navSub = Geolocator.getPositionStream(
-            locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, distanceFilter: 10))
-        .listen((q) => nav.update(q.latitude, q.longitude));
+    fol.navActive = true;
+    fol.engage();
+    navSub = Geolocator.getPositionStream(locationSettings: GpsPrefs.settings(distance: 2, seconds: 1)).listen((q) {
+      final kmh = (q.speed * 3.6).round().clamp(0, 300);
+      nav.update(q.latitude, q.longitude, acc: q.accuracy.round());
+      fol.update(q.latitude, q.longitude,
+          heading: (kmh >= 3 && q.heading.isFinite && q.heading >= 0) ? q.heading : null,
+          speed: kmh,
+          toNext: nav.toNext);
+    }, onError: (_) {});
   }
 
   void _stopNav() {
     navSub?.cancel();
     nav.stop();
+  }
+
+  // ---------------- الضغط الذكي + المتابعة
+  void _followTap() {
+    if (!fol.following) {
+      fol.engage();
+      toast(context, '✅ ${fol.label}');
+      return;
+    }
+    fol.cycle();
+    toast(context, fol.following ? '✅ ${fol.label}' : '⏸️ بدون متابعة — الخريطة حرّة');
+  }
+
+  Future<void> _mapTap(Offset at, LatLng ll, Point<double> pt) async {
+    final c = layers.c;
+    if (c == null) return;
+    final zoom = c.cameraPosition?.zoom ?? 14.0;
+    layers.setPicked(ll.latitude, ll.longitude);
+    idc.tap(at, ll.latitude, ll.longitude, zoom,
+        mc: c,
+        pt: pt,
+        pins: cfg.has('pins') ? pins : const [],
+        towers: cfg.has('towers'),
+        carLat: car?.lat,
+        carLng: car?.lng,
+        following: fol.following,
+        onHide: () {
+          if (!idc.visible) layers.setPicked(null, null);
+        });
+  }
+
+  Future<void> _identifyDetails() async {
+    final lat = idc.lat, lng = idc.lng;
+    if (lat == null || lng == null) return;
+    final hits = List<Hit>.of(idc.hits);
+    final top = hits.isEmpty ? null : hits.first;
+    final tlat = top?.lat ?? lat, tlng = top?.lng ?? lng;
+    final details = hits.isEmpty
+        ? 'ما لقيت شي مسجّل في الخريطة هنا (ممكن المكان ما انرسم في OpenStreetMap).'
+        : hits.take(8).map((h) => '• ${h.title}${h.sub == null ? '' : ' — ${h.sub}'}').join('\n');
+    idc.clear();
+    await showPlaceSheet(context, tlat, tlng,
+        title: top?.title ?? 'المكان المحدد',
+        details: details,
+        onNavigate: () => _startNav(tlat, tlng, top?.title ?? 'الوجهة'),
+        onSave: (name) async {
+      final icon = mounted ? await PinIcon.pick(context) : 'pin';
+      pins.add(PinStore.make(name, tlat, tlng, icon));
+      await _commitPins();
+    });
+    await layers.setPicked(null, null);
   }
 
   Future<void> _goPlace(Place p) async {
@@ -591,6 +669,22 @@ class _PhoneScreenState extends State<PhoneScreen> {
                 if (mounted) toast(context, 'تمت المزامنة ✅');
               }),
           ActionTile(
+              icon: Icons.gps_fixed,
+              label: 'مصدر الـ GPS',
+              sub: GpsPrefs.raw ? 'قمر مباشر (أدق)' : 'تلقائي (قوقل)',
+              onTap: () {
+                Navigator.pop(context);
+                pickGpsSource(context);
+              }),
+          ActionTile(
+              icon: Icons.brightness_high,
+              label: 'الشاشة شغالة دائماً',
+              sub: Awake.always ? 'مفعّل' : 'أثناء الملاحة بس',
+              onTap: () {
+                Navigator.pop(context);
+                toggleAwake(context);
+              }),
+          ActionTile(
               icon: Icons.satellite_alt,
               label: 'الأقمار',
               sub: 'GPS • GLONASS • Galileo • BeiDou',
@@ -708,7 +802,13 @@ class _PhoneScreenState extends State<PhoneScreen> {
           onStyleReady: _redraw,
           onIdle: _onIdle,
           onLongPress: _longPress,
+          onUserMove: () {
+            idc.clear();
+            fol.pause();
+          },
+          onTap: _mapTap,
         ),
+        IdentifyBubble(ctl: idc, onDetails: _identifyDetails),
         Positioned(top: pad.top + 10, left: 10, child: CompassButton(layers: layers)),
         Positioned(
           top: pad.top + 10,
@@ -741,6 +841,10 @@ class _PhoneScreenState extends State<PhoneScreen> {
               const SizedBox(height: 22),
               SideBtn(icon: Icons.search, tip: 'بحث', onTap: _search),
               const SizedBox(height: 10),
+              if (nav.active) ...[
+                SideBtn(icon: fol.icon, active: fol.following, tip: 'متابعة المؤشر', onTap: _followTap),
+                const SizedBox(height: 10),
+              ],
               SideBtn(icon: Icons.directions_car, tip: 'وين سيارتي', onTap: _findCar),
               const SizedBox(height: 10),
               SideBtn(icon: Icons.layers, tip: 'الخرائط والطبقات', onTap: _mapSheet),
