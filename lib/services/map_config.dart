@@ -8,7 +8,7 @@ import 'theme_engine.dart';
 class MapConfig extends ChangeNotifier {
   String themeId = 'desert';
   String baseId = 'theme'; // 'theme' = خريطة بثيم، غيره = ستلايت
-  Set<String> overlays = {'trail', 'pins'};
+  Set<String> overlays = {'trail', 'pins', 'names'};
   SharedPreferences? _p;
 
   Future<void> load() async {

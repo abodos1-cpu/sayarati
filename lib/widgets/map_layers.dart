@@ -3,6 +3,7 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 
 import '../services/car_icon.dart';
 import '../services/pin_icon.dart';
+import '../services/places_major.dart';
 import '../services/places_osm.dart';
 import '../services/speed.dart';
 import '../services/store.dart';
@@ -27,6 +28,7 @@ class MapLayers extends ChangeNotifier {
   final List<Symbol> _towerSyms = [];
   final Set<String> _towerImgs = {}, _pinImgs = {};
   final List<Symbol> _pins = [], _names = [];
+  final Set<String> _geo = {};
 
   void attach(MapLibreMapController controller) {
     c?.removeListener(notifyListeners);
@@ -52,6 +54,7 @@ class MapLayers extends ChangeNotifier {
     _nameDots.clear();
     _pins.clear();
     _names.clear();
+    _geo.clear();
   }
 
   /// بعد تغيير ثيم الخريطة: نمسح كل شي قديم ونرسم من جديد
@@ -292,43 +295,74 @@ class MapLayers extends ChangeNotifier {
     ]));
   }
 
-  /// أسماء الوديان والفياض والرباض والطعوس والنفود
-  Future<void> setNames(List<NamedPlace> list) async {
+  /// طبقة نقاط + أسماء (GeoJSON) يتغير حجمها تلقائياً مع الزوم
+  Future<void> _setGeo(String id, List<Map<String, dynamic>> feats,
+      {required List<dynamic> textSize, required List<dynamic> dotSize, double? minZoom, double? maxZoom, String font = 'Noto Sans Regular'}) async {
     final m = c;
     if (m == null) return;
-    if (_names.isNotEmpty) {
-      try { await m.removeSymbols(List.of(_names)); } catch (_) {}
-      _names.clear();
-    }
-    if (_nameDots.isNotEmpty) {
-      try { await m.removeCircles(List.of(_nameDots)); } catch (_) {}
-      _nameDots.clear();
-    }
-    if (list.isEmpty) return;
-    _nameDots.addAll(await m.addCircles([
-      for (final p in list)
-        CircleOptions(
-            geometry: LatLng(p.lat, p.lng),
-            circleRadius: 4,
-            circleColor: p.color,
-            circleStrokeColor: '#FFFFFF',
-            circleStrokeWidth: 1),
-    ]));
-    _names.addAll(await m.addSymbols([
-      for (final p in list)
-        SymbolOptions(
-          geometry: LatLng(p.lat, p.lng),
-          textField: p.name,
-          textSize: 14,
-          textColor: p.color,
-          textHaloColor: '#FFFFFF',
-          textHaloWidth: 2,
-          textOffset: const Offset(0, 0.8),
-          textAnchor: 'top',
-          fontNames: const ['Noto Sans Regular'],
-        ),
-    ]));
+    final data = {'type': 'FeatureCollection', 'features': feats};
+    try {
+      if (_geo.contains(id)) {
+        await m.setGeoJsonSource(id, data);
+        return;
+      }
+      if (feats.isEmpty) return;
+      await m.addGeoJsonSource(id, data);
+      await m.addCircleLayer(
+          id,
+          '$id-dot',
+          CircleLayerProperties(
+              circleRadius: dotSize,
+              circleColor: ['get', 'color'],
+              circleStrokeColor: '#FFFFFF',
+              circleStrokeWidth: 1.2),
+          minzoom: minZoom,
+          maxzoom: maxZoom);
+      await m.addSymbolLayer(
+          id,
+          '$id-txt',
+          SymbolLayerProperties(
+              textField: ['get', 'name'],
+              textSize: textSize,
+              textColor: ['get', 'color'],
+              textHaloColor: '#FFFFFF',
+              textHaloWidth: 2,
+              textFont: [font],
+              textOffset: [0, 0.8],
+              textAnchor: 'top',
+              textOptional: true,
+              textMaxWidth: 8,
+              symbolSortKey: ['get', 'rank']),
+          minzoom: minZoom,
+          maxzoom: maxZoom);
+      _geo.add(id);
+    } catch (_) {}
   }
+
+  static Map<String, dynamic> _feat(double lat, double lng, String name, String color, int rank) => {
+        'type': 'Feature',
+        'geometry': {'type': 'Point', 'coordinates': [lng, lat]},
+        'properties': {'name': name, 'color': color, 'rank': rank},
+      };
+
+  /// أسماء الوديان والفياض والرباض والطعوس والنفود والجبال: ثابتة، وحجمها يتكيف مع الزوم
+  Future<void> setNames(List<NamedPlace> list) => _setGeo(
+        'say-names',
+        [for (final p in list) _feat(p.lat, p.lng, p.name, p.color, 0)],
+        textSize: ['interpolate', ['linear'], ['zoom'], 8, 10, 11, 12, 14, 15, 17, 18, 19, 21],
+        dotSize: ['interpolate', ['linear'], ['zoom'], 8, 2.5, 12, 4, 16, 6],
+      );
+
+  /// المعالم الكبيرة (محطات، مستشفيات، جامعات، مولات، مطارات) من زوم بعيد
+  Future<void> setMajor(List<MajorPoi> list) => _setGeo(
+        'say-major',
+        [for (final p in list) _feat(p.lat, p.lng, p.name, p.color, p.rank)],
+        textSize: ['interpolate', ['linear'], ['zoom'], 8, 9, 10, 11, 12.5, 13],
+        dotSize: ['interpolate', ['linear'], ['zoom'], 8, 3, 10, 4.5, 12.5, 6],
+        minZoom: 8,
+        maxZoom: 12.5,
+        font: 'Noto Sans Bold',
+      );
 
   /// تبرز الدروب الترابية (من بيانات الخريطة نفسها)
   Future<void> setTracks(bool on) async {
@@ -363,8 +397,10 @@ Future<String?> refreshNames(MapLayers l, {bool fetch = false}) async {
   if (m == null) return null;
   final zoom = m.cameraPosition?.zoom ?? 0;
   if (zoom < 8.5) {
-    await l.setNames([]);
-    return 'قرّب الخريطة أكثر عشان تظهر أسماء الوديان والطعوس';
+    // نخليها ظاهرة (ثابتة) بس ما نحمّل جديد من بعيد
+    final vb = await m.getVisibleRegion();
+    await l.setNames(await OsmNames.inBounds(vb.southwest.latitude, vb.southwest.longitude, vb.northeast.latitude, vb.northeast.longitude, limit: 250));
+    return null;
   }
   final b = await m.getVisibleRegion();
   final s = b.southwest.latitude, w = b.southwest.longitude, n = b.northeast.latitude, e = b.northeast.longitude;
@@ -372,6 +408,18 @@ Future<String?> refreshNames(MapLayers l, {bool fetch = false}) async {
   if (fetch) msg = await OsmNames.ensure(s, w, n, e);
   await l.setNames(await OsmNames.inBounds(s, w, n, e));
   return msg;
+}
+
+/// يحدّث المعالم الكبيرة (زوم 8 إلى 12.5؛ بعدها خريطة الأساس تعرض معالمها)
+Future<void> refreshMajor(MapLayers l, {bool fetch = false}) async {
+  final m = l.c;
+  if (m == null) return;
+  final zoom = m.cameraPosition?.zoom ?? 0;
+  if (zoom < 8 || zoom > 12.6) return;
+  final b = await m.getVisibleRegion();
+  final s = b.southwest.latitude, w = b.southwest.longitude, n = b.northeast.latitude, e = b.northeast.longitude;
+  if (fetch) await MajorPois.ensure(s, w, n, e);
+  await l.setMajor(await MajorPois.inBounds(s, w, n, e));
 }
 
 /// يحدّث الأبراج القريبة (بدون أي أسئلة؛ يشتغل بس إذا تنزلت)
