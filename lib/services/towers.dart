@@ -43,6 +43,25 @@ class Tower {
 class Towers {
   static const _file = 'towers_sa.csv';
   static List<Tower>? _cache;
+  static bool _tried = false;
+
+  /// تاريخ آخر تنزيل لقاعدة الأبراج (null = ما نزلت)
+  static Future<DateTime?> updatedAt() async {
+    final f = await FileStore.file(_file);
+    return await f.exists() ? await f.lastModified() : null;
+  }
+
+  /// يحدّث القاعدة تلقائياً بالخلفية إذا صار لها أكثر من 14 يوم (مرة وحدة بكل تشغيل)
+  static Future<void> _maybeRefresh() async {
+    if (_tried) return;
+    _tried = true;
+    try {
+      if (!Keys.isSet(Keys.openCellId)) return;
+      final at = await updatedAt();
+      if (at == null || DateTime.now().difference(at).inDays < 14) return;
+      await download(); // إذا فشل (ما فيه نت) يبقى الملف القديم
+    } catch (_) {}
+  }
 
   static Future<bool> downloaded() async => (await FileStore.file(_file)).exists();
 
@@ -87,6 +106,7 @@ class Towers {
       if (lat == null || lng == null) continue;
       list.add(Tower(lat, lng, int.tryParse(c[2]) ?? 0, c[3], int.tryParse(c[4]) ?? 0));
     }
+    _maybeRefresh();
     return _cache = list;
   }
 
