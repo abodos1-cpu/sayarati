@@ -472,7 +472,9 @@ class Identify {
             final d = meters(lat, lng, t.lat, t.lng);
             if (d > tol) continue;
             out.add(Hit('برج اتصالات ${t.operator}', Icons.cell_tower, TowerIcon.parse(t.color),
-                sub: '${t.gen} • الموقع تقديري${t.range > 0 ? ' (±${t.range} م)' : ''}',
+                sub: t.isOsm
+                    ? 'موقع مرسوم في OpenStreetMap (دقيق)'
+                    : '${t.gen} • الموقع تقديري${t.range > 0 ? ' (±${t.range} م)' : ''}',
                 score: d / m - 15,
                 lat: t.lat,
                 lng: t.lng));
