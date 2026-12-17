@@ -135,26 +135,36 @@ class CarIcon {
     return bd!.buffer.asUint8List();
   }
 
-  static void _coneShape(Canvas c, double cx, double frontY) {
+  static void _coneShape(Canvas c, double cx, double frontY, Color body) {
     final path = Path()
       ..moveTo(cx, frontY)
-      ..lineTo(cx - 62, 6)
-      ..lineTo(cx + 62, 6)
+      ..lineTo(cx - 96, 4)
+      ..lineTo(cx + 96, 4)
       ..close();
+    // شعاع بنفس لون المؤشر، واضح عند السيارة ويتلاشى للأمام
     c.drawPath(
         path,
         Paint()
-          ..shader = ui.Gradient.linear(Offset(cx, frontY), Offset(cx, 6),
-              [const Color(0xAAFFFFFF), const Color(0x00FFFFFF)]));
+          ..shader = ui.Gradient.linear(Offset(cx, frontY), Offset(cx, 4),
+              [body.withOpacity(0.95), body.withOpacity(0.55), body.withOpacity(0.0)], [0, 0.55, 1]));
+    // خطّين جانبيين يحدّدون الشعاع
+    final edge = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 5
+      ..shader = ui.Gradient.linear(Offset(cx, frontY), Offset(cx, 4),
+          [const Color(0xFFFFFFFF), const Color(0x00FFFFFF)]);
+    c.drawLine(Offset(cx, frontY), Offset(cx - 96, 4), edge);
+    c.drawLine(Offset(cx, frontY), Offset(cx + 96, 4), edge);
   }
 
   static void _arrow(Canvas c, Color body, double cx, double cy, bool showCone) {
-    if (showCone) _coneShape(c, cx, cy - 62);
+    if (showCone) _coneShape(c, cx, cy - 66, body);
     final p = Path()
-      ..moveTo(cx, cy - 62)
-      ..lineTo(cx + 46, cy + 52)
-      ..lineTo(cx, cy + 30)
-      ..lineTo(cx - 46, cy + 52)
+      ..moveTo(cx, cy - 66)
+      ..lineTo(cx + 56, cy + 58)
+      ..lineTo(cx, cy + 32)
+      ..lineTo(cx - 56, cy + 58)
       ..close();
     c.drawPath(
         p.shift(const Offset(4, 7)),
@@ -171,7 +181,7 @@ class CarIcon {
     c.drawPath(
         p,
         Paint()
-          ..shader = ui.Gradient.linear(Offset(cx - 46, cy), Offset(cx + 46, cy),
+          ..shader = ui.Gradient.linear(Offset(cx - 56, cy), Offset(cx + 56, cy),
               [_l(body, .2), body, _l(body, -.22)], [0, .5, 1]));
     c.drawPath(
         p,
@@ -189,7 +199,7 @@ class CarIcon {
     final r = _radius(m.kind, w);
     final rect = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(cx, cy), width: w, height: l), Radius.circular(r));
 
-    if (showCone) _coneShape(c, cx, top - 2);
+    if (showCone) _coneShape(c, cx, top - 2, body);
 
     // ظل
     c.drawRRect(
