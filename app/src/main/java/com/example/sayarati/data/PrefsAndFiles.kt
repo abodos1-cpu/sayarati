@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Route
@@ -127,6 +128,7 @@ object AppPrefs {
 
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
+        TabDef("history", "السجل", Icons.Filled.History),
         TabDef("wild", "البر", Icons.Filled.Terrain),
         TabDef("map", "الخرائط", Icons.Filled.Layers),
         TabDef("search", "بحث", Icons.Filled.Search),
@@ -138,15 +140,17 @@ object AppPrefs {
     )
 
     val phoneTabs = listOf(
+        TabDef("trip", "الرحلة", Icons.Filled.Route),
+        TabDef("history", "السجل", Icons.Filled.History),
+        TabDef("wild", "البر", Icons.Filled.Terrain),
+        TabDef("map", "الخرائط", Icons.Filled.Layers),
         TabDef("gocar", "ودّني لها", Icons.AutoMirrored.Filled.DirectionsWalk),
         TabDef("bt", "بلوتوث", Icons.Filled.Bluetooth),
         TabDef("guard", "تنبيه الحركة", Icons.Outlined.Shield),
         TabDef("findcar", "وين سيارتي", Icons.Filled.DirectionsCar),
-        TabDef("map", "الخرائط", Icons.Filled.Layers),
         TabDef("search", "بحث", Icons.Filled.Search),
         TabDef("locate", "موقعي", Icons.Filled.MyLocation),
         TabDef("pin", "ثبّت كشتة", Icons.Filled.AddLocationAlt),
-        TabDef("wild", "البر", Icons.Filled.Terrain),
         TabDef("tower", "أقرب برج", Icons.Filled.CellTower),
         TabDef("gnss", "الأقمار", Icons.Filled.SatelliteAlt),
         TabDef("more", "المزيد", Icons.Filled.Apps)
@@ -292,8 +296,8 @@ object AppPrefs {
     fun allTabs(phone: Boolean): List<TabDef> = if (phone) phoneTabs else carTabs
 
     private fun defaultOnTabs(phone: Boolean): Set<String> =
-        if (phone) setOf("gocar", "bt", "guard", "map", "more")
-        else setOf("trip", "wild", "map", "more")
+        if (phone) setOf("trip", "history", "findcar", "map", "more")
+        else setOf("trip", "history", "wild", "map", "more")
 
     fun tabOrder(phone: Boolean): List<String> {
         val all = allTabs(phone)

@@ -214,7 +214,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         )
     }
 
-    fun observeTrail(limit: Long = 200L): Flow<List<TrailPointDoc>> = flow {
+    fun observeTrail(limit: Long = 1500L): Flow<List<TrailPointDoc>> = flow {
         val uid = requireUserId()
         val path = "users/$uid/trail"
         emitAll(

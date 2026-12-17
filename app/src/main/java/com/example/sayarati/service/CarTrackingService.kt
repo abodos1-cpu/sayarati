@@ -48,7 +48,17 @@ data class TrackingStatus(
     val net: String = "—",
     val bt: String = "—",
     val pos: Pt? = null
-)
+) {
+    val netOk: Boolean get() = net == "متصل"
+    val btOk: Boolean get() = bt == "يبث"
+    val channelLabel: String
+        get() = when {
+            netOk && btOk -> "☁️ نت + 📶 بلوتوث"
+            netOk -> "☁️ عبر الإنترنت"
+            btOk -> "📶 بلوتوث مباشر"
+            else -> "💾 حفظ محلي"
+        }
+}
 
 class CarTrackingService : Service() {
 
@@ -304,10 +314,8 @@ class CarTrackingService : Service() {
         }
         if (firstFix || now - lastBleAt >= 5000L) {
             lastBleAt = now
-            val carId = AppPrefs.carId
-            if (carId.isNotEmpty()) {
-                btState = ble?.broadcast(carId, p.lat, p.lng) ?: "—"
-            }
+            val beaconKey = Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: AppPrefs.ensureCarId()
+            btState = ble?.broadcast(beaconKey, p.lat, p.lng, p.spd) ?: "—"
         }
         emitStatus()
     }
@@ -333,6 +341,12 @@ class CarTrackingService : Service() {
                 delay(Keys.MOVING_UPLOAD_SECONDS * 1000L)
                 val cur = latest ?: continue
                 val now = System.currentTimeMillis()
+                // Keep Bluetooth beacon alive automatically (recovers immediately if BT was turned on later)
+                if (now - lastBleAt >= 10_000L || btState != "يبث") {
+                    lastBleAt = now
+                    val beaconKey = Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: AppPrefs.ensureCarId()
+                    btState = ble?.broadcast(beaconKey, cur.lat, cur.lng, cur.spd) ?: "—"
+                }
                 val due = !latestSent || now - lastSentAt >= Keys.PARKED_HEARTBEAT_SECONDS * 1000L
 
                 val uid = Firebase.auth.currentUser?.uid

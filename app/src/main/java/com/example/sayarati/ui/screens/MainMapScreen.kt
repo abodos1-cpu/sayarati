@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,10 +36,13 @@ import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
@@ -59,6 +63,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -113,6 +118,7 @@ import com.example.sayarati.ui.sheets.SavePinDialog
 import com.example.sayarati.ui.sheets.SearchSheetContent
 import com.example.sayarati.ui.sheets.SpeedLimitDialog
 import com.example.sayarati.ui.sheets.TabsSheetContent
+import com.example.sayarati.ui.sheets.TripHistorySheetContent
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBg
 import com.example.sayarati.ui.theme.SayBlue
@@ -123,7 +129,7 @@ import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import java.util.Locale
 
 private enum class ActiveSheet {
-    NONE, TRIP, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS
+    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -145,6 +151,8 @@ fun MainMapScreen(
     val tripStart by vm.tripStart.collectAsState()
     val carStatus by CarTrackingService.status.collectAsState()
     val phoneState by vm.phone.collectAsState()
+    val previewTrip by vm.previewTrip.collectAsState()
+    val phoneRecording by vm.phoneRecording.collectAsState()
     val awakeAlways by AppPrefs.awakeAlways.collectAsState()
     val tabsRev by AppPrefs.tabsRev.collectAsState()
 
@@ -202,6 +210,7 @@ fun MainMapScreen(
     fun handleTab(id: String) {
         when (id) {
             "trip" -> sheet = ActiveSheet.TRIP
+            "history" -> sheet = ActiveSheet.HISTORY
             "wild" -> sheet = ActiveSheet.WILD
             "map" -> sheet = ActiveSheet.LAYERS
             "search" -> sheet = ActiveSheet.SEARCH
@@ -258,15 +267,51 @@ fun MainMapScreen(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Top Status Card or Nav Banner
+            // Top Status Card, Trip Preview Banner, or Nav Banner
             Box(modifier = Modifier.weight(1f)) {
-                if (nav.active || nav.loading) {
+                val activePreview = previewTrip
+                if (activePreview != null) {
+                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("trip_preview_banner")) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "معاينة مسار الرحلة (${GeoMath.fmtDist(activePreview.distanceMeters)})",
+                                    color = SayGreen,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Text(
+                                    "🟢 نقطة البداية ← 🔴 نقطة النهاية • ${activePreview.pts.size} نقطة",
+                                    color = SayTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { vm.clearTripPreview() },
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "إغلاق المعاينة", tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("إغلاق", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                } else if (nav.active || nav.loading) {
                     NavBanner(nav = nav, onStop = { vm.stopNavigation() })
                 } else if (!isPhone) {
                     CarStatusHeader(
                         gps = carStatus.gps,
                         net = carStatus.net,
                         bt = carStatus.bt,
+                        channelLabel = carStatus.channelLabel,
+                        netOk = carStatus.netOk,
+                        btOk = carStatus.btOk,
                         pos = carStatus.pos,
                         backMode = backMode,
                         tripStart = tripStart,
@@ -280,9 +325,12 @@ fun MainMapScreen(
                         car = phoneState.car,
                         up = phoneState.up,
                         source = phoneState.source,
+                        channelBadge = phoneState.channelBadge,
                         alarm = phoneState.alarm,
                         guardActive = phoneState.guard != null,
                         btScanning = phoneState.btScanning,
+                        btAutoListening = phoneState.btAutoListening,
+                        phoneRecording = phoneRecording,
                         onOpenQrScanner = onOpenQrScanner,
                         onDismissAlarm = { vm.togglePhoneGuard() }
                     )
@@ -358,9 +406,7 @@ fun MainMapScreen(
                     lng = badgePos?.lng ?: camera.lng,
                     onCopy = { copyText(it, "تم نسخ الإحداثية ✅") }
                 )
-                if (!isPhone) {
-                    SpeedBadge(state = speed, onClick = { showSpeedDialog = true })
-                }
+                SpeedBadge(state = speed, onClick = { showSpeedDialog = true })
             }
 
             SayNavBar(items = navTabs)
@@ -376,11 +422,26 @@ fun MainMapScreen(
         ) {
             when (sheet) {
                 ActiveSheet.TRIP -> TripMenuSheet(
+                    isPhone = isPhone,
+                    phoneRecording = phoneRecording,
                     backMode = backMode,
                     onNewTrip = { vm.startNewTrip(); sheet = ActiveSheet.NONE },
+                    onTogglePhoneRecord = { vm.togglePhoneRecording(); sheet = ActiveSheet.NONE },
+                    onOpenHistory = { sheet = ActiveSheet.HISTORY },
                     onToggleBack = { vm.toggleBackMode(); sheet = ActiveSheet.NONE },
                     onSavePin = { sheet = ActiveSheet.NONE; openPinAtCurrent() },
                     onOpenPins = { sheet = ActiveSheet.PINS }
+                )
+                ActiveSheet.HISTORY -> TripHistorySheetContent(
+                    vm = vm,
+                    onPreviewTrip = { trip ->
+                        sheet = ActiveSheet.NONE
+                        vm.previewTrip(trip)
+                    },
+                    onStartNewTrip = {
+                        sheet = ActiveSheet.NONE
+                        vm.startNewTrip()
+                    }
                 )
                 ActiveSheet.WILD -> WildMenuSheet(
                     onNearestTower = { vm.findNearestTower(); sheet = ActiveSheet.NONE },
@@ -505,6 +566,9 @@ private fun CarStatusHeader(
     gps: String,
     net: String,
     bt: String,
+    channelLabel: String,
+    netOk: Boolean,
+    btOk: Boolean,
     pos: com.example.sayarati.model.Pt?,
     backMode: Boolean,
     tripStart: com.example.sayarati.model.Pt?,
@@ -523,8 +587,13 @@ private fun CarStatusHeader(
         ) {
             val gpsOk = gps.startsWith("متصل")
             StatusChip(if (gpsOk) "🛰️ GPS" else "🛰️ …", if (gpsOk) SayGreen else SayAccent)
-            val netOk = net == "متصل"
-            StatusChip(if (netOk) "☁️ متصل" else "☁️ محلي", if (netOk) SayBlue else null)
+            val chanColor = when {
+                netOk && btOk -> SayGreen
+                netOk -> SayBlue
+                btOk -> SayBlue
+                else -> null
+            }
+            StatusChip(channelLabel, chanColor)
             if (pos != null && pos.spd > 0) {
                 StatusChip("${pos.spd} كم/س", SayAccent)
             }
@@ -536,7 +605,7 @@ private fun CarStatusHeader(
         if (expanded) {
             Spacer(Modifier.height(8.dp))
             StatusLine("🛰️", gps)
-            StatusLine("☁️", "النت: $net")
+            StatusLine("☁️", "الإنترنت: $net")
             StatusLine("📶", "البلوتوث: $bt")
         }
     }
@@ -549,31 +618,51 @@ private fun PhoneStatusHeader(
     car: com.example.sayarati.model.Pt?,
     up: Long,
     source: String,
+    channelBadge: String,
     alarm: Boolean,
     guardActive: Boolean,
     btScanning: Boolean,
+    btAutoListening: Boolean,
+    phoneRecording: Boolean,
     onOpenQrScanner: () -> Unit,
     onDismissAlarm: () -> Unit
 ) {
     GlassCard(modifier = Modifier.fillMaxWidth().testTag("phone_status_card")) {
         if (!paired) {
-            Text("اربط جوالك بالسيارة", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "امسح رمز QR من جهاز السيارة لمتابعة موقعها ومزامنة كشتاتك",
-                color = SayTextSecondary,
-                fontSize = 12.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = onOpenQrScanner,
-                colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("phone_scan_qr_btn")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(Icons.Filled.QrCodeScanner, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("مسح رمز السيارة", color = Color.White, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StatusChip(
+                            if (phoneRecording) "🔴 يسجّل مسارك" else "📱 وضع مستقل",
+                            if (phoneRecording) SayRed else SayGreen
+                        )
+                        if (btAutoListening) {
+                            StatusChip("📶 بلوتوث جاهز", SayBlue)
+                        }
+                    }
+                    Text(
+                        "التطبيق شغال كامل على جوالك — والربط بالسيارة اختياري",
+                        color = SayTextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = onOpenQrScanner,
+                    border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("phone_scan_qr_btn")
+                ) {
+                    Icon(Icons.Filled.QrCodeScanner, contentDescription = "ربط سيارة", tint = SayAccent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("ربط", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             }
         } else {
             val mins = if (up > 0) ((System.currentTimeMillis() - up) / 60_000L).coerceAtLeast(0) else -1
@@ -583,24 +672,24 @@ private fun PhoneStatusHeader(
                 mins < 60 -> "قبل $mins د"
                 else -> "قبل ${mins / 60} س"
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("🚗 $carName", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("🚗 $carName", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
                 StatusChip(
-                    text = if (source == "bt") "📶 بلوتوث" else ago,
-                    color = if (source == "bt") SayBlue else if (mins in 0..3) SayGreen else null
+                    text = channelBadge,
+                    color = if (source == "bt" || source == "both") SayBlue else if (mins in 0..3) SayGreen else null
                 )
             }
             if (car != null) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (car.spd > 3) "تتحرك بسرعة ${car.spd} كم/س" else "واقفة • ${if (guardActive) "🛡️ الحماية شغالة" else "مراقبة عادية"}",
+                    "${if (car.spd > 3) "تتحرك ${car.spd} كم/س" else "واقفة"} • $ago • ${if (guardActive) "🛡️ الحراسة شغالة" else "تتبع حي"}",
                     color = SayTextSecondary,
-                    fontSize = 13.sp
+                    fontSize = 12.sp
                 )
             }
             if (btScanning) {
                 Spacer(Modifier.height(4.dp))
-                Text("📶 جاري البحث عن إشارة بلوتوث السيارة…", color = Color(0xFF93C5FD), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("📶 بحث سريع عن إشارة بلوتوث السيارة…", color = Color(0xFF93C5FD), fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
             if (alarm) {
                 Spacer(Modifier.height(8.dp))
@@ -627,8 +716,12 @@ private fun PhoneStatusHeader(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TripMenuSheet(
+    isPhone: Boolean,
+    phoneRecording: Boolean,
     backMode: Boolean,
     onNewTrip: () -> Unit,
+    onTogglePhoneRecord: () -> Unit,
+    onOpenHistory: () -> Unit,
     onToggleBack: () -> Unit,
     onSavePin: () -> Unit,
     onOpenPins: () -> Unit
@@ -640,10 +733,21 @@ private fun TripMenuSheet(
     ) {
         Text("الرحلة والكشتة", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionTile(Icons.Filled.PlayArrow, "طلعة جديدة", "تصفير خط المسار", onClick = onNewTrip)
+            ActionTile(Icons.Filled.History, "سجل الرحلات", "وين راحت ووين جت", activeColor = SayBlue, onClick = onOpenHistory)
+            ActionTile(Icons.Filled.PlayArrow, "طلعة جديدة", "تصفير وتسجيل مسار", onClick = onNewTrip)
+            if (isPhone) {
+                ActionTile(
+                    Icons.Filled.FiberManualRecord,
+                    if (phoneRecording) "إيقاف التسجيل" else "تسجيل مساري",
+                    if (phoneRecording) "جاري التسجيل الآن" else "سجّل مسار جوالك",
+                    active = phoneRecording,
+                    activeColor = SayRed,
+                    onClick = onTogglePhoneRecord
+                )
+            }
             ActionTile(Icons.AutoMirrored.Filled.Undo, "رجّعني للبداية", if (backMode) "شغال الآن" else "سهم لنقطة البداية", active = backMode, activeColor = SayGreen, onClick = onToggleBack)
             ActionTile(Icons.Filled.AddLocationAlt, "ثبّت موقعي", "احفظ كشتة هنا", onClick = onSavePin)
-            ActionTile(Icons.Filled.Bookmark, "كشتاتي", "مواقعي المحفوظة", onClick = onOpenPins)
+            ActionTile(Icons.Filled.Bookmark, "كشتاتي", "مواقعي المتزامنة", onClick = onOpenPins)
         }
     }
 }
@@ -700,7 +804,7 @@ private fun MoreMenuSheet(
                 if (isPhone) "امسح رمز QR" else "اعرض رمز QR",
                 onClick = onPair
             )
-            ActionTile(Icons.Filled.Sync, "مزامنة الآن", "كشتاتي والمظهر", onClick = onSync)
+            ActionTile(Icons.Filled.Sync, "مزامنة الآن", "الأماكن والرحلات بين الجهازين", onClick = onSync)
             ActionTile(Icons.Filled.Palette, "شكل السيارة", "الموديل واللون والشفافية", onClick = onLook)
             ActionTile(Icons.Filled.Tune, "تخصيص الشريط", "ترتيب الأزرار السفلية", onClick = onTabs)
             ActionTile(Icons.Filled.GpsFixed, "مصدر GPS", "أقمار فقط أو مدمج", onClick = onGpsSource)

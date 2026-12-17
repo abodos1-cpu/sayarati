@@ -37,6 +37,8 @@ import com.example.sayarati.model.NavStep
 import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Place
 import com.example.sayarati.model.Pt
+import com.example.sayarati.model.TripBuilder
+import com.example.sayarati.model.TripRecord
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
@@ -98,14 +100,26 @@ data class SpeedUiState(
 data class PhoneUiState(
     val paired: Boolean = false,
     val carId: String = "",
+    val pairedUid: String = "",
     val carName: String = "سيارتي",
     val car: Pt? = null,
     val up: Long = 0L,
-    val source: String = "net",
+    val source: String = "net", // "net", "bt", "both"
+    val lastNetAt: Long = 0L,
+    val lastBtAt: Long = 0L,
+    val btRssi: Int? = null,
     val guard: Pt? = null,
     val alarm: Boolean = false,
-    val btScanning: Boolean = false
-)
+    val btScanning: Boolean = false,
+    val btAutoListening: Boolean = false
+) {
+    val channelBadge: String
+        get() = when (source) {
+            "both" -> "☁️ نت + 📶 بلوتوث"
+            "bt" -> if (btRssi != null) "📶 بلوتوث (${btRssi}dB)" else "📶 بلوتوث مباشر"
+            else -> "☁️ عبر الإنترنت"
+        }
+}
 
 class SayaratiViewModel(
     application: Application,
@@ -147,6 +161,15 @@ class SayaratiViewModel(
     private val _phone = MutableStateFlow(PhoneUiState())
     val phone: StateFlow<PhoneUiState> = _phone.asStateFlow()
 
+    private val _trips = MutableStateFlow<List<TripRecord>>(emptyList())
+    val trips: StateFlow<List<TripRecord>> = _trips.asStateFlow()
+
+    private val _previewTrip = MutableStateFlow<TripRecord?>(null)
+    val previewTrip: StateFlow<TripRecord?> = _previewTrip.asStateFlow()
+
+    private val _phoneRecording = MutableStateFlow(false)
+    val phoneRecording: StateFlow<Boolean> = _phoneRecording.asStateFlow()
+
     val gnssState: StateFlow<GnssState> = gnssMonitor.state
     val mapConfig: StateFlow<MapConfigState> = MapStyleEngine.config
 
@@ -159,6 +182,7 @@ class SayaratiViewModel(
     private var identifyHideJob: Job? = null
     private var idleJob: Job? = null
     private var phonePollJob: Job? = null
+    private var phoneHybridJob: Job? = null
     private var carLoopJob: Job? = null
     private var btScanTimeoutJob: Job? = null
     private var phoneCloud: CloudClient? = null
@@ -174,6 +198,12 @@ class SayaratiViewModel(
     private var lastFreshUserLoc: Location? = null
     private var initialCenteredOnUser = false
     private var freshLocJob: Job? = null
+    private var cloudTrailPts: List<Pt> = emptyList()
+    private var localAllTrailPts: List<Pt> = emptyList()
+    private var lastBtRecordedPt: Pt? = null
+    private var lastPhoneSelfPt: Pt? = null
+    private var phoneSelfListener: LocationListener? = null
+    private var syncedLocalPinsOnce = false
 
     init {
         // Observe style changes
@@ -209,8 +239,12 @@ class SayaratiViewModel(
         if (currentUid.isNotBlank()) startFirestoreObservers()
     }
 
+    private fun rebuildTrips() {
+        _trips.value = TripBuilder.buildTrips(localAllTrailPts, cloudTrailPts)
+    }
+
     private fun startFirestoreObservers() {
-        // 1. Live Pins sync ("كشتاتي")
+        // 1. Live bidirectional Pins sync ("كشتاتي") across both devices
         viewModelScope.launch {
             fsRepo.observePins()
                 .catch { error ->
@@ -218,7 +252,7 @@ class SayaratiViewModel(
                     if (fsErr == null && error is CancellationException) throw error
                 }
                 .collect { docs ->
-                    val mapped = docs.map { d ->
+                    val cloudPins = docs.map { d ->
                         Pin(
                             id = d.id,
                             name = d.name,
@@ -229,10 +263,29 @@ class SayaratiViewModel(
                             u = d.updatedAt?.toDate()?.time ?: d.recordedAt
                         )
                     }
-                    if (mapped.isNotEmpty() || AppPrefs.pins.value.isNotEmpty()) {
-                        AppPrefs.replacePinsFromCloud(mapped)
+                    val cloudIds = cloudPins.mapTo(HashSet()) { it.id }
+                    // Push any offline-created local pins up to Firestore on initial sync
+                    if (!syncedLocalPinsOnce) {
+                        syncedLocalPinsOnce = true
+                        val localOnly = AppPrefs.pins.value.filter { it.id !in cloudIds }
+                        if (localOnly.isNotEmpty()) {
+                            viewModelScope.launch {
+                                localOnly.forEach { p ->
+                                    fsRepo.createPin(p.id, p.name, p.icon, p.lat, p.lng, p.t)
+                                }
+                            }
+                        }
+                        val merged = (cloudPins + localOnly).sortedBy { it.t }
+                        if (merged.isNotEmpty()) {
+                            AppPrefs.replacePinsFromCloud(merged)
+                            if (MapStyleEngine.config.value.has("pins")) {
+                                mapController.updatePins(merged)
+                            }
+                        }
+                    } else if (cloudPins.isNotEmpty() || AppPrefs.pins.value.isNotEmpty()) {
+                        AppPrefs.replacePinsFromCloud(cloudPins)
                         if (MapStyleEngine.config.value.has("pins")) {
-                            mapController.updatePins(mapped)
+                            mapController.updatePins(cloudPins)
                         }
                     }
                 }
@@ -260,7 +313,7 @@ class SayaratiViewModel(
                     }
                 }
         }
-        // 3. Live Car position for Phone Mode (auto-paired via same Google account!)
+        // 3. Live Car position for Phone Mode (auto-paired via same Google account, hybrid with BLE)
         viewModelScope.launch {
             fsRepo.observeCarState()
                 .catch { error ->
@@ -271,27 +324,39 @@ class SayaratiViewModel(
                     if (doc != null && AppPrefs.mode.value == AppMode.PHONE) {
                         val p = Pt(doc.lat, doc.lng, doc.recordedAt, spd = doc.spd.toInt(), acc = doc.acc.toInt(), hdg = doc.hdg.toInt())
                         val up = doc.updatedAt?.toDate()?.time ?: doc.recordedAt
+                        val now = System.currentTimeMillis()
                         val cur = _phone.value
-                        if (!cur.paired || cur.carName != doc.carName) {
-                            _phone.value = cur.copy(paired = true, carId = doc.id.ifEmpty { "primary" }, carName = doc.carName)
-                        }
-                        if (cur.car == null || cur.source != "bt" || p.t >= cur.car.t) {
-                            updatePhoneCar(p, up, "net")
+                        _phone.value = cur.copy(
+                            paired = true,
+                            carId = cur.carId.ifBlank { doc.id.ifEmpty { "primary" } },
+                            carName = doc.carName.ifBlank { cur.carName },
+                            lastNetAt = now
+                        )
+                        val btRecent = (now - cur.lastBtAt) < 15_000L
+                        val nextSrc = if (btRecent) "both" else "net"
+                        if (cur.car == null || !btRecent || p.t >= cur.car.t) {
+                            updatePhoneCar(p, up, nextSrc)
+                        } else {
+                            _phone.value = _phone.value.copy(source = nextSrc)
                         }
                     }
                 }
         }
-        // 4. Live Car trail for Phone Mode
+        // 4. Live Car & Trips trail sync across BOTH Car and Phone devices
         viewModelScope.launch {
-            fsRepo.observeTrail()
+            fsRepo.observeTrail(limit = 1500L)
                 .catch { error ->
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                 }
                 .collect { docs ->
-                    if (AppPrefs.mode.value == AppMode.PHONE && MapStyleEngine.config.value.has("trail")) {
-                        val pts = docs.map { Pt(it.lat, it.lng, it.recordedAt, spd = it.spd.toInt()) }
-                        mapController.updateTrail(pts, color = "#3B82F6")
+                    val pts = docs.map { Pt(it.lat, it.lng, it.recordedAt, spd = it.spd.toInt()) }
+                    cloudTrailPts = pts
+                    rebuildTrips()
+                    if (_previewTrip.value == null && AppPrefs.mode.value == AppMode.PHONE && MapStyleEngine.config.value.has("trail")) {
+                        if (!_phoneRecording.value) {
+                            mapController.updateTrail(pts, color = "#3B82F6")
+                        }
                     }
                 }
         }
@@ -314,8 +379,12 @@ class SayaratiViewModel(
     }
 
     fun onMapScreenEntered(isPhone: Boolean) {
+        loadLocalTrail()
         if (!isPhone) {
+            stopPhoneHybridTracking()
             startCarMode()
+        } else {
+            startPhoneHybridTracking()
         }
         if (!initialCenteredOnUser) {
             requestFreshUserLocation(animate = true, showToast = false)
@@ -382,26 +451,65 @@ class SayaratiViewModel(
     fun loadLocalTrail() {
         viewModelScope.launch(Dispatchers.IO) {
             val startT = AppPrefs.tripStartMs
-            val all = FileStore.readAll(CarTrackingService.TRAIL_FILE)
-                .map { Pt.fromJson(it) }
-                .filter { it.t >= startT }
+            val rawAll = FileStore.readAll(CarTrackingService.TRAIL_FILE).map { Pt.fromJson(it) }
+            val currentTrip = rawAll.filter { it.t >= startT }
             withContext(Dispatchers.Main) {
-                _trail.value = all
-                _tripStart.value = all.firstOrNull()
-                if (MapStyleEngine.config.value.has("trail")) {
-                    mapController.updateTrail(all)
-                } else {
-                    mapController.updateTrail(emptyList())
+                localAllTrailPts = rawAll
+                rebuildTrips()
+                _trail.value = currentTrip
+                _tripStart.value = currentTrip.firstOrNull()
+                if (_previewTrip.value == null) {
+                    if (AppPrefs.mode.value == AppMode.CAR || _phoneRecording.value) {
+                        if (MapStyleEngine.config.value.has("trail")) {
+                            mapController.updateTrail(currentTrip)
+                        } else {
+                            mapController.updateTrail(emptyList())
+                        }
+                    }
+                    if (_backMode.value) mapController.updateStart(_tripStart.value)
                 }
-                if (_backMode.value) mapController.updateStart(_tripStart.value)
             }
         }
     }
 
     fun startNewTrip() {
+        clearTripPreview()
         AppPrefs.tripStartMs = System.currentTimeMillis()
+        if (AppPrefs.mode.value == AppMode.PHONE) {
+            _phoneRecording.value = true
+        }
         loadLocalTrail()
-        emitToast("بدأت طلعة جديدة ✅")
+        emitToast("بدأت طلعة جديدة — جاري تسجيل المسار ✅")
+    }
+
+    fun togglePhoneRecording() {
+        val next = !_phoneRecording.value
+        _phoneRecording.value = next
+        if (next) {
+            if (_tripStart.value == null) AppPrefs.tripStartMs = System.currentTimeMillis()
+            emitToast("🔴 بدأ تسجيل مسارك على الجوال (ومزامنته سحابياً)")
+        } else {
+            emitToast("⏹️ تم إيقاف تسجيل مسار الجوال")
+            redrawOverlays()
+        }
+    }
+
+    fun previewTrip(trip: TripRecord) {
+        _previewTrip.value = trip
+        pauseFollow()
+        mapController.updateTrail(trip.pts, color = "#10B981")
+        mapController.updateStart(trip.pts.firstOrNull())
+        trip.pts.lastOrNull()?.let { mapController.updatePicked(it.lat, it.lng) }
+        mapController.fitRoute(trip.pts.map { it.lat to it.lng })
+    }
+
+    fun clearTripPreview() {
+        if (_previewTrip.value != null) {
+            _previewTrip.value = null
+            mapController.updateStart(if (_backMode.value) _tripStart.value else null)
+            mapController.updatePicked(null, null)
+            redrawOverlays()
+        }
     }
 
     fun toggleBackMode() {
@@ -409,24 +517,154 @@ class SayaratiViewModel(
         _backMode.value = next
         mapController.updateStart(if (next) _tripStart.value else null)
         if (next && _tripStart.value == null) {
-            emitToast("ما فيه مسار مسجل للحين — امشِ شوي وبيتسجل تلقائياً")
+            emitToast("ما فيه مسار مسجل للحين — ابدأ طلعة جديدة أو امشِ شوي وبيتسجل تلقائياً")
         }
     }
 
-    // ---- Phone Mode Pairing & Polling ----
+    // ---- Phone Mode Hybrid Tracking (Internet + Automatic Bluetooth BLE Failover) ----
+    private fun acceptedBleKeys(): List<String> = listOf(
+        currentUid,
+        _phone.value.carId,
+        _phone.value.pairedUid,
+        AppPrefs.carId
+    ).filter { it.isNotBlank() }.distinct()
+
+    fun startPhoneHybridTracking() {
+        startPhoneSelfGps()
+        phoneHybridJob?.cancel()
+        phoneHybridJob = viewModelScope.launch {
+            while (isActive && AppPrefs.mode.value == AppMode.PHONE) {
+                if (!_phone.value.btScanning) {
+                    val keys = acceptedBleKeys()
+                    if (keys.isNotEmpty() && ble.isBluetoothReady() && !ble.isScanning) {
+                        val err = ble.startScan(keys, lowLatency = false) { fix ->
+                            onBleCarFix(fix, showSignalToast = false)
+                        }
+                        _phone.value = _phone.value.copy(btAutoListening = err == null)
+                    } else if (!ble.isBluetoothReady() && _phone.value.btAutoListening) {
+                        ble.stopScan()
+                        _phone.value = _phone.value.copy(btAutoListening = false)
+                    }
+                }
+                // Update source badge if BLE faded out while internet is still recent
+                val cur = _phone.value
+                val now = System.currentTimeMillis()
+                if (cur.source == "both" && now - cur.lastBtAt > 20_000L) {
+                    _phone.value = cur.copy(source = "net")
+                }
+                delay(12_000L)
+            }
+        }
+    }
+
+    fun stopPhoneHybridTracking() {
+        phoneHybridJob?.cancel()
+        phoneHybridJob = null
+        ble.stopScan()
+        stopPhoneSelfGps()
+        _phone.value = _phone.value.copy(btAutoListening = false, btScanning = false)
+    }
+
+    private fun onBleCarFix(fix: com.example.sayarati.service.BeaconFix, showSignalToast: Boolean) {
+        val now = System.currentTimeMillis()
+        val p = Pt(fix.lat, fix.lng, now, spd = fix.speedKmh)
+        viewModelScope.launch(Dispatchers.Main) {
+            val cur = _phone.value
+            val netRecent = (now - cur.lastNetAt) < 25_000L
+            val nextSrc = if (netRecent) "both" else "bt"
+            _phone.value = cur.copy(
+                paired = true,
+                lastBtAt = now,
+                btRssi = fix.rssi
+            )
+            updatePhoneCar(p, now, nextSrc)
+            // Persist BLE-received car points locally so route history builds even without internet
+            val lastBt = lastBtRecordedPt
+            if (lastBt == null || lastBt.distanceTo(p) >= Keys.TRAIL_MIN_METERS) {
+                lastBtRecordedPt = p
+                viewModelScope.launch(Dispatchers.IO) {
+                    FileStore.append(CarTrackingService.TRAIL_FILE, p.toJson())
+                    FileStore.append(CarTrackingService.QUEUE_FILE, p.toJson())
+                }
+                loadLocalTrail()
+            }
+            if (showSignalToast) {
+                emitToast("📶 لقينا سيارتك عبر البلوتوث! قوة الإشارة ${fix.rssi} dBm")
+            }
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun startPhoneSelfGps() {
+        if (!hasLocationPermission() || phoneSelfListener != null) return
+        val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        val listener = object : LocationListener {
+            override fun onLocationChanged(loc: Location) {
+                if (loc.accuracy > 80f) return
+                lastFreshUserLoc = loc
+                mapController.updateUserLocation(loc.latitude, loc.longitude)
+                val spdKmh = (loc.speed * 3.6f).roundToInt().coerceIn(0, 400)
+                updateSpeed(loc.latitude, loc.longitude, spdKmh)
+                if (_nav.value.active) {
+                    updateNavProgress(loc.latitude, loc.longitude, loc.accuracy.roundToInt())
+                }
+                if (_phoneRecording.value) {
+                    val now = System.currentTimeMillis()
+                    val pt = Pt(loc.latitude, loc.longitude, now, spd = spdKmh, acc = loc.accuracy.roundToInt())
+                    val prev = lastPhoneSelfPt
+                    if (prev == null || prev.distanceTo(pt) >= Keys.TRAIL_MIN_METERS) {
+                        lastPhoneSelfPt = pt
+                        viewModelScope.launch(Dispatchers.IO) {
+                            FileStore.append(CarTrackingService.TRAIL_FILE, pt.toJson())
+                            FileStore.append(CarTrackingService.QUEUE_FILE, pt.toJson())
+                            if (currentUid.isNotBlank()) {
+                                fsRepo.appendTrailPoint("pt_${pt.t}", pt.lat, pt.lng, pt.spd, pt.t)
+                            }
+                        }
+                        loadLocalTrail()
+                    }
+                }
+            }
+            @Deprecated("Deprecated in Android")
+            override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
+        }
+        phoneSelfListener = listener
+        runCatching {
+            val all = lm.allProviders
+            if (Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in all) {
+                val req = android.location.LocationRequest.Builder(2000L)
+                    .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
+                    .setMinUpdateIntervalMillis(1000L)
+                    .build()
+                lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, getApplication<Application>().mainExecutor, listener)
+            } else if (LocationManager.GPS_PROVIDER in all) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 3f, listener, Looper.getMainLooper())
+            }
+        }
+    }
+
+    private fun stopPhoneSelfGps() {
+        val listener = phoneSelfListener ?: return
+        phoneSelfListener = null
+        val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        runCatching { lm?.removeUpdates(listener) }
+    }
+
     fun applyPairJson(raw: String, silent: Boolean = false): Boolean {
         return runCatching {
             val obj = JSONObject(raw)
             val id = obj.getString("id")
             if (id.isBlank()) return false
             val name = obj.optString("n", "سيارتي").ifBlank { "سيارتي" }
+            val uid = obj.optString("uid", "")
             val db = obj.optString("db").ifBlank { Keys.firebaseUrl }
             AppPrefs.pairJson = raw
             phoneCloud = if (Keys.isSet(db)) CloudClient(db, id) else null
-            _phone.value = _phone.value.copy(paired = true, carId = id, carName = name)
+            _phone.value = _phone.value.copy(paired = true, carId = id, pairedUid = uid, carName = name)
             phoneFirstCentered = false
             startPhonePolling()
-            if (!silent) emitToast("تم الربط بـ «$name» ✅")
+            if (AppPrefs.mode.value == AppMode.PHONE) startPhoneHybridTracking()
+            if (!silent) emitToast("تم الربط بـ «$name» (نت + بلوتوث) ✅")
             true
         }.getOrElse {
             if (!silent) emitToast("الرمز غير صحيح")
@@ -450,10 +688,13 @@ class SayaratiViewModel(
     private suspend fun pollRemoteCar() {
         val d = phoneCloud?.getLast() ?: return
         val p = Pt.fromJson(d)
+        val now = System.currentTimeMillis()
         val cur = _phone.value
-        if (cur.car != null && cur.source == "bt" && cur.car.t > p.t) return
+        val btRecent = (now - cur.lastBtAt) < 15_000L
+        if (cur.car != null && btRecent && cur.car.t > p.t) return
         val up = d.optLong("up", p.t)
-        updatePhoneCar(p, up, "net")
+        _phone.value = cur.copy(lastNetAt = now)
+        updatePhoneCar(p, up, if (btRecent) "both" else "net")
     }
 
     private fun updatePhoneCar(p: Pt, up: Long, src: String) {
@@ -469,7 +710,7 @@ class SayaratiViewModel(
         val fresh = System.currentTimeMillis() - st.up < 3 * 60 * 1000L
         val moving = fresh && car.spd > 3
         val color = when {
-            st.source == "bt" -> "#3B82F6"
+            st.source == "bt" || st.source == "both" -> "#3B82F6"
             moving -> "#22C55E"
             fresh -> "#F59E0B"
             else -> "#64748B"
@@ -492,36 +733,34 @@ class SayaratiViewModel(
             ble.stopScan()
             btScanTimeoutJob?.cancel()
             _phone.value = cur.copy(btScanning = false)
+            if (AppPrefs.mode.value == AppMode.PHONE) startPhoneHybridTracking()
             return
         }
-        val err = ble.startScan(cur.carId) { lat, lng, rssi ->
-            val now = System.currentTimeMillis()
-            val p = Pt(lat, lng, now, spd = _phone.value.car?.spd ?: 0)
-            viewModelScope.launch(Dispatchers.Main) {
-                updatePhoneCar(p, now, "bt")
-                emitToast("📶 لقينا سيارتك! قوة الإشارة $rssi — كل ما زادت قربت")
-            }
+        val err = ble.startScan(acceptedBleKeys(), lowLatency = true) { fix ->
+            onBleCarFix(fix, showSignalToast = true)
         }
         if (err != null) {
             emitToast(err)
             return
         }
-        _phone.value = cur.copy(btScanning = true)
+        _phone.value = cur.copy(btScanning = true, btAutoListening = true)
+        emitToast("📶 جاري البحث السريع عن بلوتوث السيارة…")
         btScanTimeoutJob?.cancel()
         btScanTimeoutJob = viewModelScope.launch {
             delay(30_000L)
             ble.stopScan()
             _phone.value = _phone.value.copy(btScanning = false)
+            if (AppPrefs.mode.value == AppMode.PHONE) startPhoneHybridTracking()
         }
     }
 
     fun findCar() {
         val car = _phone.value.car
         if (car != null) mapController.goTo(car.lat, car.lng, 17.0)
-        else emitToast("ننتظر موقع السيارة…")
+        else emitToast("ننتظر إشارة السيارة عبر الإنترنت أو البلوتوث…")
     }
 
-    // ---- Sync & Pins ----
+    // ---- Sync Places & Trips Across Both Devices ----
     fun syncNow(showSuccess: Boolean = false) {
         viewModelScope.launch {
             val c = activeCloud()
@@ -530,12 +769,39 @@ class SayaratiViewModel(
                 if (changed) redrawOverlays()
             }
             if (currentUid.isNotBlank()) {
+                var allOk = true
+                // 1. Push any local pins to ensure offline places sync to the other device
+                AppPrefs.pins.value.forEach { p ->
+                    val r = fsRepo.createPin(p.id, p.name, p.icon, p.lat, p.lng, p.t)
+                    if (r.isFailure) allOk = false
+                }
+                // 2. Flush queued offline trail points so all trips sync to the other device
+                val queued = withContext(Dispatchers.IO) { FileStore.readAll(CarTrackingService.QUEUE_FILE) }
+                var uploadedPts = 0
+                for (row in queued.take(150)) {
+                    val pt = Pt.fromJson(row)
+                    val r = fsRepo.appendTrailPoint("pt_${pt.t}", pt.lat, pt.lng, pt.spd, pt.t)
+                    if (r.isSuccess) uploadedPts++ else { allOk = false; break }
+                }
+                if (uploadedPts > 0) {
+                    withContext(Dispatchers.IO) {
+                        FileStore.writeAll(CarTrackingService.QUEUE_FILE, queued.drop(uploadedPts))
+                    }
+                }
+                // 3. Sync look settings
                 val res = fsRepo.upsertLookSettings(AppPrefs.carIcon.value, AppPrefs.ui.value)
+                if (res.isFailure) allOk = false
+                loadLocalTrail()
                 if (showSuccess) {
-                    emitToast(if (res.isSuccess) "تمت المزامنة السحابية (Firestore) ✅" else "تعذّرت المزامنة — تأكد من الاتصال")
+                    val pinCount = AppPrefs.pins.value.size
+                    val tripCount = _trips.value.size
+                    emitToast(
+                        if (allOk) "تمت مزامنة الأماكن ($pinCount) والرحلات ($tripCount) بين الجهازين ✅"
+                        else "تعذّرت المزامنة — تأكد من الإنترنت (تم حفظ بياناتك محلياً)"
+                    )
                 }
             } else if (showSuccess) {
-                emitToast("سجّل الدخول بحساب Google للمزامنة السحابية")
+                emitToast("سجّل الدخول بحساب Google للمزامنة بين الجهازين")
             }
         }
     }
@@ -589,7 +855,12 @@ class SayaratiViewModel(
         val cfg = MapStyleEngine.config.value
         val mode = AppPrefs.mode.value
         viewModelScope.launch {
-            if (mode == AppMode.CAR) {
+            val preview = _previewTrip.value
+            if (preview != null) {
+                mapController.updateTrail(preview.pts, color = "#10B981")
+                mapController.updateStart(preview.pts.firstOrNull())
+                preview.pts.lastOrNull()?.let { mapController.updatePicked(it.lat, it.lng) }
+            } else if (mode == AppMode.CAR) {
                 loadLocalTrail()
                 CarTrackingService.status.value.pos?.let {
                     mapController.updateCar(it.lat, it.lng, "#2563EB", hdg = it.hdg, moving = it.spd >= 3)
@@ -597,8 +868,14 @@ class SayaratiViewModel(
                 if (_backMode.value) mapController.updateStart(_tripStart.value)
             } else if (mode == AppMode.PHONE) {
                 if (cfg.has("trail")) {
-                    val remoteTrail = phoneCloud?.getTrail(24L * 3600L * 1000L) ?: emptyList()
-                    mapController.updateTrail(remoteTrail, color = "#3B82F6")
+                    if (_phoneRecording.value) {
+                        mapController.updateTrail(_trail.value, color = "#F97316")
+                    } else if (cloudTrailPts.isNotEmpty()) {
+                        mapController.updateTrail(cloudTrailPts, color = "#3B82F6")
+                    } else {
+                        val remoteTrail = phoneCloud?.getTrail(24L * 3600L * 1000L) ?: emptyList()
+                        mapController.updateTrail(remoteTrail, color = "#3B82F6")
+                    }
                 } else {
                     mapController.updateTrail(emptyList())
                 }
@@ -1086,7 +1363,7 @@ class SayaratiViewModel(
     }
 
     override fun onCleared() {
-        ble.stopScan()
+        stopPhoneHybridTracking()
         gnssMonitor.stop()
         super.onCleared()
     }

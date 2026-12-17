@@ -150,18 +150,18 @@ fun ModePickerScreen(
             )
             Spacer(Modifier.height(28.dp))
             Text(
-                "وش دور هذا الجهاز؟",
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
+                "يعمل مستقل على جوالك أو شاشة السيارة — والربط بينهما اختياري",
+                color = SayTextSecondary,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(16.dp))
 
             RoleCard(
                 icon = Icons.Filled.DirectionsCar,
                 accent = SayAccent,
-                title = "هذا جهاز السيارة",
-                subtitle = "شاشة السيارة أو جوال داخل السيارة — يسجّل مسار الكشتة، يبث موقعه، ويشغّل الملاحة وتنبيه السرعة",
+                title = "وضع السيارة (شاشة أو جوال مستقل)",
+                subtitle = "يسجّل مسار الرحلات، يرسل موقعه تلقائياً عبر الإنترنت أو البلوتوث (أيهما توفر)، مع خرائط البر والملاحة وتنبيه السرعة",
                 tag = "pick_car_mode_btn",
                 onClick = { showCarNameDialog = true }
             )
@@ -169,8 +169,8 @@ fun ModePickerScreen(
             RoleCard(
                 icon = Icons.Filled.PhoneAndroid,
                 accent = SayBlue,
-                title = "هذا جوالي",
-                subtitle = "يتابع موقع السيارة، ينبهك لو تحركت، يلقاها بالبلوتوث، ويشاركك كشتاتك ومواقعك",
+                title = "وضع الجوال (مستقل + متابعة السيارة)",
+                subtitle = "يعمل كامل كملاحة وخرائط بر ومسار مستقل، ويستقبل موقع سيارتك ومساراتها تلقائياً عبر النت أو البلوتوث متى ما ربطتها",
                 tag = "pick_phone_mode_btn",
                 onClick = {
                     pendingMode = AppMode.PHONE

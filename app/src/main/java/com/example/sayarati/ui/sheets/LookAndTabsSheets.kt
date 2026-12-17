@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import com.example.sayarati.data.AppPrefs
+import com.google.firebase.auth.auth
 import com.example.sayarati.data.Keys
 import com.example.sayarati.graphics.MapBitmaps
 import com.example.sayarati.model.Pin
@@ -491,6 +492,7 @@ fun QrPairingDialog(
         JSONObject().apply {
             put("db", Keys.firebaseUrl)
             put("id", AppPrefs.ensureCarId())
+            put("uid", com.google.firebase.Firebase.auth.currentUser?.uid ?: "")
             put("n", AppPrefs.carName)
         }.toString()
     }
@@ -499,11 +501,11 @@ fun QrPairingDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF162130),
-        title = { Text("ربط جوالك بالسيارة", color = Color.White, fontWeight = FontWeight.Bold) },
+        title = { Text("ربط جوالك بالسيارة (اختياري)", color = Color.White, fontWeight = FontWeight.Bold) },
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "افتح التطبيق على جوالك واختر «هذا جوالي» ثم امسح هذا الرمز:",
+                    "سجّل الدخول بنفس حساب Google على الجهازين للترابط التلقائي (نت + بلوتوث)، أو امسح هذا الرمز للربط السريع:",
                     color = SayTextSecondary,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
@@ -516,14 +518,12 @@ fun QrPairingDialog(
                 ) {
                     Image(bitmap = qrBmp, contentDescription = "رمز QR للربط", modifier = Modifier.matchParentSize())
                 }
-                if (!Keys.isSet(Keys.firebaseUrl)) {
-                    Text(
-                        "⚠️ ملاحظة: رابط Firebase غير مضبوط بعد — أضفه من المفاتيح والإعدادات عشان يشتغل التتبع عن بُعد.",
-                        color = SayAccent,
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
+                Text(
+                    "✅ التتبع يعمل تلقائياً بالإنترنت أو البلوتوث (أيهما توفر)، مع مزامنة الأماكن المحفوظة ومسارات الرحلات.",
+                    color = SayGreen,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
+                )
                 OutlinedButton(
                     onClick = { onCopyCode(payload) },
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),

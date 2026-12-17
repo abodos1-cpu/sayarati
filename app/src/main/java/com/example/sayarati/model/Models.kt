@@ -57,6 +57,66 @@ data class Pt(
     }
 }
 
+data class TripRecord(
+    val id: String,
+    val startMs: Long,
+    val endMs: Long,
+    val pts: List<Pt>,
+    val distanceMeters: Double,
+    val maxSpeedKmh: Int,
+    val syncedToCloud: Boolean
+) {
+    val durationMinutes: Long get() = ((endMs - startMs) / 60_000L).coerceAtLeast(1L)
+}
+
+object TripBuilder {
+    private const val SPLIT_GAP_MS = 45L * 60L * 1000L // 45 min pause starts a new trip
+
+    fun buildTrips(localPts: List<Pt>, cloudPts: List<Pt>): List<TripRecord> {
+        val cloudTimes = cloudPts.mapTo(HashSet()) { it.t }
+        val merged = LinkedHashMap<Long, Pt>()
+        for (p in cloudPts) merged[p.t] = p
+        for (p in localPts) merged.putIfAbsent(p.t, p)
+        val sorted = merged.values.sortedBy { it.t }
+        if (sorted.size < 2) return emptyList()
+
+        val groups = mutableListOf<MutableList<Pt>>()
+        var current = mutableListOf(sorted.first())
+        for (i in 1 until sorted.size) {
+            val prev = sorted[i - 1]
+            val cur = sorted[i]
+            if (cur.t - prev.t > SPLIT_GAP_MS) {
+                if (current.size >= 2) groups.add(current)
+                current = mutableListOf(cur)
+            } else {
+                current.add(cur)
+            }
+        }
+        if (current.size >= 2) groups.add(current)
+
+        return groups.mapNotNull { g ->
+            var dist = 0.0
+            var maxSpd = 0
+            for (i in 1 until g.size) {
+                dist += g[i - 1].distanceTo(g[i])
+                if (g[i].spd > maxSpd) maxSpd = g[i].spd
+            }
+            if (g.first().spd > maxSpd) maxSpd = g.first().spd
+            if (dist < 30.0 && g.size < 3) return@mapNotNull null
+            val anySynced = g.any { it.t in cloudTimes }
+            TripRecord(
+                id = "trip_${g.first().t}",
+                startMs = g.first().t,
+                endMs = g.last().t,
+                pts = g,
+                distanceMeters = dist,
+                maxSpeedKmh = maxSpd,
+                syncedToCloud = anySynced
+            )
+        }.sortedByDescending { it.startMs }
+    }
+}
+
 data class Pin(
     val id: String,
     val name: String,

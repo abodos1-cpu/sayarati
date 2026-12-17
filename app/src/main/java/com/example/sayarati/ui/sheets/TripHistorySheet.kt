@@ -1,0 +1,387 @@
+package com.example.sayarati.ui.sheets
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.TripRecord
+import com.example.sayarati.ui.theme.SayAccent
+import com.example.sayarati.ui.theme.SayBlue
+import com.example.sayarati.ui.theme.SayGreen
+import com.example.sayarati.ui.theme.SayMuted
+import com.example.sayarati.ui.theme.SayTextSecondary
+import com.example.sayarati.ui.theme.SayTileBg
+import com.example.sayarati.ui.viewmodel.SayaratiViewModel
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun TripHistorySheetContent(
+    vm: SayaratiViewModel,
+    onPreviewTrip: (TripRecord) -> Unit,
+    onStartNewTrip: () -> Unit
+) {
+    val allTrips by vm.trips.collectAsState()
+    val pins by AppPrefs.pins.collectAsState()
+    var filterMode by remember { mutableIntStateOf(0) } // 0 = All, 1 = Today, 2 = Last 7 days
+
+    val filteredTrips = remember(allTrips, filterMode) {
+        val now = System.currentTimeMillis()
+        when (filterMode) {
+            1 -> {
+                val cal = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                allTrips.filter { it.endMs >= cal.timeInMillis }
+            }
+            2 -> allTrips.filter { it.endMs >= now - 7L * 24L * 3600L * 1000L }
+            else -> allTrips
+        }
+    }
+
+    val totalKm = remember(filteredTrips) {
+        filteredTrips.sumOf { it.distanceMeters } / 1000.0
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("trip_history_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Header + Sync Button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "سجل الرحلات والمسارات",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Text(
+                    "وين راحت السيارة ووين جت — متزامن بين أجهزتك",
+                    color = SayTextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+            OutlinedButton(
+                onClick = { vm.syncNow(showSuccess = true) },
+                border = BorderStroke(1.dp, SayBlue.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("history_sync_now_btn")
+            ) {
+                Icon(Icons.Filled.Sync, contentDescription = "مزامنة الآن", tint = SayBlue, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("مزامنة", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // Summary Stats Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            HistoryStatCard(
+                label = "الرحلات",
+                value = "${filteredTrips.size}",
+                accent = SayAccent,
+                modifier = Modifier.weight(1f)
+            )
+            HistoryStatCard(
+                label = "المسافة",
+                value = String.format(Locale.US, "%.1f كم", totalKm),
+                accent = SayGreen,
+                modifier = Modifier.weight(1f)
+            )
+            HistoryStatCard(
+                label = "كشتاتي",
+                value = "${pins.size}",
+                accent = SayBlue,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // Filter Chips
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val labels = listOf("الكل", "اليوم", "آخر 7 أيام")
+            labels.forEachIndexed { idx, label ->
+                FilterChip(
+                    selected = filterMode == idx,
+                    onClick = { filterMode = idx },
+                    label = { Text(label, fontWeight = FontWeight.Bold, fontSize = 13.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SayAccent.copy(alpha = 0.25f),
+                        selectedLabelColor = SayAccent,
+                        containerColor = SayTileBg,
+                        labelColor = SayTextSecondary
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            }
+        }
+
+        // Trips List or Empty State
+        if (filteredTrips.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = SayTileBg,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .background(SayAccent.copy(alpha = 0.16f), CircleShape)
+                    ) {
+                        Icon(
+                            Icons.Filled.History,
+                            contentDescription = null,
+                            tint = SayAccent,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Text(
+                        "لا توجد رحلات مسجّلة في هذه الفترة",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        "بمجرد تحرك السيارة أو بدء تسجيل طلعة جديدة، ينحفظ المسار هنا تلقائياً ويتزامن بين الجوال والشاشة.",
+                        color = SayTextSecondary,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 19.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = onStartNewTrip,
+                        colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("ابدأ تسجيل طلعة جديدة", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filteredTrips, key = { it.id }) { trip ->
+                    TripRecordCard(trip = trip, onClick = { onPreviewTrip(trip) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryStatCard(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = SayTileBg,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(value, color = accent, fontSize = 16.sp, fontWeight = FontWeight.Black)
+            Text(label, color = SayTextSecondary, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun TripRecordCard(
+    trip: TripRecord,
+    onClick: () -> Unit
+) {
+    val dateLabel = remember(trip.startMs, trip.endMs) { formatTripHeader(trip.startMs, trip.endMs) }
+    val durLabel = remember(trip.durationMinutes) {
+        val m = trip.durationMinutes
+        if (m < 60) "$m دقيقة" else "${m / 60} س ${m % 60} د"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = SayTileBg,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("trip_card_${trip.id}")
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(44.dp)
+                    .background(SayGreen.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+            ) {
+                Icon(Icons.Filled.Route, contentDescription = null, tint = SayGreen, modifier = Modifier.size(24.dp))
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        dateLabel,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (trip.syncedToCloud) SayBlue.copy(alpha = 0.2f) else SayAccent.copy(alpha = 0.2f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                if (trip.syncedToCloud) Icons.Filled.CloudDone else Icons.Filled.Save,
+                                contentDescription = null,
+                                tint = if (trip.syncedToCloud) SayBlue else SayAccent,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                if (trip.syncedToCloud) "متزامن" else "محلي",
+                                color = if (trip.syncedToCloud) SayBlue else SayAccent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        GeoMath.fmtDist(trip.distanceMeters),
+                        color = SayGreen,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text("• $durLabel", color = SayTextSecondary, fontSize = 12.sp)
+                    if (trip.maxSpeedKmh > 0) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Icon(Icons.Filled.Speed, contentDescription = null, tint = SayMuted, modifier = Modifier.size(13.dp))
+                            Text("${trip.maxSpeedKmh} كم/س", color = SayMuted, fontSize = 12.sp)
+                        }
+                    }
+                }
+                Text(
+                    "اضغط لعرض المسار كاملاً على الخريطة (${trip.pts.size} نقطة)",
+                    color = SayMuted,
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
+private fun formatTripHeader(startMs: Long, endMs: Long): String {
+    val timeFmt = SimpleDateFormat("hh:mm a", Locale("ar"))
+    val dayFmt = SimpleDateFormat("d MMM", Locale("ar"))
+    val startCal = Calendar.getInstance().apply { timeInMillis = startMs }
+    val todayCal = Calendar.getInstance()
+    val dayStr = when {
+        startCal.get(Calendar.YEAR) == todayCal.get(Calendar.YEAR) &&
+            startCal.get(Calendar.DAY_OF_YEAR) == todayCal.get(Calendar.DAY_OF_YEAR) -> "اليوم"
+        startCal.get(Calendar.YEAR) == todayCal.get(Calendar.YEAR) &&
+            startCal.get(Calendar.DAY_OF_YEAR) == todayCal.get(Calendar.DAY_OF_YEAR) - 1 -> "أمس"
+        else -> dayFmt.format(Date(startMs))
+    }
+    return "$dayStr • ${timeFmt.format(Date(startMs))} ← ${timeFmt.format(Date(endMs))}"
+}
