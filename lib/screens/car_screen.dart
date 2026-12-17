@@ -277,6 +277,11 @@ class _CarScreenState extends State<CarScreen> {
     } else {
       await layers.setNames([]);
     }
+    if (cfg.has('nolabels')) {
+      await layers.setMajor([]);
+    } else {
+      await refreshMajor(layers);
+    }
   }
 
   Future<void> _loadTrail() async {
@@ -298,6 +303,7 @@ class _CarScreenState extends State<CarScreen> {
     idleTimer = Timer(const Duration(milliseconds: 800), () async {
       if (!mounted) return;
       if (cfg.has('towers')) await refreshTowers(layers);
+      if (!cfg.has('nolabels')) await refreshMajor(layers, fetch: true);
       if (cfg.has('names')) {
         final m = await refreshNames(layers, fetch: true);
         if (m != null && m != _lastMsg && mounted) {
