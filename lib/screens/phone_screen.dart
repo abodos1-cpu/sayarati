@@ -197,6 +197,11 @@ class _PhoneScreenState extends State<PhoneScreen> {
     } else {
       await layers.setNames([]);
     }
+    if (cfg.has('nolabels')) {
+      await layers.setMajor([]);
+    } else {
+      await refreshMajor(layers);
+    }
     _draw();
   }
 
@@ -205,6 +210,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
     idleTimer = Timer(const Duration(milliseconds: 800), () async {
       if (!mounted) return;
       if (cfg.has('towers')) await refreshTowers(layers);
+      if (!cfg.has('nolabels')) await refreshMajor(layers, fetch: true);
       if (!cfg.has('names')) return;
       final m = await refreshNames(layers, fetch: true);
       if (m != null && m != _lastMsg && mounted) {
