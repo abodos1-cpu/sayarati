@@ -176,18 +176,59 @@ data class NamedPlace(
     val name: String,
     val kind: String,
     val lat: Double,
-    val lng: Double
+    val lng: Double,
+    val rank: Int = 3
 ) {
+    /** Clean Arabic cartographic label (no emojis or missing geometric glyphs in PBF fonts) */
+    val displayName: String
+        get() = name
+
+    /** High-contrast colors for light desert topographic themes (matching Saudi kashta maps) */
     val colorHex: String
         get() = when (kind) {
-            "wadi" -> "#0369A1"
-            "fayad" -> "#0E7490"
-            "rawda" -> "#15803D"
-            "ta3s" -> "#B45309"
-            "nafud" -> "#C2410C"
-            "jabal" -> "#7C2D5B"
-            "laba" -> "#475569"
-            else -> "#6B21A8"
+            "hijra" -> "#991B1B"    // هجر وقرى ومراكز — أحمر عنابي واضح
+            "reserve" -> "#15803D"  // محميات ملكية ومتنزهات — أخضر غامق
+            "wadi" -> "#0F172A"     // أودية وشعبان وتلاع — أسود غامق واضح
+            "fayad" -> "#111827"    // فياض وقيعان وخبرا — أسود غامق
+            "rawda" -> "#166534"    // رياض وروضات — أخضر زمردي داكن
+            "ta3s" -> "#7C2D12"     // طعوس ونقا ونازيات — بني رملي غامق
+            "nafud" -> "#9A3412"    // نفود وعروق وصحاري — برتقالي بني داكن
+            "jabal" -> "#14532D"    // جبال وقمم وهضاب — أخضر جبلي داكن
+            "laba" -> "#334155"     // حرّات ولابة — رمادي بركاني داكن
+            "water" -> "#0369A1"    // آبار وغدران وعيون — أزرق مائي
+            else -> "#1E293B"
+        }
+
+    /** Bright high-contrast colors for dark satellite imagery */
+    val satelliteColorHex: String
+        get() = when (kind) {
+            "hijra" -> "#FCA5A5"
+            "reserve" -> "#86EFAC"
+            "wadi" -> "#BAE6FD"
+            "fayad" -> "#67E8F9"
+            "rawda" -> "#4ADE80"
+            "ta3s" -> "#FCD34D"
+            "nafud" -> "#FDBA74"
+            "jabal" -> "#FDE047"
+            "laba" -> "#CBD5E1"
+            "water" -> "#38BDF8"
+            else -> "#FFFFFF"
+        }
+
+    /** Dot / marker accent color */
+    val dotColorHex: String
+        get() = when (kind) {
+            "hijra" -> "#DC2626"
+            "reserve" -> "#16A34A"
+            "wadi" -> "#0284C7"
+            "fayad" -> "#06B6D4"
+            "rawda" -> "#22C55E"
+            "ta3s" -> "#D97706"
+            "nafud" -> "#EA580C"
+            "jabal" -> "#475569"
+            "laba" -> "#64748B"
+            "water" -> "#0EA5E9"
+            else -> "#64748B"
         }
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -195,6 +236,7 @@ data class NamedPlace(
         put("k", kind)
         put("la", lat)
         put("lo", lng)
+        put("r", rank)
     }
 
     companion object {
@@ -202,7 +244,8 @@ data class NamedPlace(
             name = o.getString("n"),
             kind = o.getString("k"),
             lat = o.getDouble("la"),
-            lng = o.getDouble("lo")
+            lng = o.getDouble("lo"),
+            rank = o.optInt("r", 3)
         )
     }
 }

@@ -1,0 +1,455 @@
+package com.example.sayarati.data
+
+import android.content.Context
+import android.util.Log
+import androidx.annotation.Keep
+import com.example.sayarati.R
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.ServerTimestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class OperationType(val value: String) {
+    CREATE("create"),
+    UPDATE("update"),
+    DELETE("delete"),
+    LIST("list"),
+    GET("get"),
+    WRITE("write"),
+}
+
+fun handleFirestoreError(exception: Throwable, operationType: OperationType, path: String?): String {
+    val causes = generateSequence(exception) { it.cause }
+    val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
+        ?: causes.firstOrNull { it !is CancellationException }
+        ?: exception
+
+    val auth = FirebaseAuth.getInstance()
+    val currentUser = auth.currentUser
+
+    val providerInfoList = currentUser?.providerData?.map { provider ->
+        JSONObject().apply {
+            put("providerId", provider.providerId)
+            put("email", provider.email)
+        }
+    } ?: emptyList()
+
+    val authInfoJson = JSONObject().apply {
+        put("userId", currentUser?.uid)
+        put("email", currentUser?.email)
+        put("emailVerified", currentUser?.isEmailVerified)
+        put("tenantId", currentUser?.tenantId)
+        put("providerInfo", JSONArray(providerInfoList))
+    }
+
+    val errorInfoJson = JSONObject().apply {
+        put("error", rootError.message ?: rootError.toString())
+        put("operationType", operationType.value)
+        put("path", path)
+        put("authInfo", authInfoJson)
+    }
+
+    val jsonString = errorInfoJson.toString()
+    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    return jsonString
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CarStateDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val carName: String = "سيارتي",
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
+    val spd: Long = 0L,
+    val acc: Long = 0L,
+    val hdg: Long = -1L,
+    val recordedAt: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SavedPinDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val icon: String = "pin",
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
+    val recordedAt: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LookSettingsDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val modelId: String = "sedan",
+    val colorHex: String = "auto",
+    val size: Double = 1.0,
+    val rotateCar: Boolean = true,
+    val showCone: Boolean = true,
+    val opacity: Double = 0.94,
+    val tone: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class TrailPointDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
+    val spd: Long = 0L,
+    val recordedAt: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private val auth = Firebase.auth
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    private fun sanitizeId(raw: String): String =
+        raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120).ifEmpty { "doc_${System.currentTimeMillis()}" }
+
+    fun observeCarState(carId: String = "primary"): Flow<CarStateDoc?> = flow {
+        val uid = requireUserId()
+        val safeId = sanitizeId(carId)
+        val path = "users/$uid/cars/$safeId"
+        emitAll(
+            db.collection("users").document(uid).collection("cars").document(safeId)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) snap.toObject(CarStateDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    else null
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observePins(): Flow<List<SavedPinDoc>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/pins"
+        emitAll(
+            db.collection("users").document(uid).collection("pins")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(SavedPinDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.recordedAt }
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeLookSettings(): Flow<LookSettingsDoc?> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/settings/look"
+        emitAll(
+            db.collection("users").document(uid).collection("settings").document("look")
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) snap.toObject(LookSettingsDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    else null
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeTrail(limit: Long = 200L): Flow<List<TrailPointDoc>> = flow {
+        val uid = requireUserId()
+        val path = "users/$uid/trail"
+        emitAll(
+            db.collection("users").document(uid).collection("trail")
+                .orderBy("recordedAt", Query.Direction.DESCENDING)
+                .limit(limit)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(TrailPointDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.recordedAt }
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun upsertCarState(
+        carName: String,
+        lat: Double,
+        lng: Double,
+        spd: Int,
+        acc: Int,
+        hdg: Int,
+        recordedAt: Long,
+        carId: String = "primary"
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/cars/$carId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeId(carId)
+            val safeName = carName.trim().ifEmpty { "سيارتي" }.take(60)
+            val ref = db.collection("users").document(uid).collection("cars").document(safeId)
+            docPath = ref.path
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "carName" to safeName,
+                        "lat" to lat.coerceIn(-90.0, 90.0),
+                        "lng" to lng.coerceIn(-180.0, 180.0),
+                        "spd" to spd.coerceIn(0, 400).toLong(),
+                        "acc" to acc.coerceIn(0, 10000).toLong(),
+                        "hdg" to hdg.coerceIn(-1, 360).toLong(),
+                        "recordedAt" to recordedAt.coerceAtLeast(0L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "carName" to safeName,
+                        "lat" to lat.coerceIn(-90.0, 90.0),
+                        "lng" to lng.coerceIn(-180.0, 180.0),
+                        "spd" to spd.coerceIn(0, 400).toLong(),
+                        "acc" to acc.coerceIn(0, 10000).toLong(),
+                        "hdg" to hdg.coerceIn(-1, 360).toLong(),
+                        "recordedAt" to recordedAt.coerceAtLeast(0L),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createPin(
+        pinId: String,
+        name: String,
+        icon: String,
+        lat: Double,
+        lng: Double,
+        recordedAt: Long
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeId(pinId)
+            val safeName = name.trim().ifEmpty { "كشتة" }.take(100)
+            val safeIcon = icon.trim().ifEmpty { "pin" }.take(30)
+            val ref = db.collection("users").document(uid).collection("pins").document(safeId)
+            docPath = ref.path
+            ref.set(
+                mapOf(
+                    "userId" to uid,
+                    "name" to safeName,
+                    "icon" to safeIcon,
+                    "lat" to lat.coerceIn(-90.0, 90.0),
+                    "lng" to lng.coerceIn(-180.0, 180.0),
+                    "recordedAt" to recordedAt.coerceAtLeast(0L),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePinIcon(pinId: String, icon: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeId(pinId)
+            val safeIcon = icon.trim().ifEmpty { "pin" }.take(30)
+            val ref = db.collection("users").document(uid).collection("pins").document(safeId)
+            docPath = ref.path
+            ref.update(
+                mapOf(
+                    "icon" to safeIcon,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePin(pinId: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeId(pinId)
+            val ref = db.collection("users").document(uid).collection("pins").document(safeId)
+            docPath = ref.path
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertLookSettings(car: CarIconConfig, ui: UiAppearance): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/settings/look"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("users").document(uid).collection("settings").document("look")
+            docPath = ref.path
+            val snap = ref.get().await()
+            val model = car.modelId.trim().ifEmpty { "sedan" }.take(30)
+            val color = car.colorHex.trim().ifEmpty { "auto" }.take(20)
+            val sz = car.size.toDouble().coerceIn(0.4, 3.0)
+            val op = ui.opacity.toDouble().coerceIn(0.1, 1.0)
+            val tn = ui.tone.toDouble().coerceIn(0.0, 1.0)
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "modelId" to model,
+                        "colorHex" to color,
+                        "size" to sz,
+                        "rotateCar" to car.rotate,
+                        "showCone" to car.cone,
+                        "opacity" to op,
+                        "tone" to tn,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "modelId" to model,
+                        "colorHex" to color,
+                        "size" to sz,
+                        "rotateCar" to car.rotate,
+                        "showCone" to car.cone,
+                        "opacity" to op,
+                        "tone" to tn,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun appendTrailPoint(
+        pointId: String,
+        lat: Double,
+        lng: Double,
+        spd: Int,
+        recordedAt: Long
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/trail/$pointId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeId(pointId)
+            val ref = db.collection("users").document(uid).collection("trail").document(safeId)
+            docPath = ref.path
+            ref.set(
+                mapOf(
+                    "userId" to uid,
+                    "lat" to lat.coerceIn(-90.0, 90.0),
+                    "lng" to lng.coerceIn(-180.0, 180.0),
+                    "spd" to spd.coerceIn(0, 400).toLong(),
+                    "recordedAt" to recordedAt.coerceAtLeast(0L),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+}

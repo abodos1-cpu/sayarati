@@ -1,10 +1,15 @@
 package com.example.sayarati.ui.screens
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -160,9 +165,22 @@ fun MainMapScreen(
         vm.emitToast(toast)
     }
 
-    // Start car foreground tracking when entering Car mode
+    val locationPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        vm.onMapScreenEntered(isPhone)
+    }
+
+    // Acquire accurate live GPS (and start car foreground tracking in Car mode) on entry
     LaunchedEffect(isPhone) {
-        if (!isPhone) vm.startCarMode()
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            vm.onMapScreenEntered(isPhone)
+        } else {
+            locationPermLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            )
+        }
     }
 
     // Keep screen awake when needed

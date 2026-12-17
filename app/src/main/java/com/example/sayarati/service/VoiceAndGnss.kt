@@ -14,8 +14,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
 object VoiceEngine {
+    private var appContext: Context? = null
     private var tts: TextToSpeech? = null
+    private var initializing = false
     private var ready = false
+    private var pendingText: String? = null
     private lateinit var prefs: android.content.SharedPreferences
 
     private val _enabled = MutableStateFlow(true)
@@ -23,16 +26,32 @@ object VoiceEngine {
 
     fun init(context: Context) {
         val app = context.applicationContext
+        appContext = app
         prefs = app.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
         _enabled.value = prefs.getBoolean("voice_on", true)
-        tts = TextToSpeech(app) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                ready = true
-                runCatching {
-                    tts?.language = Locale("ar", "SA")
-                    tts?.setSpeechRate(0.95f)
+    }
+
+    private fun ensureTts() {
+        if (tts != null || initializing) return
+        val app = appContext ?: return
+        initializing = true
+        runCatching {
+            tts = TextToSpeech(app) { status ->
+                initializing = false
+                if (status == TextToSpeech.SUCCESS) {
+                    ready = true
+                    runCatching {
+                        tts?.language = Locale("ar", "SA")
+                        tts?.setSpeechRate(0.95f)
+                    }
+                    pendingText?.let { queued ->
+                        pendingText = null
+                        say(queued)
+                    }
                 }
             }
+        }.onFailure {
+            initializing = false
         }
     }
 
@@ -40,11 +59,19 @@ object VoiceEngine {
         val next = !_enabled.value
         _enabled.value = next
         if (::prefs.isInitialized) prefs.edit().putBoolean("voice_on", next).apply()
-        if (!next) runCatching { tts?.stop() }
+        if (!next) {
+            pendingText = null
+            runCatching { tts?.stop() }
+        }
     }
 
     fun say(text: String) {
-        if (!_enabled.value || !ready) return
+        if (!_enabled.value) return
+        if (!ready) {
+            pendingText = text
+            ensureTts()
+            return
+        }
         runCatching {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "say_${System.currentTimeMillis()}")
         }

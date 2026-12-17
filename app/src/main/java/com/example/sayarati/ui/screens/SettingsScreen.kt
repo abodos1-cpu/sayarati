@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -56,28 +56,33 @@ import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBg
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayMuted
+import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayTextSecondary
 import com.example.sayarati.ui.theme.SayTileBg
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
     onSaved: () -> Unit,
-    onSwitchMode: () -> Unit
+    onSwitchMode: () -> Unit,
+    onSignOut: () -> Unit
 ) {
     BackHandler { onBack() }
 
-    var firebase by remember { mutableStateOf(Keys.raw("firebase").ifEmpty { Keys.firebaseUrl.takeIf { Keys.isSet(it) } ?: "" }) }
-    var openCellId by remember { mutableStateOf(Keys.raw("opencellid").ifEmpty { Keys.openCellId.takeIf { Keys.isSet(it) } ?: "" }) }
-    var mapTiler by remember { mutableStateOf(Keys.raw("maptiler").ifEmpty { Keys.mapTiler.takeIf { Keys.isSet(it) } ?: "" }) }
-    var sentinel by remember { mutableStateOf(Keys.raw("sentinel").ifEmpty { Keys.sentinel.takeIf { Keys.isSet(it) } ?: "" }) }
+    val userEmail = remember { Firebase.auth.currentUser?.email }
+    var firebase by remember { mutableStateOf(Keys.raw("firebase")) }
+    var openCellId by remember { mutableStateOf(Keys.raw("opencellid")) }
+    var mapTiler by remember { mutableStateOf(Keys.raw("maptiler")) }
+    var sentinel by remember { mutableStateOf(Keys.raw("sentinel")) }
 
     Scaffold(
         containerColor = SayBg,
         topBar = {
             TopAppBar(
-                title = { Text("المفاتيح والإعدادات", fontWeight = FontWeight.Bold) },
+                title = { Text("الإعدادات والمفاتيح الإضافية", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_btn")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
@@ -107,49 +112,92 @@ fun SettingsScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = SayTileBg,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                    color = SayGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.4f))
                 ) {
-                    Text(
-                        "كل المفاتيح اختيارية — التطبيق يشتغل بالخرائط المجانية (الصحراء، الستلايت، الملاحة، الكشتات) بدون أي مفاتيح. أضف المفاتيح هنا لتفعيل المزامنة السحابية أو أبراج OpenCelliD أو MapTiler.",
-                        color = SayTextSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
-                        modifier = Modifier.padding(14.dp)
-                    )
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "✅ المزامنة السحابية وأبراج الاتصالات والستلايت مفعّلة تلقائياً",
+                            color = SayGreen,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (!userEmail.isNullOrBlank()) {
+                            Text("الحساب المتصل: $userEmail", color = Color.White, fontSize = 13.sp)
+                        }
+                        Text(
+                            "المفاتيح أدناه اختيارية تماماً لو أردت استخدام مصادر إضافية (MapTiler / Sentinel / OpenCelliD / RTDB مخصص).",
+                            color = SayTextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
                 }
 
+                if (AppPrefs.mode.value != AppMode.PICKER) {
+                    OutlinedButton(
+                        onClick = onSwitchMode,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("switch_device_mode_btn"),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.6f))
+                    ) {
+                        Icon(Icons.Filled.SwapHoriz, contentDescription = null, tint = SayAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("تبديل وضع الجهاز (سيارة / جوال)", color = SayAccent, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onSignOut,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("sign_out_btn"),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SayRed.copy(alpha = 0.6f))
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = Color(0xFFF87171))
+                    Spacer(Modifier.width(8.dp))
+                    Text("تسجيل الخروج من حساب Google", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
+                Text("مفاتيح إضافية (اختيارية)", color = SayTextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+
                 KeyField(
-                    label = "رابط Firebase Realtime Database",
-                    hint = "https://your-project-default-rtdb.firebaseio.com",
-                    helper = "لمتابعة السيارة عن بُعد ومزامنة الكشتات والمظهر بين السيارة والجوال",
-                    value = firebase,
-                    onValueChange = { firebase = it },
-                    tag = "key_firebase_input"
-                )
-                KeyField(
-                    label = "مفتاح OpenCelliD",
+                    label = "مفتاح OpenCelliD (إضافي)",
                     hint = "pk.xxxxxxxx...",
-                    helper = "لتنزيل قاعدة أبراج الاتصالات (STC، موبايلي، زين) للعمل بدون نت",
+                    helper = "أبراج OpenStreetMap تعمل مجاناً؛ أضف OpenCelliD فقط لتحميل قاعدة إضافية",
                     value = openCellId,
                     onValueChange = { openCellId = it },
                     tag = "key_opencellid_input"
                 )
                 KeyField(
-                    label = "مفتاح MapTiler",
+                    label = "مفتاح MapTiler (إضافي)",
                     hint = "xxxxxxxx...",
-                    helper = "لخرائط الستلايت الدقيق (Satellite / Hybrid) والبحث المتقدم",
+                    helper = "لخرائط MapTiler الإضافية بجانب خرائط Esri Max المجانية",
                     value = mapTiler,
                     onValueChange = { mapTiler = it },
                     tag = "key_maptiler_input"
                 )
                 KeyField(
-                    label = "معرّف Sentinel Hub (Copernicus)",
+                    label = "معرّف Sentinel Hub (إضافي)",
                     hint = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-                    helper = "لصور أقمار Sentinel-2 خلال آخر 30 يوم (تتبع الربيع والسيول)",
+                    helper = "لصور Sentinel-2 المخصصة بجانب EOX و NASA المجانية",
                     value = sentinel,
                     onValueChange = { sentinel = it },
                     tag = "key_sentinel_input"
+                )
+                KeyField(
+                    label = "رابط Firebase RTDB مخصص (اختياري)",
+                    hint = "https://your-project-default-rtdb.firebaseio.com",
+                    helper = "للتوافق مع أجهزة قديمة تعمل برابط RTDB خارجي",
+                    value = firebase,
+                    onValueChange = { firebase = it },
+                    tag = "key_firebase_input"
                 )
 
                 Button(
@@ -170,24 +218,7 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Filled.Save, contentDescription = null, tint = Color.White)
                     Spacer(Modifier.width(8.dp))
-                    Text("حفظ المفاتيح", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                }
-
-                if (AppPrefs.mode.value != AppMode.PICKER) {
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 8.dp))
-                    OutlinedButton(
-                        onClick = onSwitchMode,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("switch_device_mode_btn"),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.6f))
-                    ) {
-                        Icon(Icons.Filled.SwapHoriz, contentDescription = null, tint = SayAccent)
-                        Spacer(Modifier.width(8.dp))
-                        Text("تبديل وضع الجهاز (سيارة / جوال)", color = SayAccent, fontWeight = FontWeight.Bold)
-                    }
+                    Text("حفظ المفاتيح الإضافية", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

@@ -11,10 +11,12 @@ import android.content.Intent
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationRequest
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.sayarati.MainActivity
@@ -22,6 +24,9 @@ import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.CloudClient
 import com.example.sayarati.data.FileStore
 import com.example.sayarati.data.Keys
+import com.example.sayarati.data.SayaratiFirestoreRepository
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.Pt
 import kotlinx.coroutines.CoroutineScope
@@ -104,6 +109,16 @@ class CarTrackingService : Service() {
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         ble = BleBeaconHelper(this)
         startListening()
+        scope.launch {
+            var first = true
+            AppPrefs.gpsRaw.collect {
+                if (first) {
+                    first = false
+                } else {
+                    launch(Dispatchers.Main) { startListening() }
+                }
+            }
+        }
         startUploadLoop()
         startWatchdog()
         emitStatus()
@@ -150,23 +165,55 @@ class CarTrackingService : Service() {
         nm?.notify(NOTIF_ID, buildNotification("النت: $netState • بلوتوث: $btState"))
     }
 
+    @Volatile private var lastProvider: String = ""
+
     @SuppressLint("MissingPermission")
     private fun startListening() {
         val lm = locationManager ?: return
         stopListening()
         val raw = AppPrefs.gpsRaw.value
         try {
-            val providers = buildList {
-                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) add(LocationManager.GPS_PROVIDER)
-                if (!raw && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) add(LocationManager.NETWORK_PROVIDER)
-                if (isEmpty()) add(LocationManager.GPS_PROVIDER)
+            val allProviders = runCatching { lm.allProviders }.getOrDefault(emptyList())
+            val hasFused = Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in allProviders
+            val hasGps = LocationManager.GPS_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+            val hasNet = LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+
+            if (hasGps) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locListener, Looper.getMainLooper())
             }
-            for (p in providers) {
-                lm.requestLocationUpdates(p, 1000L, 0f, locListener, Looper.getMainLooper())
+            if (!raw) {
+                if (hasFused && Build.VERSION.SDK_INT >= 31) {
+                    val req = LocationRequest.Builder(1000L)
+                        .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                        .setMinUpdateIntervalMillis(500L)
+                        .setMinUpdateDistanceMeters(0f)
+                        .build()
+                    lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, mainExecutor, locListener)
+                } else if (hasNet) {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000L, 5f, locListener, Looper.getMainLooper())
+                }
             }
-            // Seed with last known location if available
-            val last = providers.firstNotNullOfOrNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
-            if (last != null && latest == null) onFix(last)
+            if (!hasGps && !hasFused && !hasNet) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locListener, Looper.getMainLooper())
+            }
+
+            // Only seed with a fresh, accurate last-known location (< 90s old and accuracy <= 65m)
+            val seedCandidates = buildList {
+                if (hasGps) runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()?.let(::add)
+                if (!raw && hasFused && Build.VERSION.SDK_INT >= 31) {
+                    runCatching { lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER) }.getOrNull()?.let(::add)
+                }
+            }
+            val nowNano = SystemClock.elapsedRealtimeNanos()
+            val freshSeed = seedCandidates
+                .filter { loc ->
+                    val ageSec = (nowNano - loc.elapsedRealtimeNanos) / 1_000_000_000.0
+                    ageSec in 0.0..90.0 && loc.accuracy in 0.1f..65f
+                }
+                .minByOrNull { it.accuracy }
+            if (freshSeed != null && latest == null) {
+                onFix(freshSeed)
+            }
         } catch (_: SecurityException) {
             gpsState = "ما فيه صلاحية الموقع أو الـ GPS مطفي"
             emitStatus()
@@ -182,13 +229,31 @@ class CarTrackingService : Service() {
 
     private fun onFix(loc: Location) {
         val now = System.currentTimeMillis()
-        lastFixAt = now
+        val fixAgeSec = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000_000.0
+        if (fixAgeSec > 30.0 && latest != null) return // Ignore stale buffered fixes
+
+        val prov = loc.provider ?: ""
         val prev = latest
+        // Never let a coarse network fix override a recent GPS/Fused fix
+        if (prov == LocationManager.NETWORK_PROVIDER && prev != null &&
+            (lastProvider == LocationManager.GPS_PROVIDER || lastProvider == LocationManager.FUSED_PROVIDER) &&
+            now - prev.t < 20_000L && loc.accuracy > prev.acc + 10
+        ) {
+            return
+        }
+
+        // Reject very inaccurate initial fixes (> 120m) unless GPS is unavailable
+        if (prev == null && loc.accuracy > 120f && prov == LocationManager.NETWORK_PROVIDER) {
+            gpsState = "جاري تحسين دقة الموقع (${loc.accuracy.roundToInt()} م)…"
+            emitStatus()
+            return
+        }
+
         if (prev != null && skipped < 6) {
             val dt = (now - prev.t) / 1000.0
             val jump = GeoMath.meters(prev.lat, prev.lng, loc.latitude, loc.longitude)
-            val weak = loc.accuracy > 80f && now - prev.t < 20_000L
-            val impossible = dt > 0 && dt < 30 && jump / dt > 90.0 && loc.accuracy > 15f
+            val weak = loc.accuracy > 65f && now - prev.t < 20_000L && loc.accuracy > prev.acc * 1.5f
+            val impossible = dt > 0 && dt < 30 && jump / dt > 85.0 && loc.accuracy > 15f
             if (weak || impossible) {
                 skipped++
                 gpsState = "إشارة ضعيفة (دقة ${loc.accuracy.roundToInt()} م) — نتجاهل القراءة"
@@ -196,15 +261,38 @@ class CarTrackingService : Service() {
                 return
             }
         }
+
+        lastFixAt = now
         skipped = 0
+        lastProvider = prov
+
+        // Stationary jitter filter: prevent marker drifting when parked
+        val useLat: Double
+        val useLng: Double
+        if (prev != null && loc.speed < 0.8f) {
+            val jump = GeoMath.meters(prev.lat, prev.lng, loc.latitude, loc.longitude)
+            val jitterThresh = maxOf(6.0, loc.accuracy.toDouble() * 0.65)
+            if (jump < jitterThresh && loc.accuracy >= prev.acc) {
+                useLat = prev.lat
+                useLng = prev.lng
+            } else {
+                useLat = loc.latitude
+                useLng = loc.longitude
+            }
+        } else {
+            useLat = loc.latitude
+            useLng = loc.longitude
+        }
+
         val moving = loc.speed > 1.0f
         val hdg = if (moving && loc.hasBearing()) (loc.bearing.roundToInt() % 360 + 360) % 360 else -1
         val spd = (loc.speed * 3.6f).roundToInt().coerceIn(0, 400)
-        val p = Pt(loc.latitude, loc.longitude, now, spd = spd, acc = loc.accuracy.roundToInt(), hdg = hdg)
+        val p = Pt(useLat, useLng, now, spd = spd, acc = loc.accuracy.roundToInt(), hdg = hdg)
         val firstFix = latest == null
         latest = p
         latestSent = false
-        gpsState = "متصل بالقمر الصناعي (دقة ${p.acc} م)"
+        val srcLabel = if (prov == LocationManager.GPS_PROVIDER) "الأقمار الصناعية" else "GPS عالي الدقة"
+        gpsState = "متصل ($srcLabel • دقة ${p.acc} م)"
 
         val shouldTrail = lastTrail == null || lastTrail!!.distanceTo(p) >= Keys.TRAIL_MIN_METERS
         if (shouldTrail) {
@@ -239,20 +327,67 @@ class CarTrackingService : Service() {
     }
 
     private fun startUploadLoop() {
+        val fsRepo = SayaratiFirestoreRepository(this)
         uploadJob = scope.launch {
             while (isActive) {
                 delay(Keys.MOVING_UPLOAD_SECONDS * 1000L)
-                val carId = AppPrefs.carId
-                val db = Keys.firebaseUrl
-                if (!Keys.isSet(db) || carId.isEmpty()) {
-                    netState = "Firebase غير مضبوط — ضيف الرابط من المزيد ← المفاتيح"
+                val cur = latest ?: continue
+                val now = System.currentTimeMillis()
+                val due = !latestSent || now - lastSentAt >= Keys.PARKED_HEARTBEAT_SECONDS * 1000L
+
+                val uid = Firebase.auth.currentUser?.uid
+                if (!uid.isNullOrBlank()) {
+                    var ok = true
+                    if (due) {
+                        val res = fsRepo.upsertCarState(
+                            carName = AppPrefs.carName,
+                            lat = cur.lat,
+                            lng = cur.lng,
+                            spd = cur.spd,
+                            acc = cur.acc,
+                            hdg = cur.hdg,
+                            recordedAt = cur.t
+                        )
+                        ok = res.isSuccess
+                        if (ok) {
+                            latestSent = true
+                            lastSentAt = now
+                        }
+                    }
+                    if (ok) {
+                        val q = FileStore.readAll(QUEUE_FILE)
+                        var uploaded = 0
+                        for (row in q.take(25)) {
+                            val pt = Pt.fromJson(row)
+                            val r = fsRepo.appendTrailPoint(
+                                pointId = "pt_${pt.t}",
+                                lat = pt.lat,
+                                lng = pt.lng,
+                                spd = pt.spd,
+                                recordedAt = pt.t
+                            )
+                            if (r.isSuccess) uploaded++ else { ok = false; break }
+                        }
+                        if (uploaded > 0) FileStore.writeAll(QUEUE_FILE, q.drop(uploaded))
+                        val remaining = (q.size - uploaded).coerceAtLeast(0)
+                        netState = if (ok) "متصل" else "مقطوع — يحفظ المسار ($remaining نقطة)"
+                    } else {
+                        val q = FileStore.readAll(QUEUE_FILE)
+                        netState = "مقطوع — يحفظ المسار (${q.size} نقطة)"
+                    }
                     emitStatus()
                     continue
                 }
-                val cur = latest ?: continue
+
+                // Fallback to optional custom Firebase RTDB URL if provided
+                val carId = AppPrefs.carId
+                val db = Keys.firebaseUrl
+                if (!Keys.isSet(db) || carId.isEmpty()) {
+                    netState = "محلي — سجّل الدخول للمزامنة السحابية"
+                    emitStatus()
+                    continue
+                }
                 val cloud = CloudClient(db, carId)
-                val now = System.currentTimeMillis()
-                val due = !latestSent || now - lastSentAt >= Keys.PARKED_HEARTBEAT_SECONDS * 1000L
                 var ok = true
                 if (due) {
                     val payload = cur.toJson().apply {

@@ -25,11 +25,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.offline.OfflineManager
@@ -102,6 +104,14 @@ class SayMapController {
         routePts?.let { updateRoute(it) }
     }
 
+    fun detach() {
+        style = null
+        map = null
+        currentCarImageKey = null
+        addedPinImages.clear()
+        addedTowerImages.clear()
+    }
+
     private fun emptyFc(): String = """{"type":"FeatureCollection","features":[]}"""
 
     private fun ensureBaseSourcesAndLayers(s: Style) {
@@ -131,34 +141,86 @@ class SayMapController {
                 )
             )
         }
-        // 3. Desert names (circle + text)
+        // 3. Desert names (circle + two-tier zoom-adaptive bold Arabic text with clean decluttering)
         if (s.getSource("say-names-src") == null) {
             s.addSource(GeoJsonSource("say-names-src", emptyFc()))
             s.addLayer(
                 CircleLayer("say-names-dot", "say-names-src").withProperties(
                     PropertyFactory.circleRadius(
-                        Expression.interpolate(Expression.linear(), Expression.zoom(),
-                            Expression.stop(8, 2.5f), Expression.stop(12, 4f), Expression.stop(16, 6f))
+                        Expression.interpolate(
+                            Expression.linear(), Expression.zoom(),
+                            Expression.stop(5, 1.8f),
+                            Expression.stop(8, 2.8f),
+                            Expression.stop(12, 4.0f),
+                            Expression.stop(16, 5.5f)
+                        )
                     ),
-                    PropertyFactory.circleColor(Expression.get("color")),
+                    PropertyFactory.circleColor(Expression.get("dotColor")),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(1.2f)
+                    PropertyFactory.circleStrokeWidth(1.3f)
                 )
             )
+            // Tier A: Major regions, reserves, deserts, prominent mountains & towns (rank <= 2)
             s.addLayer(
-                SymbolLayer("say-names-txt", "say-names-src").withProperties(
-                    PropertyFactory.textField(Expression.get("name")),
-                    PropertyFactory.textSize(
-                        Expression.interpolate(Expression.linear(), Expression.zoom(),
-                            Expression.stop(8, 10f), Expression.stop(12, 13f), Expression.stop(16, 16f))
-                    ),
-                    PropertyFactory.textColor(Expression.get("color")),
-                    PropertyFactory.textHaloColor("#FFFFFF"),
-                    PropertyFactory.textHaloWidth(2f),
-                    PropertyFactory.textOffset(arrayOf(0f, 0.9f)),
-                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
-                    PropertyFactory.textOptional(true)
-                )
+                SymbolLayer("say-names-major-txt", "say-names-src").apply {
+                    setFilter(Expression.lte(Expression.get("rank"), Expression.literal(2)))
+                    setProperties(
+                        PropertyFactory.textField(Expression.get("name")),
+                        PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                        PropertyFactory.textSize(
+                            Expression.interpolate(
+                                Expression.linear(), Expression.zoom(),
+                                Expression.stop(5, 13.0f),
+                                Expression.stop(8, 15.5f),
+                                Expression.stop(11, 18.0f),
+                                Expression.stop(14, 20.5f),
+                                Expression.stop(17, 23.0f)
+                            )
+                        ),
+                        PropertyFactory.textColor(Expression.get("color")),
+                        PropertyFactory.textHaloColor(Expression.get("halo")),
+                        PropertyFactory.textHaloWidth(2.8f),
+                        PropertyFactory.textHaloBlur(0.3f),
+                        PropertyFactory.textOffset(arrayOf(0f, 0.75f)),
+                        PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                        PropertyFactory.textMaxWidth(12f),
+                        PropertyFactory.textPadding(4f),
+                        PropertyFactory.textAllowOverlap(false),
+                        PropertyFactory.textIgnorePlacement(false),
+                        PropertyFactory.textOptional(true)
+                    )
+                }
+            )
+            // Tier B: Detailed wadis, fayads, dunes, naziyah, hijras (rank > 2)
+            s.addLayer(
+                SymbolLayer("say-names-txt", "say-names-src").apply {
+                    setFilter(Expression.gt(Expression.get("rank"), Expression.literal(2)))
+                    setProperties(
+                        PropertyFactory.textField(Expression.get("name")),
+                        PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                        PropertyFactory.textSize(
+                            Expression.interpolate(
+                                Expression.linear(), Expression.zoom(),
+                                Expression.stop(6, 10.5f),
+                                Expression.stop(9, 12.5f),
+                                Expression.stop(12, 14.8f),
+                                Expression.stop(15, 17.2f),
+                                Expression.stop(18, 19.8f)
+                            )
+                        ),
+                        PropertyFactory.textColor(Expression.get("color")),
+                        PropertyFactory.textHaloColor(Expression.get("halo")),
+                        PropertyFactory.textHaloWidth(2.5f),
+                        PropertyFactory.textHaloBlur(0.3f),
+                        PropertyFactory.textOffset(arrayOf(0f, 0.75f)),
+                        PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                        PropertyFactory.textMaxWidth(12f),
+                        PropertyFactory.textPadding(4f),
+                        PropertyFactory.textAllowOverlap(false),
+                        PropertyFactory.textIgnorePlacement(false),
+                        PropertyFactory.textOptional(true)
+                    )
+                }
             )
         }
         // 4. Major POIs
@@ -182,6 +244,7 @@ class SayMapController {
                     maxZoom = 12.6f
                     setProperties(
                         PropertyFactory.textField(Expression.get("name")),
+                        PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
                         PropertyFactory.textSize(11f),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor("#FFFFFF"),
@@ -215,6 +278,7 @@ class SayMapController {
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.textField(Expression.get("name")),
+                    PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
                     PropertyFactory.textSize(14f),
                     PropertyFactory.textColor("#7C2D12"),
                     PropertyFactory.textHaloColor("#FFFFFF"),
@@ -243,6 +307,25 @@ class SayMapController {
                 CircleLayer("say-picked-layer", "say-picked-src").withProperties(
                     PropertyFactory.circleRadius(10f),
                     PropertyFactory.circleColor("#EF4444"),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleStrokeWidth(3f)
+                )
+            )
+        }
+        // 8b. User GPS live dot (especially useful in Phone Mode & before first car fix)
+        if (s.getSource("say-user-src") == null) {
+            s.addSource(GeoJsonSource("say-user-src", emptyFc()))
+            s.addLayer(
+                CircleLayer("say-user-halo", "say-user-src").withProperties(
+                    PropertyFactory.circleRadius(18f),
+                    PropertyFactory.circleColor("#3B82F6"),
+                    PropertyFactory.circleOpacity(0.22f)
+                )
+            )
+            s.addLayer(
+                CircleLayer("say-user-dot", "say-user-src").withProperties(
+                    PropertyFactory.circleRadius(8f),
+                    PropertyFactory.circleColor("#2563EB"),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
                     PropertyFactory.circleStrokeWidth(3f)
                 )
@@ -325,6 +408,14 @@ class SayMapController {
         setGeoJson("say-picked-src", pointFc(lat, lng, JSONObject()))
     }
 
+    fun updateUserLocation(lat: Double?, lng: Double?) {
+        if (lat == null || lng == null) {
+            setGeoJson("say-user-src", emptyFc())
+            return
+        }
+        setGeoJson("say-user-src", pointFc(lat, lng, JSONObject()))
+    }
+
     fun updateCar(lat: Double, lng: Double, autoColor: String, hdg: Int = -1, moving: Boolean = true, cfg: CarIconConfig = AppPrefs.carIcon.value) {
         carLat = lat
         carLng = lng
@@ -362,6 +453,17 @@ class SayMapController {
         updateCar(la, lo, lastCarColor, cfg = cfg)
     }
 
+    /** Strip UTF-16 surrogates (emojis) & variation selectors so MapLibre never requests invalid PBF glyph ranges (55296-56575). */
+    private fun sanitizeMapLabel(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            if (!ch.isSurrogate() && ch != '\uFE0F' && ch != '\uFE0E') {
+                sb.append(ch)
+            }
+        }
+        return sb.toString().trim()
+    }
+
     fun updatePins(pins: List<Pin>) {
         val s = style ?: return
         if (pins.isEmpty()) {
@@ -374,7 +476,7 @@ class SayMapController {
             if (addedPinImages.add(imgKey)) {
                 runCatching { s.addImage(imgKey, MapBitmaps.renderPin(p.icon)) }
             }
-            feats.put(pointFeature(p.lat, p.lng, JSONObject().put("img", imgKey).put("name", p.name)))
+            feats.put(pointFeature(p.lat, p.lng, JSONObject().put("img", imgKey).put("name", sanitizeMapLabel(p.name))))
         }
         setGeoJson("say-pins-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
     }
@@ -397,10 +499,23 @@ class SayMapController {
         setGeoJson("say-towers-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
     }
 
-    fun updateNames(list: List<NamedPlace>) {
+    fun updateNames(list: List<NamedPlace>, darkBase: Boolean = false) {
+        val halo = if (darkBase) "#0B1220" else "#FFFFFF"
         val feats = JSONArray()
         list.forEach { p ->
-            feats.put(pointFeature(p.lat, p.lng, JSONObject().put("name", p.name).put("color", p.colorHex)))
+            val txtColor = if (darkBase) p.satelliteColorHex else p.colorHex
+            feats.put(
+                pointFeature(
+                    p.lat,
+                    p.lng,
+                    JSONObject()
+                        .put("name", sanitizeMapLabel(p.displayName))
+                        .put("color", txtColor)
+                        .put("dotColor", p.dotColorHex)
+                        .put("halo", halo)
+                        .put("rank", p.rank)
+                )
+            )
         }
         setGeoJson("say-names-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
     }
@@ -408,7 +523,7 @@ class SayMapController {
     fun updateMajorPois(list: List<MajorPoi>) {
         val feats = JSONArray()
         list.forEach { p ->
-            feats.put(pointFeature(p.lat, p.lng, JSONObject().put("name", p.name).put("color", p.colorHex)))
+            feats.put(pointFeature(p.lat, p.lng, JSONObject().put("name", sanitizeMapLabel(p.name)).put("color", p.colorHex)))
         }
         setGeoJson("say-major-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
     }
@@ -514,6 +629,7 @@ class SayMapController {
         maxZoom: Double,
         onProgress: (Float, String) -> Unit
     ) {
+        MapLibre.getInstance(context.applicationContext)
         val om = OfflineManager.getInstance(context.applicationContext)
         val def = OfflineTilePyramidRegionDefinition(
             styleUrl,
@@ -569,6 +685,7 @@ fun SayMapView(
     val lifecycleOwner = LocalLifecycleOwner.current
     val mapViewHolder = remember { arrayOfNulls<MapView>(1) }
     val loadedStyleRef = remember { arrayOfNulls<String>(1) }
+    val lifecycleFlags = remember { BooleanArray(2) } // [0]=started, [1]=resumed
 
     fun applyStyle(m: MapLibreMap, s: String) {
         if (loadedStyleRef[0] == s) return
@@ -591,30 +708,84 @@ fun SayMapView(
         val obs = LifecycleEventObserver { _, event ->
             val mv = mapViewHolder[0] ?: return@LifecycleEventObserver
             when (event) {
-                Lifecycle.Event.ON_START -> mv.onStart()
-                Lifecycle.Event.ON_RESUME -> mv.onResume()
-                Lifecycle.Event.ON_PAUSE -> mv.onPause()
-                Lifecycle.Event.ON_STOP -> mv.onStop()
-                Lifecycle.Event.ON_DESTROY -> mv.onDestroy()
+                Lifecycle.Event.ON_START -> if (!lifecycleFlags[0]) {
+                    lifecycleFlags[0] = true
+                    mv.onStart()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (!lifecycleFlags[0]) {
+                        lifecycleFlags[0] = true
+                        mv.onStart()
+                    }
+                    if (!lifecycleFlags[1]) {
+                        lifecycleFlags[1] = true
+                        mv.onResume()
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> if (lifecycleFlags[1]) {
+                    lifecycleFlags[1] = false
+                    mv.onPause()
+                }
+                Lifecycle.Event.ON_STOP -> if (lifecycleFlags[0]) {
+                    lifecycleFlags[0] = false
+                    mv.onStop()
+                }
+                Lifecycle.Event.ON_DESTROY -> {
+                    controller.detach()
+                    if (lifecycleFlags[1]) {
+                        lifecycleFlags[1] = false
+                        mv.onPause()
+                    }
+                    if (lifecycleFlags[0]) {
+                        lifecycleFlags[0] = false
+                        mv.onStop()
+                    }
+                    mv.onDestroy()
+                    mapViewHolder[0] = null
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(obs)
-            mapViewHolder[0]?.onDestroy()
+            controller.detach()
+            mapViewHolder[0]?.let { mv ->
+                if (lifecycleFlags[1]) {
+                    lifecycleFlags[1] = false
+                    mv.onPause()
+                }
+                if (lifecycleFlags[0]) {
+                    lifecycleFlags[0] = false
+                    mv.onStop()
+                }
+                mv.onDestroy()
+                mapViewHolder[0] = null
+            }
         }
     }
 
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            MapView(ctx).apply {
+            MapLibre.getInstance(ctx.applicationContext)
+            // Use default GLSurfaceView mode (textureMode = false) to avoid
+            // MapLibre 11.x TextureViewRenderThread EGL SIGSEGV crashes.
+            val options = MapLibreMapOptions.createFromAttributes(ctx).textureMode(false)
+            MapView(ctx, options).apply {
                 onCreate(null)
-                onStart()
-                onResume()
+                val state = lifecycleOwner.lifecycle.currentState
+                if (state.isAtLeast(Lifecycle.State.STARTED) && !lifecycleFlags[0]) {
+                    lifecycleFlags[0] = true
+                    onStart()
+                }
+                if (state.isAtLeast(Lifecycle.State.RESUMED) && !lifecycleFlags[1]) {
+                    lifecycleFlags[1] = true
+                    onResume()
+                }
                 mapViewHolder[0] = this
                 getMapAsync { m ->
+                    if (mapViewHolder[0] !== this) return@getMapAsync
                     controller.attach(m)
                     m.cameraPosition = CameraPosition.Builder()
                         .target(LatLng(24.7136, 46.6753))

@@ -1,8 +1,18 @@
 package com.example.sayarati.ui.viewmodel
 
+import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.Looper
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.sayarati.data.AppPrefs
@@ -14,6 +24,7 @@ import com.example.sayarati.data.MajorPoisRepo
 import com.example.sayarati.data.MapConfigState
 import com.example.sayarati.data.MapStyleEngine
 import com.example.sayarati.data.OsmNamesRepo
+import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.data.SmartIdentify
 import com.example.sayarati.data.SpeedLookup
 import com.example.sayarati.data.TowersRepo
@@ -23,8 +34,12 @@ import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.IdentifyHit
 import com.example.sayarati.model.NavRoute
 import com.example.sayarati.model.NavStep
+import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Place
 import com.example.sayarati.model.Pt
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
 import com.example.sayarati.service.BleBeaconHelper
 import com.example.sayarati.service.CarTrackingService
 import com.example.sayarati.service.GnssMonitor
@@ -92,7 +107,11 @@ data class PhoneUiState(
     val btScanning: Boolean = false
 )
 
-class SayaratiViewModel(application: Application) : AndroidViewModel(application) {
+class SayaratiViewModel(
+    application: Application,
+    private val fsRepo: SayaratiFirestoreRepository,
+    private val currentUid: String
+) : AndroidViewModel(application) {
     val mapController = SayMapController()
     val gnssMonitor = GnssMonitor(application)
     private val ble = BleBeaconHelper(application)
@@ -152,6 +171,9 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
     private val warnedCams = mutableSetOf<String>()
     private var lastSpeedAlertAt = 0L
     private var lastMsg: String? = null
+    private var lastFreshUserLoc: Location? = null
+    private var initialCenteredOnUser = false
+    private var freshLocJob: Job? = null
 
     init {
         // Observe style changes
@@ -183,6 +205,96 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
         }
         // Restore Phone pairing if saved
         AppPrefs.pairJson?.let { applyPairJson(it, silent = true) }
+        // Start live Firestore sync scoped to authenticated user
+        if (currentUid.isNotBlank()) startFirestoreObservers()
+    }
+
+    private fun startFirestoreObservers() {
+        // 1. Live Pins sync ("كشتاتي")
+        viewModelScope.launch {
+            fsRepo.observePins()
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                }
+                .collect { docs ->
+                    val mapped = docs.map { d ->
+                        Pin(
+                            id = d.id,
+                            name = d.name,
+                            icon = d.icon.ifBlank { "pin" },
+                            lat = d.lat,
+                            lng = d.lng,
+                            t = d.recordedAt,
+                            u = d.updatedAt?.toDate()?.time ?: d.recordedAt
+                        )
+                    }
+                    if (mapped.isNotEmpty() || AppPrefs.pins.value.isNotEmpty()) {
+                        AppPrefs.replacePinsFromCloud(mapped)
+                        if (MapStyleEngine.config.value.has("pins")) {
+                            mapController.updatePins(mapped)
+                        }
+                    }
+                }
+        }
+        // 2. Live Look Settings sync
+        viewModelScope.launch {
+            fsRepo.observeLookSettings()
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                }
+                .collect { doc ->
+                    if (doc != null) {
+                        AppPrefs.updateCarIcon(
+                            modelId = doc.modelId,
+                            colorHex = doc.colorHex,
+                            size = doc.size.toFloat(),
+                            rotate = doc.rotateCar,
+                            cone = doc.showCone
+                        )
+                        AppPrefs.updateUi(
+                            opacity = doc.opacity.toFloat(),
+                            tone = doc.tone.toFloat()
+                        )
+                    }
+                }
+        }
+        // 3. Live Car position for Phone Mode (auto-paired via same Google account!)
+        viewModelScope.launch {
+            fsRepo.observeCarState()
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                }
+                .collect { doc ->
+                    if (doc != null && AppPrefs.mode.value == AppMode.PHONE) {
+                        val p = Pt(doc.lat, doc.lng, doc.recordedAt, spd = doc.spd.toInt(), acc = doc.acc.toInt(), hdg = doc.hdg.toInt())
+                        val up = doc.updatedAt?.toDate()?.time ?: doc.recordedAt
+                        val cur = _phone.value
+                        if (!cur.paired || cur.carName != doc.carName) {
+                            _phone.value = cur.copy(paired = true, carId = doc.id.ifEmpty { "primary" }, carName = doc.carName)
+                        }
+                        if (cur.car == null || cur.source != "bt" || p.t >= cur.car.t) {
+                            updatePhoneCar(p, up, "net")
+                        }
+                    }
+                }
+        }
+        // 4. Live Car trail for Phone Mode
+        viewModelScope.launch {
+            fsRepo.observeTrail()
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                }
+                .collect { docs ->
+                    if (AppPrefs.mode.value == AppMode.PHONE && MapStyleEngine.config.value.has("trail")) {
+                        val pts = docs.map { Pt(it.lat, it.lng, it.recordedAt, spd = it.spd.toInt()) }
+                        mapController.updateTrail(pts, color = "#3B82F6")
+                    }
+                }
+        }
     }
 
     fun emitToast(msg: String) {
@@ -198,6 +310,15 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
             }
             AppMode.PHONE -> phoneCloud
             AppMode.PICKER -> null
+        }
+    }
+
+    fun onMapScreenEntered(isPhone: Boolean) {
+        if (!isPhone) {
+            startCarMode()
+        }
+        if (!initialCenteredOnUser) {
+            requestFreshUserLocation(animate = true, showToast = false)
         }
     }
 
@@ -242,6 +363,10 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
     private fun applyCarFix(lat: Double, lng: Double, src: Pt) {
         val moving = src.spd >= 3
         mapController.updateCar(lat, lng, "#2563EB", hdg = src.hdg, moving = moving)
+        if (!initialCenteredOnUser) {
+            initialCenteredOnUser = true
+            mapController.goTo(lat, lng, 15.0)
+        }
         if (_nav.value.active) updateNavProgress(lat, lng, src.acc)
         mapController.followUpdate(
             mode = _followMode.value,
@@ -400,38 +525,63 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
     fun syncNow(showSuccess: Boolean = false) {
         viewModelScope.launch {
             val c = activeCloud()
-            if (c == null) {
-                if (showSuccess) emitToast("اربط الجوال بالسيارة أو أضف رابط Firebase أول")
-                return@launch
+            if (c != null) {
+                val changed = AppPrefs.syncPinsAndLook(c)
+                if (changed) redrawOverlays()
             }
-            val changed = AppPrefs.syncPinsAndLook(c)
-            if (changed) redrawOverlays()
-            if (showSuccess) emitToast("تمت المزامنة ✅")
+            if (currentUid.isNotBlank()) {
+                val res = fsRepo.upsertLookSettings(AppPrefs.carIcon.value, AppPrefs.ui.value)
+                if (showSuccess) {
+                    emitToast(if (res.isSuccess) "تمت المزامنة السحابية (Firestore) ✅" else "تعذّرت المزامنة — تأكد من الاتصال")
+                }
+            } else if (showSuccess) {
+                emitToast("سجّل الدخول بحساب Google للمزامنة السحابية")
+            }
         }
     }
 
     fun pushLookToCloud() {
-        viewModelScope.launch { AppPrefs.pushLook(activeCloud()) }
+        viewModelScope.launch {
+            if (currentUid.isNotBlank()) {
+                fsRepo.upsertLookSettings(AppPrefs.carIcon.value, AppPrefs.ui.value)
+            }
+            AppPrefs.pushLook(activeCloud())
+        }
     }
 
     fun addPin(name: String, lat: Double, lng: Double, icon: String) {
-        AppPrefs.addPin(name, lat, lng, icon)
+        val pin = AppPrefs.addPin(name, lat, lng, icon)
         MapStyleEngine.setOverlay("pins", true)
         mapController.updatePins(AppPrefs.pins.value)
-        syncNow()
-        emitToast("انحفظ «$name» ✅")
+        viewModelScope.launch {
+            if (currentUid.isNotBlank()) {
+                fsRepo.createPin(pin.id, pin.name, pin.icon, pin.lat, pin.lng, pin.t)
+            }
+            AppPrefs.syncPinsAndLook(activeCloud())
+        }
+        emitToast("انحفظ «$name» وتزامن سحابياً ✅")
     }
 
     fun updatePinIcon(id: String, icon: String) {
         AppPrefs.updatePinIcon(id, icon)
         mapController.updatePins(AppPrefs.pins.value)
-        syncNow()
+        viewModelScope.launch {
+            if (currentUid.isNotBlank()) {
+                fsRepo.updatePinIcon(id, icon)
+            }
+            AppPrefs.syncPinsAndLook(activeCloud())
+        }
     }
 
     fun removePin(id: String) {
         AppPrefs.removePin(id)
         mapController.updatePins(AppPrefs.pins.value)
-        syncNow()
+        viewModelScope.launch {
+            if (currentUid.isNotBlank()) {
+                fsRepo.deletePin(id)
+            }
+            AppPrefs.syncPinsAndLook(activeCloud())
+        }
     }
 
     // ---- Map Overlays & Idle Refresh ----
@@ -456,8 +606,9 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
             }
             mapController.updatePins(if (cfg.has("pins")) AppPrefs.pins.value else emptyList())
             mapController.updateTracks(cfg.has("tracks"))
+            lastFreshUserLoc?.let { mapController.updateUserLocation(it.latitude, it.longitude) }
             if (cfg.has("towers")) refreshTowers() else mapController.updateTowers(emptyList())
-            if (cfg.has("names")) refreshNames(fetch = false) else mapController.updateNames(emptyList())
+            if (cfg.has("names")) refreshNames(fetch = false) else mapController.updateNames(emptyList(), cfg.isDarkBase)
             if (cfg.has("nolabels")) mapController.updateMajorPois(emptyList()) else refreshMajor(fetch = false)
         }
     }
@@ -465,7 +616,7 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
     fun onMapIdle() {
         idleJob?.cancel()
         idleJob = viewModelScope.launch {
-            delay(800L)
+            delay(500L)
             val cfg = MapStyleEngine.config.value
             if (cfg.has("towers")) refreshTowers()
             if (!cfg.has("nolabels")) refreshMajor(fetch = true)
@@ -480,7 +631,6 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun refreshTowers() {
-        if (!TowersRepo.isDownloaded()) return
         val cam = mapController.camera.value
         val list = TowersRepo.around(cam.lat, cam.lng, 25.0)
         mapController.updateTowers(list)
@@ -489,14 +639,18 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
     suspend fun refreshNames(fetch: Boolean): String? {
         val bounds = mapController.visibleBounds() ?: return null
         val zoom = mapController.camera.value.zoom
+        val dark = MapStyleEngine.config.value.isDarkBase
         val s = bounds.latitudeSouth; val w = bounds.longitudeWest
         val n = bounds.latitudeNorth; val e = bounds.longitudeEast
-        if (zoom < 8.5) {
-            mapController.updateNames(OsmNamesRepo.inBounds(s, w, n, e, limit = 250))
-            return null
+        // Always draw bundled + cached Saudi desert names immediately across all zooms
+        val preList = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = if (zoom < 8.5) 260 else 500)
+        mapController.updateNames(preList, darkBase = dark)
+        if (!fetch || zoom < 8.5) return null
+        val msg = OsmNamesRepo.ensure(s, w, n, e)
+        if (msg != null) {
+            val updated = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = 500)
+            mapController.updateNames(updated, darkBase = dark)
         }
-        val msg = if (fetch) OsmNamesRepo.ensure(s, w, n, e) else null
-        mapController.updateNames(OsmNamesRepo.inBounds(s, w, n, e))
         return msg
     }
 
@@ -531,17 +685,10 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
                 emitToast("ننتظر إشارة الـ GPS")
                 return@launch
             }
-            if (!TowersRepo.isDownloaded()) {
-                if (!Keys.isSet(Keys.openCellId)) {
-                    emitToast("أضف مفتاح OpenCelliD من المزيد ← المفاتيح والإعدادات أول")
-                } else {
-                    downloadTowers()
-                }
-                return@launch
-            }
+            emitToast("📡 جاري البحث عن أقرب برج اتصال…")
             val t = TowersRepo.nearest(pos.first, pos.second)
             if (t == null) {
-                emitToast("ما فيه أبراج معروفة قريبة")
+                emitToast("ما فيه أبراج معروفة قريبة في هذي المنطقة")
                 return@launch
             }
             val d = GeoMath.meters(pos.first, pos.second, t.lat, t.lng)
@@ -549,7 +696,7 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
             pauseFollow()
             MapStyleEngine.setOverlay("towers", true)
             mapController.goTo(t.lat, t.lng, 13.0)
-            emitToast("📡 أقرب برج: ${t.operator} ${t.gen} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)} (تقديري)")
+            emitToast("📡 أقرب برج: ${t.operator} ${t.gen} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}")
         }
     }
 
@@ -595,30 +742,150 @@ class SayaratiViewModel(application: Application) : AndroidViewModel(application
         emitToast(if (next != FollowMode.FREE) "✅ ${next.label}" else "⏸️ بدون متابعة — الخريطة حرّة")
     }
 
+    private fun hasLocationPermission(): Boolean {
+        val app = getApplication<Application>()
+        return ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
     @android.annotation.SuppressLint("MissingPermission")
     fun currentUserOrigin(): Pair<Double, Double>? {
+        val nowMs = System.currentTimeMillis()
         if (AppPrefs.mode.value == AppMode.CAR) {
-            CarTrackingService.status.value.pos?.let { return it.lat to it.lng }
+            CarTrackingService.status.value.pos?.let {
+                if (nowMs - it.t < 180_000L) return it.lat to it.lng
+            }
         }
-        val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-        val best = runCatching {
-            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-                .mapNotNull { lm?.getLastKnownLocation(it) }
-                .maxByOrNull { it.time }
-        }.getOrNull()
-        if (best != null) return best.latitude to best.longitude
-        val cam = mapController.camera.value
-        return cam.lat to cam.lng
+        lastFreshUserLoc?.let { loc ->
+            val ageSec = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000_000.0
+            if (ageSec in 0.0..180.0 && loc.accuracy <= 100f) {
+                return loc.latitude to loc.longitude
+            }
+        }
+        if (!hasLocationPermission()) return null
+        val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val nowNano = SystemClock.elapsedRealtimeNanos()
+        val providers = buildList {
+            add(LocationManager.GPS_PROVIDER)
+            if (Build.VERSION.SDK_INT >= 31) add(LocationManager.FUSED_PROVIDER)
+            add(LocationManager.NETWORK_PROVIDER)
+        }
+        val best = providers
+            .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+            .filter { loc ->
+                val ageSec = (nowNano - loc.elapsedRealtimeNanos) / 1_000_000_000.0
+                ageSec in 0.0..180.0 && loc.accuracy in 0.1f..100f
+            }
+            .minByOrNull { it.accuracy }
+        return best?.let { it.latitude to it.longitude }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    fun requestFreshUserLocation(animate: Boolean = true, showToast: Boolean = false) {
+        if (!hasLocationPermission()) {
+            if (showToast) emitToast("فعّل صلاحية الموقع (GPS) لتحديد موقعك بدقة")
+            return
+        }
+        val app = getApplication<Application>()
+        val lm = app.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        val allProviders = runCatching { lm.allProviders }.getOrDefault(emptyList())
+        val rawOnly = AppPrefs.gpsRaw.value
+        val activeProviders = buildList {
+            if (!rawOnly && Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in allProviders) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            if (LocationManager.GPS_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                add(LocationManager.GPS_PROVIDER)
+            }
+            if (!rawOnly && isEmpty() && LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                add(LocationManager.NETWORK_PROVIDER)
+            }
+        }
+        if (activeProviders.isEmpty()) {
+            if (showToast) emitToast("شغّل خدمة الموقع (GPS) في إعدادات الجهاز")
+            return
+        }
+
+        freshLocJob?.cancel()
+        freshLocJob = viewModelScope.launch(Dispatchers.Main) {
+            var bestFix: Location? = null
+            var movedCamera = false
+            val listeners = mutableListOf<LocationListener>()
+            val signals = mutableListOf<CancellationSignal>()
+
+            fun acceptFix(loc: Location) {
+                val prev = bestFix
+                val isBetter = prev == null || loc.accuracy < prev.accuracy ||
+                    (loc.provider == LocationManager.GPS_PROVIDER && prev.provider != LocationManager.GPS_PROVIDER && loc.accuracy <= prev.accuracy + 15f)
+                if (!isBetter) return
+                bestFix = loc
+                lastFreshUserLoc = loc
+                mapController.updateUserLocation(loc.latitude, loc.longitude)
+                if (animate && (!movedCamera || loc.accuracy < 30f)) {
+                    movedCamera = true
+                    initialCenteredOnUser = true
+                    mapController.goTo(loc.latitude, loc.longitude, 15.5)
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= 30) {
+                activeProviders.forEach { provider ->
+                    val sig = CancellationSignal()
+                    signals.add(sig)
+                    runCatching {
+                        lm.getCurrentLocation(provider, sig, app.mainExecutor) { loc ->
+                            if (loc != null && loc.accuracy <= 150f) acceptFix(loc)
+                        }
+                    }
+                }
+            } else {
+                activeProviders.forEach { provider ->
+                    val listener = object : LocationListener {
+                        override fun onLocationChanged(loc: Location) {
+                            if (loc.accuracy <= 150f) acceptFix(loc)
+                        }
+                        @Deprecated("Deprecated in Android")
+                        override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
+                    }
+                    listeners.add(listener)
+                    runCatching {
+                        lm.requestLocationUpdates(provider, 1000L, 0f, listener, Looper.getMainLooper())
+                    }
+                }
+            }
+
+            try {
+                // Wait up to 9 seconds or until we lock <= 18m precision
+                repeat(18) {
+                    delay(500L)
+                    val cur = bestFix
+                    if (cur != null && cur.accuracy <= 18f) return@repeat
+                }
+                val finalFix = bestFix
+                if (showToast) {
+                    if (finalFix != null) {
+                        emitToast("📍 تم تحديد موقعك بدقة ${finalFix.accuracy.roundToInt()} م")
+                    } else {
+                        emitToast("تعذّر التقاط إشارة GPS دقيقة — تأكد من وجودك في مكان مفتوح")
+                    }
+                }
+            } finally {
+                signals.forEach { runCatching { it.cancel() } }
+                listeners.forEach { runCatching { lm.removeUpdates(it) } }
+            }
+        }
     }
 
     fun locateMe() {
         engageFollow()
-        val pt = currentUserOrigin()
-        if (pt != null) {
-            mapController.goTo(pt.first, pt.second, 16.0)
-        } else {
-            emitToast("ما قدرنا نحدد موقعك — فعّل الـ GPS")
+        val liveCar = if (AppPrefs.mode.value == AppMode.CAR) CarTrackingService.status.value.pos else null
+        if (liveCar != null && System.currentTimeMillis() - liveCar.t < 20_000L && liveCar.acc <= 40) {
+            mapController.goTo(liveCar.lat, liveCar.lng, 16.0)
+            emitToast("📍 موقعك الحالي (دقة ${liveCar.acc} م)")
+            return
         }
+        emitToast("🛰️ جاري تحديد موقعك بدقة عالية…")
+        requestFreshUserLocation(animate = true, showToast = true)
     }
 
     // ---- Smart Tap Identify ----

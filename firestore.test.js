@@ -1,0 +1,222 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE = "alice_uid_123";
+const BOB = "bob_uid_456";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) await testEnv.cleanup();
+});
+
+beforeEach(async () => {
+  if (testEnv) await testEnv.clearFirestore();
+});
+
+test("Unauthenticated users cannot read or write any collection", async () => {
+  const db = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 1000);
+  await assertFails(db.collection("users").doc(ALICE).collection("pins").get());
+  await assertFails(db.collection("users").doc(ALICE).collection("cars").doc("primary").get());
+  await assertFails(
+    db.collection("users").doc(ALICE).collection("pins").doc("pin1").set({
+      userId: ALICE,
+      name: "روضة خريم",
+      icon: "tent",
+      lat: 25.38,
+      lng: 47.28,
+      recordedAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Owner can create, update, list, and delete SavedPins; rejects ghost fields & future timestamps", async () => {
+  const db = testEnv.authenticatedContext(ALICE).firestore();
+  const created = new Date(Date.now() - 10000);
+  const pinRef = db.collection("users").doc(ALICE).collection("pins").doc("pin_1");
+
+  await assertSucceeds(
+    pinRef.set({
+      userId: ALICE,
+      name: "فيضة التنهات",
+      icon: "tent",
+      lat: 26.07,
+      lng: 46.51,
+      recordedAt: Date.now() - 10000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(db.collection("users").doc(ALICE).collection("pins").get());
+
+  // Partial update of icon succeeds
+  await assertSucceeds(
+    pinRef.update({
+      icon: "fire",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Immutable createdAt mutation fails
+  await assertFails(
+    pinRef.update({
+      createdAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Shadow/ghost field fails
+  await assertFails(
+    db.collection("users").doc(ALICE).collection("pins").doc("pin_ghost").set({
+      userId: ALICE,
+      name: "Ghost",
+      icon: "pin",
+      lat: 24.7,
+      lng: 46.7,
+      recordedAt: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+      isAdmin: true,
+    })
+  );
+
+  // Future timestamp fails
+  await assertFails(
+    db.collection("users").doc(ALICE).collection("pins").doc("pin_future").set({
+      userId: ALICE,
+      name: "Future",
+      icon: "pin",
+      lat: 24.7,
+      lng: 46.7,
+      recordedAt: Date.now(),
+      createdAt: new Date(Date.now() + 60000),
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+
+  await assertSucceeds(pinRef.delete());
+});
+
+test("Owner can create and update CarState, LookSettings, and TrailPoint", async () => {
+  const db = testEnv.authenticatedContext(ALICE).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  const carRef = db.collection("users").doc(ALICE).collection("cars").doc("primary");
+  await assertSucceeds(
+    carRef.set({
+      userId: ALICE,
+      carName: "باترول",
+      lat: 24.7136,
+      lng: 46.6753,
+      spd: 60,
+      acc: 5,
+      hdg: 180,
+      recordedAt: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    carRef.update({
+      lat: 24.715,
+      lng: 46.676,
+      spd: 65,
+      acc: 4,
+      hdg: 182,
+      recordedAt: Date.now(),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  const lookRef = db.collection("users").doc(ALICE).collection("settings").doc("look");
+  await assertSucceeds(
+    lookRef.set({
+      userId: ALICE,
+      modelId: "suv",
+      colorHex: "#F97316",
+      size: 1.2,
+      rotateCar: true,
+      showCone: true,
+      opacity: 0.9,
+      tone: 0.2,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  const trailRef = db.collection("users").doc(ALICE).collection("trail").doc("pt_1");
+  await assertSucceeds(
+    trailRef.set({
+      userId: ALICE,
+      lat: 24.7136,
+      lng: 46.6753,
+      spd: 60,
+      recordedAt: Date.now(),
+      createdAt: created,
+    })
+  );
+});
+
+test("Cross-user isolation: Bob cannot read or write Alice's car, pins, settings, or trail", async () => {
+  const created = new Date(Date.now() - 5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("users").doc(ALICE).collection("cars").doc("primary").set({
+      userId: ALICE,
+      carName: "سيارتي",
+      lat: 24.7,
+      lng: 46.6,
+      spd: 0,
+      acc: 5,
+      hdg: 0,
+      recordedAt: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    });
+    await adminDb.collection("users").doc(ALICE).collection("pins").doc("pin_1").set({
+      userId: ALICE,
+      name: "سري",
+      icon: "tent",
+      lat: 24.7,
+      lng: 46.6,
+      recordedAt: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    });
+  });
+
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  await assertFails(bobDb.collection("users").doc(ALICE).collection("cars").doc("primary").get());
+  await assertFails(bobDb.collection("users").doc(ALICE).collection("pins").get());
+  await assertFails(bobDb.collection("users").doc(ALICE).collection("pins").doc("pin_1").delete());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE).collection("cars").doc("primary").update({
+      carName: "Hijacked",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});

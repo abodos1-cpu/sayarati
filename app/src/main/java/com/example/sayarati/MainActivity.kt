@@ -1,10 +1,12 @@
 package com.example.sayarati
 
+import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -13,39 +15,94 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.model.AppMode
 import com.example.sayarati.service.CarTrackingService
+import com.example.sayarati.ui.screens.AuthScreen
 import com.example.sayarati.ui.screens.MainMapScreen
 import com.example.sayarati.ui.screens.ModePickerScreen
 import com.example.sayarati.ui.screens.QrScannerScreen
 import com.example.sayarati.ui.screens.SettingsScreen
+import com.example.sayarati.ui.screens.signOutSayarati
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayaratiTheme
 import com.example.sayarati.ui.viewmodel.SayaratiViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 
 private enum class SubScreen { NONE, SETTINGS, QR_SCANNER }
 
 class MainActivity : ComponentActivity() {
-    private val vm: SayaratiViewModel by viewModels()
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         setContent {
             SayaratiTheme {
-                SayaratiRoot(vm = vm, onStopCarService = { CarTrackingService.stop(this) })
+                SayaratiAppGate(
+                    application = application,
+                    onStopCarService = { CarTrackingService.stop(this) }
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun SayaratiAppGate(
+    application: Application,
+    onStopCarService: () -> Unit
+) {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    if (currentUser == null) {
+        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    } else {
+        val uid = currentUser!!.uid
+        key(uid) {
+            val vm: SayaratiViewModel = viewModel(
+                key = uid,
+                factory = viewModelFactory {
+                    initializer {
+                        SayaratiViewModel(
+                            application = application,
+                            fsRepo = SayaratiFirestoreRepository(application),
+                            currentUid = uid
+                        )
+                    }
+                }
+            )
+            SayaratiRoot(vm = vm, onStopCarService = onStopCarService)
         }
     }
 }
@@ -55,6 +112,10 @@ private fun SayaratiRoot(
     vm: SayaratiViewModel,
     onStopCarService: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
     val mode by AppPrefs.mode.collectAsState()
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -66,18 +127,27 @@ private fun SayaratiRoot(
         }
     }
 
+    BackHandler(enabled = subScreen != SubScreen.NONE) {
+        subScreen = SubScreen.NONE
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         when (subScreen) {
             SubScreen.SETTINGS -> SettingsScreen(
                 onBack = { subScreen = SubScreen.NONE },
                 onSaved = {
                     subScreen = SubScreen.NONE
-                    vm.emitToast("تم حفظ المفاتيح ✅")
+                    vm.emitToast("تم حفظ الإعدادات ✅")
                 },
                 onSwitchMode = {
                     onStopCarService()
                     AppPrefs.setMode(AppMode.PICKER)
                     subScreen = SubScreen.NONE
+                },
+                onSignOut = {
+                    onStopCarService()
+                    subScreen = SubScreen.NONE
+                    signOutSayarati(credentialManager, scope)
                 }
             )
             SubScreen.QR_SCANNER -> QrScannerScreen(

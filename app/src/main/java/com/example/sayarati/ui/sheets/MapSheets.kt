@@ -130,8 +130,8 @@ fun LayersSheetContent(
     ) {
         Text("الخرائط والطبقات", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
 
-        // 9 Map Themes
-        Text("ألوان وثيمات الخريطة (تعمل بدون نت عند التنزيل)", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        // Map Themes (including new البر الشامل theme)
+        Text("ثيمات البر والخرائط (تعمل بدون نت مع مسميات المناطق)", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -143,6 +143,7 @@ fun LayersSheetContent(
                 ThemePreviewCard(
                     theme = t,
                     selected = selected,
+                    badge = if (t.id == "kashta") "شامل" else null,
                     onClick = { MapStyleEngine.setTheme(t.id) }
                 )
             }
@@ -154,7 +155,7 @@ fun LayersSheetContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("خرائط الستلايت والطبوغرافيا", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text("خرائط الستلايت الفائقة والطبوغرافيا (مجاناً)", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             TextButton(onClick = { showAddCustom = true }, modifier = Modifier.testTag("add_custom_map_btn")) {
                 Icon(Icons.Filled.Add, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
@@ -214,7 +215,7 @@ fun LayersSheetContent(
             Triple("pins", "كشتاتي ومواقعي", "الدبابيس المحفوظة على الخريطة"),
             Triple("names", "مسميات البر والأودية", "الفياض، الرياض، النفود، الجبال والشعبان"),
             Triple("tracks", "الطرق البرية والمدقات", "خطوط ردميات البر والدروب الترابية"),
-            Triple("towers", "أبراج الاتصالات (STC / موبايلي / زين)", if (TowersRepo.isDownloaded()) "محمّلة وتعمل بدون نت" else "تحتاج تنزيل (OpenCelliD)"),
+            Triple("towers", "أبراج الاتصالات (STC / موبايلي / زين)", if (TowersRepo.isDownloaded()) "OpenCelliD + OpenStreetMap (بدون نت)" else "تعمل مجاناً عبر OpenStreetMap"),
             Triple("relief", "ظل التضاريس والجبال", "تظليل المرتفعات والأودية (للثيمات)"),
             Triple("contours", "خطوط الكنتور والارتفاعات", "طبقة OpenTopoMap فوق الثيم"),
             Triple("borders", "الحدود الإدارية والمناطق", "إبراز حدود المناطق والمحافظات"),
@@ -228,11 +229,7 @@ fun LayersSheetContent(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .clickable {
-                        if (id == "towers" && !checked && !TowersRepo.isDownloaded()) {
-                            vm.downloadTowers()
-                        } else {
-                            MapStyleEngine.setOverlay(id, !checked)
-                        }
+                        MapStyleEngine.setOverlay(id, !checked)
                     }
                     .padding(vertical = 6.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -244,11 +241,7 @@ fun LayersSheetContent(
                 Switch(
                     checked = checked,
                     onCheckedChange = { on ->
-                        if (id == "towers" && on && !TowersRepo.isDownloaded()) {
-                            vm.downloadTowers()
-                        } else {
-                            MapStyleEngine.setOverlay(id, on)
-                        }
+                        MapStyleEngine.setOverlay(id, on)
                     },
                     colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SayAccent)
                 )
@@ -258,16 +251,19 @@ fun LayersSheetContent(
         // Desert Legend
         Surface(shape = RoundedCornerShape(14.dp), color = SayTileBg) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("دليل ألوان مسميات البر", color = SayTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("دليل ألوان مسميات البر والمناطق (تتكيف تلقائياً مع الزوم)", color = SayTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
-                        "وادي/شعيب" to "#0369A1",
-                        "فيضة" to "#0E7490",
-                        "روضة" to "#15803D",
-                        "طعس" to "#B45309",
-                        "نفود" to "#C2410C",
-                        "جبل" to "#7C2D5B",
-                        "حرة/لابة" to "#475569"
+                        "هجرة/قرية" to "#DC2626",
+                        "محمية ملكية" to "#16A34A",
+                        "جبل/قمة ▲" to "#14532D",
+                        "وادي/شعيب" to "#0284C7",
+                        "فيضة/قاع" to "#06B6D4",
+                        "روضة" to "#22C55E",
+                        "نفود/عرق" to "#EA580C",
+                        "طعس/نقا/نازية" to "#D97706",
+                        "حرة/لابة" to "#64748B",
+                        "بئر/غدير 💧" to "#0EA5E9"
                     ).forEach { (name, hex) ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(10.dp).background(parseColorSafe(hex), CircleShape))
@@ -317,19 +313,19 @@ fun LayersSheetContent(
 }
 
 @Composable
-private fun ThemePreviewCard(theme: SayTheme, selected: Boolean, onClick: () -> Unit) {
+private fun ThemePreviewCard(theme: SayTheme, selected: Boolean, badge: String? = null, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = SayTileBg,
         border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.12f)),
-        modifier = Modifier.width(104.dp)
+        modifier = Modifier.width(108.dp)
     ) {
         Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .height(48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(parseColorSafe(theme.p.land))
             ) {
@@ -353,6 +349,23 @@ private fun ThemePreviewCard(theme: SayTheme, selected: Boolean, onClick: () -> 
                         .size(16.dp)
                         .background(parseColorSafe(theme.p.water), RoundedCornerShape(bottomStart = 8.dp))
                 )
+                if (badge != null) {
+                    Surface(
+                        color = SayAccent,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(3.dp)
+                    ) {
+                        Text(
+                            badge,
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(6.dp))
             Text(

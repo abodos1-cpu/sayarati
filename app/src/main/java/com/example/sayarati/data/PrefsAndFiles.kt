@@ -59,9 +59,13 @@ data class TabDef(
 
 object FileStore {
     private lateinit var rootDir: File
+    var appContext: Context? = null
+        private set
 
     fun init(context: Context) {
-        rootDir = context.applicationContext.filesDir
+        val app = context.applicationContext
+        appContext = app
+        rootDir = app.filesDir
     }
 
     fun file(name: String): File = File(rootDir, name)
@@ -109,7 +113,7 @@ object AppPrefs {
     private val _carIcon = MutableStateFlow(CarIconConfig())
     val carIcon: StateFlow<CarIconConfig> = _carIcon.asStateFlow()
 
-    private val _gpsRaw = MutableStateFlow(true)
+    private val _gpsRaw = MutableStateFlow(false)
     val gpsRaw: StateFlow<Boolean> = _gpsRaw.asStateFlow()
 
     private val _awakeAlways = MutableStateFlow(false)
@@ -169,7 +173,7 @@ object AppPrefs {
             rotate = prefs.getBoolean("car_icon_rotate", true),
             cone = prefs.getBoolean("car_icon_cone", true)
         )
-        _gpsRaw.value = prefs.getBoolean("gps_raw", _mode.value == AppMode.CAR)
+        _gpsRaw.value = prefs.getBoolean("gps_raw_v2", false)
         _awakeAlways.value = prefs.getBoolean("awake_always", false)
         _pins.value = loadPinsFromPrefs()
     }
@@ -224,16 +228,15 @@ object AppPrefs {
         set(value) = prefs.edit().putInt("speed_fallback", value.coerceIn(40, 220)).apply()
 
     var mapTheme: String
-        get() = prefs.getString("map_theme", "desert") ?: "desert"
+        get() = prefs.getString("map_theme", "kashta") ?: "kashta"
         set(value) = prefs.edit().putString("map_theme", value).apply()
 
     var mapBase: String
-        get() = prefs.getString("map_base", null)
-            ?: if (Keys.isSet(Keys.mapTiler)) "hybrid" else "esrimax"
+        get() = prefs.getString("map_base", null) ?: "google_hybrid"
         set(value) = prefs.edit().putString("map_base", value).apply()
 
     var mapOverlays: Set<String>
-        get() = prefs.getStringSet("map_overlays_v2", null) ?: setOf("trail", "pins", "names")
+        get() = prefs.getStringSet("map_overlays_v2", null) ?: setOf("trail", "pins", "names", "tracks")
         set(value) = prefs.edit().putStringSet("map_overlays_v2", value).apply()
 
     var customMapsJson: String
@@ -241,8 +244,8 @@ object AppPrefs {
         set(value) = prefs.edit().putString("custom_maps", value).apply()
 
     var namesCells: Set<String>
-        get() = prefs.getStringSet("names_cells3", emptySet()) ?: emptySet()
-        set(value) = prefs.edit().putStringSet("names_cells3", value).apply()
+        get() = prefs.getStringSet("names_cells4", emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet("names_cells4", value).apply()
 
     var majorPoiCells: Set<String>
         get() = prefs.getStringSet("poi_cells1", emptySet()) ?: emptySet()
@@ -277,7 +280,7 @@ object AppPrefs {
 
     fun setGpsRaw(raw: Boolean) {
         _gpsRaw.value = raw
-        prefs.edit().putBoolean("gps_raw", raw).apply()
+        prefs.edit().putBoolean("gps_raw_v2", raw).apply()
     }
 
     fun setAwakeAlways(always: Boolean) {
@@ -403,6 +406,12 @@ object AppPrefs {
         tombs[id] = System.currentTimeMillis()
         saveTombs(tombs)
         savePinsToPrefs(_pins.value.filterNot { it.id == id })
+    }
+
+    fun replacePinsFromCloud(cloudPins: List<Pin>) {
+        if (cloudPins != _pins.value) {
+            savePinsToPrefs(cloudPins)
+        }
     }
 
     private val syncMutex = Mutex()

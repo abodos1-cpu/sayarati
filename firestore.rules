@@ -1,0 +1,130 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCarState(data, userId) {
+      return data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+        data.carName is string && data.carName.size() >= 1 && data.carName.size() <= 60 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.spd is int && data.spd >= 0 && data.spd <= 400 &&
+        data.acc is int && data.acc >= 0 && data.acc <= 10000 &&
+        data.hdg is int && data.hdg >= -1 && data.hdg <= 360 &&
+        data.recordedAt is int && data.recordedAt >= 0 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSavedPin(data, userId) {
+      return data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 30 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.recordedAt is int && data.recordedAt >= 0 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLookSettings(data, userId) {
+      return data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+        data.modelId is string && data.modelId.size() >= 1 && data.modelId.size() <= 30 &&
+        data.colorHex is string && data.colorHex.size() >= 1 && data.colorHex.size() <= 20 &&
+        data.size is number && data.size >= 0.4 && data.size <= 3.0 &&
+        data.rotateCar is bool &&
+        data.showCone is bool &&
+        data.opacity is number && data.opacity >= 0.1 && data.opacity <= 1.0 &&
+        data.tone is number && data.tone >= 0.0 && data.tone <= 1.0 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTrailPoint(data, userId) {
+      return data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.spd is int && data.spd >= 0 && data.spd <= 400 &&
+        data.recordedAt is int && data.recordedAt >= 0 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId}/cars/{carId} {
+      allow get: if isOwner(userId) && isValidId(carId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(carId) &&
+        incoming().keys().hasAll(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'createdAt', 'updatedAt']) &&
+        isValidCarState(incoming(), userId);
+      allow update: if isValidCarState(incoming(), userId) &&
+        isOwner(userId) && isValidId(carId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(carId);
+    }
+
+    match /users/{userId}/pins/{pinId} {
+      allow get: if isOwner(userId) && isValidId(pinId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(pinId) &&
+        incoming().keys().hasAll(['userId', 'name', 'icon', 'lat', 'lng', 'recordedAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'name', 'icon', 'lat', 'lng', 'recordedAt', 'createdAt', 'updatedAt']) &&
+        isValidSavedPin(incoming(), userId);
+      allow update: if isValidSavedPin(incoming(), userId) &&
+        isOwner(userId) && isValidId(pinId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'icon', 'lat', 'lng', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(pinId);
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && isValidId(settingId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(settingId) &&
+        incoming().keys().hasAll(['userId', 'modelId', 'colorHex', 'size', 'rotateCar', 'showCone', 'opacity', 'tone', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'modelId', 'colorHex', 'size', 'rotateCar', 'showCone', 'opacity', 'tone', 'createdAt', 'updatedAt']) &&
+        isValidLookSettings(incoming(), userId);
+      allow update: if isValidLookSettings(incoming(), userId) &&
+        isOwner(userId) && isValidId(settingId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['modelId', 'colorHex', 'size', 'rotateCar', 'showCone', 'opacity', 'tone', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(settingId);
+    }
+
+    match /users/{userId}/trail/{pointId} {
+      allow get: if isOwner(userId) && isValidId(pointId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(pointId) &&
+        incoming().keys().hasAll(['userId', 'lat', 'lng', 'spd', 'recordedAt', 'createdAt']) &&
+        incoming().keys().hasOnly(['userId', 'lat', 'lng', 'spd', 'recordedAt', 'createdAt']) &&
+        isValidTrailPoint(incoming(), userId);
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(pointId);
+    }
+  }
+}

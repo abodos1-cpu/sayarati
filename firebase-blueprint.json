@@ -1,0 +1,88 @@
+{
+  "entities": {
+    "CarState": {
+      "title": "CarState",
+      "description": "Live GPS position and status of the user's vehicle synced between Car Mode and Phone Mode",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "carName": { "type": "string", "description": "Vehicle display name" },
+        "lat": { "type": "number", "description": "Latitude (-90..90)" },
+        "lng": { "type": "number", "description": "Longitude (-180..180)" },
+        "spd": { "type": "integer", "description": "Speed in km/h (0..400)" },
+        "acc": { "type": "integer", "description": "GPS accuracy in meters" },
+        "hdg": { "type": "integer", "description": "Heading in degrees (-1..360)" },
+        "recordedAt": { "type": "integer", "description": "Client epoch ms of GPS fix" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "carName", "lat", "lng", "spd", "acc", "hdg", "recordedAt", "createdAt", "updatedAt"]
+    },
+    "SavedPin": {
+      "title": "SavedPin",
+      "description": "Saved desert camping pin (كشتاتي) synced across devices",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "name": { "type": "string", "description": "Pin display name" },
+        "icon": { "type": "string", "description": "Pin shape identifier" },
+        "lat": { "type": "number", "description": "Latitude (-90..90)" },
+        "lng": { "type": "number", "description": "Longitude (-180..180)" },
+        "recordedAt": { "type": "integer", "description": "Client epoch ms when created" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "name", "icon", "lat", "lng", "recordedAt", "createdAt", "updatedAt"]
+    },
+    "LookSettings": {
+      "title": "LookSettings",
+      "description": "Synced car icon and UI glass appearance preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "modelId": { "type": "string", "description": "Car silhouette model id" },
+        "colorHex": { "type": "string", "description": "Car color hex or auto" },
+        "size": { "type": "number", "description": "Car marker scale factor" },
+        "rotateCar": { "type": "boolean", "description": "Rotate car with heading" },
+        "showCone": { "type": "boolean", "description": "Show direction cone" },
+        "opacity": { "type": "number", "description": "Card opacity" },
+        "tone": { "type": "number", "description": "Card color tone" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "modelId", "colorHex", "size", "rotateCar", "showCone", "opacity", "tone", "createdAt", "updatedAt"]
+    },
+    "TrailPoint": {
+      "title": "TrailPoint",
+      "description": "Vehicle trail breadcrumb point",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "lat": { "type": "number", "description": "Latitude (-90..90)" },
+        "lng": { "type": "number", "description": "Longitude (-180..180)" },
+        "spd": { "type": "integer", "description": "Speed in km/h" },
+        "recordedAt": { "type": "integer", "description": "Client epoch ms" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "lat", "lng", "spd", "recordedAt", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/cars/{carId}": {
+      "schema": { "$ref": "#/entities/CarState" },
+      "description": "Live vehicle position document owned by userId"
+    },
+    "/users/{userId}/pins/{pinId}": {
+      "schema": { "$ref": "#/entities/SavedPin" },
+      "description": "User saved camping and location pins"
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/LookSettings" },
+      "description": "Synced car icon and UI appearance settings"
+    },
+    "/users/{userId}/trail/{pointId}": {
+      "schema": { "$ref": "#/entities/TrailPoint" },
+      "description": "Recent vehicle GPS trail breadcrumbs"
+    }
+  }
+}

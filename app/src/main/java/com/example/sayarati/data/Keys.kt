@@ -2,10 +2,11 @@ package com.example.sayarati.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.example.sayarati.BuildConfig
 
 /**
- * Runtime API keys entered inside the app (take precedence over BuildConfig secrets from .env).
+ * Optional runtime API keys entered inside the app's settings screen.
+ * No external API keys are required out of the box: Firebase Firestore is provisioned natively,
+ * cell towers work via free OpenStreetMap Overpass, and satellite/search use free Esri/EOX/NASA/Photon.
  */
 object Keys {
     const val SAUDI_MCC = 420
@@ -20,26 +21,26 @@ object Keys {
         prefs = context.applicationContext.getSharedPreferences("sayarati_keys", Context.MODE_PRIVATE)
     }
 
-    private fun get(key: String, defaultVal: String): String {
+    private fun get(key: String): String {
         val v = if (::prefs.isInitialized) prefs.getString("key_$key", null) else null
-        return if (v.isNullOrBlank()) defaultVal.trim() else v.trim()
+        return v?.trim() ?: ""
     }
 
     val firebaseUrl: String
-        get() = get("firebase", BuildConfig.FIREBASE_URL).trimEnd('/')
+        get() = get("firebase").trimEnd('/')
 
     val openCellId: String
-        get() = get("opencellid", BuildConfig.OPENCELLID_TOKEN)
+        get() = get("opencellid")
 
     val mapTiler: String
-        get() = get("maptiler", BuildConfig.MAPTILER_KEY)
+        get() = get("maptiler")
 
     val sentinel: String
-        get() = get("sentinel", BuildConfig.SENTINEL_ID)
+        get() = get("sentinel")
 
     fun isSet(v: String): Boolean = v.isNotBlank() && !v.startsWith("YOUR")
 
-    fun raw(key: String): String = if (::prefs.isInitialized) prefs.getString("key_$key", "") ?: "" else ""
+    fun raw(key: String): String = get(key)
 
     fun set(key: String, value: String) {
         if (::prefs.isInitialized) {

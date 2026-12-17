@@ -48,9 +48,9 @@ data class BaseMapDef(
 }
 
 data class MapConfigState(
-    val themeId: String = "desert",
-    val baseId: String = "esrimax",
-    val overlays: Set<String> = setOf("trail", "pins", "names"),
+    val themeId: String = "kashta",
+    val baseId: String = "google_hybrid",
+    val overlays: Set<String> = setOf("trail", "pins", "names", "tracks"),
     val customMaps: List<BaseMapDef> = emptyList()
 ) {
     fun has(overlay: String): Boolean = overlay in overlays
@@ -58,6 +58,9 @@ data class MapConfigState(
     val styleKey: String get() = "$baseId/$themeId/${styleOpts.sorted().joinToString(",")}"
     val offlineOk: Boolean get() = baseId == "theme"
     val offlineUrl: String get() = MapStyleEngine.BASE_URL
+    val isDarkBase: Boolean
+        get() = (baseId == "theme" && themeId == "night") ||
+            baseId in setOf("google_hybrid", "google_sat", "esrimax", "esri", "clarity", "eox", "nasa", "nasamodis", "nasa_veg", "maptiler", "hybrid", "sentinel")
 }
 
 object MapStyleEngine {
@@ -65,6 +68,11 @@ object MapStyleEngine {
     private const val GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf"
 
     val themes = listOf(
+        SayTheme(
+            "kashta", "البر الشامل",
+            Palette("#F3E8D2", "#79B8D1", "#B8D5A3", "#C7E2B8", "#E5C99B", "#D9C9AF", "#FFFDF8", "#EAB354", "#B89A6A", "#1E1B18", "#FFFFFF"),
+            relief = true, wadi = "#2B8CBE", peaks = true
+        ),
         SayTheme(
             "desert", "صحراء سعودية",
             Palette("#F5F2EB", "#8FC1D4", "#CFD6A8", "#DDE3BF", "#E6D5B8", "#D9CDB5", "#FFFFFF", "#F2C879", "#C9B58E", "#3E2F1C", "#FFFFFF"),
@@ -84,11 +92,13 @@ object MapStyleEngine {
         ),
         SayTheme(
             "topo", "طبوغرافي",
-            Palette("#E9E1CF", "#9CC3D5", "#A9B98B", "#C5CFA1", "#E0CF9F", "#D8CDB4", "#F7EBD2", "#E3A857", "#B07A3A", "#4A3B2A", "#F3EBDA")
+            Palette("#E9E1CF", "#9CC3D5", "#A9B98B", "#C5CFA1", "#E0CF9F", "#D8CDB4", "#F7EBD2", "#E3A857", "#B07A3A", "#4A3B2A", "#F3EBDA"),
+            relief = true, peaks = true
         ),
         SayTheme(
             "osmand", "بر وجبال",
-            Palette("#F4F1E8", "#8DB9E0", "#C8D7A8", "#D9E4B8", "#EFE3C0", "#E0D8C8", "#FFFFFF", "#F2D16B", "#BDB39A", "#3B2F6B", "#FFFFFF")
+            Palette("#F4F1E8", "#8DB9E0", "#C8D7A8", "#D9E4B8", "#EFE3C0", "#E0D8C8", "#FFFFFF", "#F2D16B", "#BDB39A", "#3B2F6B", "#FFFFFF"),
+            relief = true, peaks = true
         ),
         SayTheme(
             "relief", "تضاريس",
@@ -98,7 +108,7 @@ object MapStyleEngine {
         SayTheme(
             "bar", "البر والمسميات",
             Palette("#EFE9DA", "#8DB9E0", "#C3D3A0", "#D5E0B2", "#EADDB4", "#DDD3BE", "#FFFFFF", "#EFC96A", "#B8AC90", "#3A2B5C", "#FFFFFF"),
-            relief = true
+            relief = true, wadi = "#2B8CBE", peaks = true
         ),
         SayTheme(
             "clear", "طريق واضح",
@@ -107,16 +117,17 @@ object MapStyleEngine {
     )
 
     val builtinBaseMaps = listOf(
-        BaseMapDef("esri", "ستلايت", "بدون مفتاح"),
-        BaseMapDef("esrimax", "ستلايت أقصى دقة", "بدون مفتاح"),
-        BaseMapDef("clarity", "ستلايت Clarity", "بدون مفتاح"),
-        BaseMapDef("eox", "سنتينل-2 (أحدث تجميع)", "بدون مفتاح"),
-        BaseMapDef("opentopo", "طبوغرافي بخطوط كنتور", "بدون مفتاح"),
-        BaseMapDef("nasa", "ناسا آخر يوم (NOAA-21)", "بدون مفتاح"),
-        BaseMapDef("nasamodis", "ناسا آخر يوم (NOAA-20)", "بدون مفتاح"),
-        BaseMapDef("maptiler", "ستلايت دقيق", "يحتاج مفتاح MapTiler", "maptiler"),
-        BaseMapDef("hybrid", "ستلايت + أسماء", "يحتاج مفتاح MapTiler", "maptiler"),
-        BaseMapDef("sentinel", "ستلايت آخر 30 يوم", "يحتاج مفتاح Copernicus", "sentinel")
+        BaseMapDef("google_hybrid", "ستلايت فائق الدقة + أسماء عربية", "أعلى دقة (زوم 20) مع شوارع ومسميات بالعربي", maxzoom = 20),
+        BaseMapDef("google_sat", "ستلايت فائق الدقة (صافي)", "أقمار صناعية عالية الدقة جداً (زوم 20)", maxzoom = 20),
+        BaseMapDef("esrimax", "ستلايت Esri أقصى دقة + أسماء", "صور Maxar عالية الوضوح مع أسماء البر", maxzoom = 19),
+        BaseMapDef("clarity", "ستلايت Clarity (أوضح أرشيف)", "صور نقية بدون غيوم للبر والصحراء", maxzoom = 18),
+        BaseMapDef("google_terrain", "تضاريس وجبال عربية", "جبال ومرتفعات وخطوط كنتور بالعربي", maxzoom = 17),
+        BaseMapDef("esri_topo", "طوبوغرافي Esri الشامل", "تضاريس ووديان وطرق دقيقة", maxzoom = 19),
+        BaseMapDef("opentopo", "طبوغرافي بخطوط كنتور", "خطوط الارتفاعات للرحلات الجبلية", maxzoom = 17),
+        BaseMapDef("eox", "سنتينل-2 الصافي (كشف الربيع)", "تجميع سنوي صافي لإظهار الغطاء الأخضر", maxzoom = 14),
+        BaseMapDef("nasa_veg", "كشف الربيع والمياه (ناسا VIIRS)", "يبرز الغطاء النباتي بالأخضر والمياه بالأزرق", maxzoom = 9),
+        BaseMapDef("nasa", "ناسا آخر يوم (NOAA-21)", "تحديث يومي لمتابعة السيول والسحب والربيع", maxzoom = 9),
+        BaseMapDef("nasamodis", "ناسا آخر يوم (NOAA-20)", "قمر صناعي يومي بديل لمتابعة الطقس والأرض", maxzoom = 9)
     )
 
     private val _config = MutableStateFlow(loadInitial())
@@ -181,7 +192,11 @@ object MapStyleEngine {
 
     fun setTheme(id: String) {
         val cur = _config.value
-        val nextOverlays = if (id == "bar") cur.overlays + "names" else cur.overlays - "names"
+        val nextOverlays = when (id) {
+            "kashta" -> cur.overlays + setOf("names", "tracks", "relief")
+            "bar" -> cur.overlays + "names"
+            else -> cur.overlays
+        }
         AppPrefs.mapTheme = id
         AppPrefs.mapBase = "theme"
         AppPrefs.mapOverlays = nextOverlays
@@ -254,9 +269,9 @@ object MapStyleEngine {
 
         val raw = loadLibertyRaw()
         if (raw != null) {
-            val styled = applyPalette(raw, t.p, borders = "borders" in opts, wadi = t.wadi, peaks = t.peaks)
+            val styled = applyPalette(raw, t.p, borders = "borders" in opts || t.id == "kashta", wadi = t.wadi, peaks = t.peaks)
             if (t.relief || "relief" in opts) addRelief(styled)
-            if ("contours" in opts) addContours(styled)
+            if ("contours" in opts || t.id == "kashta") addContours(styled, opacity = if ("contours" in opts) 0.55 else 0.28)
             val out = styled.toString()
             runCatching { cache.writeText(out) }
             return out
@@ -359,7 +374,7 @@ object MapStyleEngine {
         insertLayerBefore(style, layers, hillshade) { it == "line" || it == "symbol" }
     }
 
-    private fun addContours(style: JSONObject) = runCatching {
+    private fun addContours(style: JSONObject, opacity: Double = 0.55) = runCatching {
         val sources = style.optJSONObject("sources") ?: return@runCatching
         sources.put("say-topo", JSONObject().apply {
             put("type", "raster")
@@ -373,7 +388,7 @@ object MapStyleEngine {
             put("id", "say-contours")
             put("type", "raster")
             put("source", "say-topo")
-            put("paint", JSONObject().put("raster-opacity", 0.55))
+            put("paint", JSONObject().put("raster-opacity", opacity))
         }
         insertLayerBefore(style, layers, contour) { it == "symbol" }
     }
@@ -449,18 +464,16 @@ object MapStyleEngine {
                         }
                     }
                     "symbol" -> if (layout.has("text-field")) {
+                        if (!layout.has("text-font")) {
+                            layout.put("text-font", JSONArray().put("Noto Sans Regular"))
+                        }
                         paint.put("text-color", p.label)
                         paint.put("text-halo-color", p.halo)
                         paint.put("text-halo-width", 3)
                         paint.put("text-halo-blur", 0.4)
                         if (!hasAny(id, listOf("housenumber", "shield", "ref"))) {
                             val nameExpr = JSONArray("""["coalesce",["get","name:ar"],["get","name"]]""")
-                            layout.put(
-                                "text-field",
-                                if (peaks && hasAny(id, listOf("peak"))) {
-                                    JSONArray().put("concat").put("▲ ").put(nameExpr)
-                                } else nameExpr
-                            )
+                            layout.put("text-field", nameExpr)
                         }
                         tuneSymbol(l, layout, id)
                     }
@@ -517,6 +530,9 @@ object MapStyleEngine {
                     if (poiOnly && !hasAny(id, listOf("poi"))) continue
                     if (!layout.has("text-field") && !layout.has("icon-image")) continue
                     if (layout.has("text-field")) {
+                        if (!layout.has("text-font")) {
+                            layout.put("text-font", JSONArray().put("Noto Sans Regular"))
+                        }
                         layout.put("text-field", JSONArray("""["coalesce",["get","name:ar"],["get","name"]]"""))
                         paint.put("text-color", "#FFFFFF")
                         paint.put("text-halo-color", "#101820")
@@ -576,10 +592,30 @@ object MapStyleEngine {
         }
 
         val raw = when (id) {
+            "google_hybrid" -> rasterStyle(
+                "google_hybrid",
+                "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}",
+                "Google Satellite Hybrid", 20
+            )
+            "google_sat" -> rasterStyle(
+                "google_sat",
+                "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+                "Google Satellite", 20
+            )
+            "google_terrain" -> rasterStyle(
+                "google_terrain",
+                "https://mt1.google.com/vt/lyrs=p&hl=ar&x={x}&y={y}&z={z}",
+                "Google Terrain", 17
+            )
+            "esri_topo" -> rasterStyle(
+                "esri_topo",
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+                "Esri World Topo", 19
+            )
             "clarity" -> rasterStyle(
                 "clarity",
                 "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-                "Esri, Maxar, Earthstar Geographics", 17
+                "Esri, Maxar, Earthstar Geographics", 18
             )
             "eox" -> rasterStyle(
                 "eox",
@@ -591,8 +627,16 @@ object MapStyleEngine {
                 "https://tile.opentopomap.org/{z}/{x}/{y}.png",
                 "© OpenStreetMap contributors, SRTM | OpenTopoMap", 17
             )
+            "nasa_veg" -> {
+                val day = utcDateDaysAgo(2)
+                rasterStyle(
+                    "nasa_veg",
+                    "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_BandsM11-I2-I1/default/$day/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",
+                    "NASA GIBS Vegetation/Water $day", 9
+                )
+            }
             "nasa", "nasamodis" -> {
-                val day = utcDateDaysAgo(1)
+                val day = utcDateDaysAgo(2)
                 val layer = if (id == "nasa") "VIIRS_NOAA21_CorrectedReflectance_TrueColor" else "VIIRS_NOAA20_CorrectedReflectance_TrueColor"
                 rasterStyle(
                     id,
@@ -600,9 +644,17 @@ object MapStyleEngine {
                     "NASA GIBS $day", 9
                 )
             }
-            "maptiler" -> "https://api.maptiler.com/maps/satellite/style.json?key=${Keys.mapTiler}"
-            "hybrid" -> "https://api.maptiler.com/maps/hybrid/style.json?key=${Keys.mapTiler}"
-            "sentinel" -> {
+            "maptiler" -> if (Keys.isSet(Keys.mapTiler)) {
+                "https://api.maptiler.com/maps/satellite/style.json?key=${Keys.mapTiler}"
+            } else {
+                rasterStyle("google_sat", "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", "Satellite Max", 20)
+            }
+            "hybrid" -> if (Keys.isSet(Keys.mapTiler)) {
+                "https://api.maptiler.com/maps/hybrid/style.json?key=${Keys.mapTiler}"
+            } else {
+                rasterStyle("google_hybrid", "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}", "Satellite Hybrid", 20)
+            }
+            "sentinel" -> if (Keys.isSet(Keys.sentinel)) {
                 val layerName = sentinelLayer()
                 val from = utcDateDaysAgo(30)
                 val to = utcDateDaysAgo(0)
@@ -611,6 +663,8 @@ object MapStyleEngine {
                     "&FORMAT=image/jpeg&TILEMATRIXSET=PopularWebMercator256" +
                     "&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&MAXCC=20&TIME=$from/$to"
                 rasterStyle("s2", tiles, "Copernicus Sentinel-2 $from → $to", 16)
+            } else {
+                rasterStyle("eox", "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg", "Sentinel-2 cloudless", 14)
             }
             "esrimax" -> rasterStyle(
                 "esrimax",
@@ -620,11 +674,12 @@ object MapStyleEngine {
             else -> rasterStyle(
                 "esri",
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-                "Esri, Maxar, Earthstar Geographics", 17
+                "Esri, Maxar, Earthstar Geographics", 18
             )
         }
 
-        if (!labels || id == "opentopo") return raw
+        // Google Hybrid & Google Terrain already include crisp native Arabic labels
+        if (!labels || id in setOf("opentopo", "google_hybrid", "google_terrain", "esri_topo", "google_sat")) return raw
         if (raw.trimStart().startsWith("{")) return withLabels(raw)
         if (raw.startsWith("http") && (id == "hybrid" || id == "maptiler")) {
             val body = httpGetString(raw)
