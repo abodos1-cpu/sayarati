@@ -18,7 +18,7 @@ class LayersSheet extends StatelessWidget {
   static const _info = <String, (String, String)>{
     'trail': ('مساري', 'الخط البرتقالي لطلعتك'),
     'pins': ('كشتاتي', 'الأماكن اللي ثبّتها'),
-    'names': ('أسماء البر', 'وديان • فياض • رباض • طعوس • نفود'),
+    'names': ('أسماء البر', 'من خرائط OSM — قد تكون ناقصة أو غير دقيقة'),
     'towers': ('أبراج الاتصالات', 'تحتاج مفتاح OpenCelliD'),
     'tracks': ('الدروب الترابية', 'تبرز الدروب والخطوط في البر'),
     'relief': ('التضاريس', 'تظليل الجبال والأودية والمرتفعات'),
@@ -128,6 +128,15 @@ class LayersSheet extends StatelessWidget {
             value: cfg.has(o),
             onChanged: (v) => cfg.setOverlay(o, v),
           ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          activeColor: kAccent,
+          title: const Text('أسماء الشوارع والمعالم', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+          subtitle: const Text('محطات، مدارس، مطاعم، مساجد وأسماء الشوارع فوق كل الخرائط (تحتاج نت)',
+              style: TextStyle(color: Colors.white54, fontSize: 13)),
+          value: !cfg.has('nolabels'),
+          onChanged: (v) => cfg.setOverlay('nolabels', !v),
+        ),
         if (overlays.contains('names')) ...[
           const SizedBox(height: 4),
           const Wrap(spacing: 14, runSpacing: 6, children: [

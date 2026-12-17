@@ -85,6 +85,70 @@ class ThemeEngine {
 
   static bool _has(String id, List<String> words) => words.any(id.contains);
 
+  /// يكبّر قيم عرض الخط (رقم أو interpolate/step) بمعامل
+  static dynamic _scaleWidth(dynamic w, double k) {
+    try {
+      if (w is num) return w * k;
+      if (w is List && w.isNotEmpty && (w[0] == 'interpolate' || w[0] == 'interpolate-hcl' || w[0] == 'interpolate-lab')) {
+        final out = List<dynamic>.from(w);
+        for (var i = 4; i < out.length; i += 2) {
+          if (out[i] is num) out[i] = (out[i] as num) * k;
+        }
+        return out;
+      }
+      if (w is List && w.isNotEmpty && w[0] == 'step') {
+        final out = List<dynamic>.from(w);
+        if (out.length > 2 && out[2] is num) out[2] = (out[2] as num) * k;
+        for (var i = 4; i < out.length; i += 2) {
+          if (out[i] is num) out[i] = (out[i] as num) * k;
+        }
+        return out;
+      }
+    } catch (_) {}
+    return w;
+  }
+
+  /// الشوارع تظهر من زوم أبعد وأوضح
+  static void _tuneRoad(Map<String, dynamic> l, Map<String, dynamic> paint, String id) {
+    try {
+      if (!_has(id, ['road_', 'bridge_', 'tunnel_', 'highway'])) return;
+      if (_has(id, ['rail', 'aeroway', 'ferry', 'cablecar', 'boundary'])) return;
+      final cap = _has(id, ['motorway', 'trunk', 'primary'])
+          ? 5.0
+          : _has(id, ['secondary', 'tertiary'])
+              ? 8.5
+              : 11.0;
+      final mz = l['minzoom'];
+      if (mz is num && mz > cap) l['minzoom'] = cap;
+      if (paint['line-width'] != null) paint['line-width'] = _scaleWidth(paint['line-width'], 1.25);
+    } catch (_) {}
+  }
+
+  /// المعالم (محطات، مدارس، مطاعم…) وأسماء الشوارع: تظهر من زوم أبعد، وحجمها يكبر ويصغر مع الزوم
+  static void _tuneSymbol(Map<String, dynamic> l, Map<String, dynamic> layout, String id) {
+    try {
+      if (_has(id, ['poi'])) {
+        final cap = _has(id, ['transit', 'r1']) ? 11.5 : _has(id, ['r7']) ? 12.5 : 13.0;
+        final mz = l['minzoom'];
+        if (mz is! num || mz > cap) l['minzoom'] = cap;
+        layout['text-size'] = [
+          'interpolate', ['linear'], ['zoom'], 11, 9.5, 14, 12.0, 17, 14.5, 19, 16.5
+        ];
+        layout['icon-size'] = [
+          'interpolate', ['linear'], ['zoom'], 11, 0.6, 14, 0.9, 17, 1.1, 19, 1.3
+        ];
+        layout['text-optional'] = true; // إذا زحمة: الأيقونة تبقى والاسم يختفي
+      } else if (_has(id, ['highway-name', 'road-name', 'road_name', 'street'])) {
+        final cap = _has(id, ['major', 'motorway', 'trunk', 'primary']) ? 11.0 : 13.0;
+        final mz = l['minzoom'];
+        if (mz is! num || mz > cap) l['minzoom'] = cap;
+        layout['text-size'] = [
+          'interpolate', ['linear'], ['zoom'], 11, 9.0, 14, 11.5, 17, 14.0, 19, 16.0
+        ];
+      }
+    } catch (_) {}
+  }
+
   /// يضيف تظليل تضاريس (يبين الجبال والشعاب والوديان) من بيانات ارتفاعات مجانية
   static void _addRelief(Map<String, dynamic> style) {
     try {
@@ -150,10 +214,6 @@ class ThemeEngine {
         final paint = Map<String, dynamic>.from((l['paint'] as Map?) ?? {});
         final layout = Map<String, dynamic>.from((l['layout'] as Map?) ?? {});
         if (_has(id, ['peak'])) l['minzoom'] = 9; // أسماء الجبال تظهر من بدري
-        if (_has(id, ['poi'])) {
-          final mz = l['minzoom']; // المعالم والخدمات تظهر من بدري
-          if (mz is num && mz > 13) l['minzoom'] = 13;
-        }
 
         if (type == 'background') {
           paint['background-color'] = p.land;
@@ -170,6 +230,7 @@ class ThemeEngine {
             paint['fill-color'] = p.sand;
           }
         } else if (type == 'line') {
+          _tuneRoad(l, paint, id);
           if (borders && _has(id, ['boundary'])) {
             paint['line-color'] = '#7E22CE'; // الحدود بلون بنفسجي بارز
             paint['line-width'] = 1.8;
@@ -216,6 +277,7 @@ class ThemeEngine {
             ];
             layout['text-field'] = (peaks && _has(id, ['peak'])) ? ['concat', '▲ ', name] : name;
           }
+          _tuneSymbol(l, layout, id);
         }
         l['paint'] = paint;
         l['layout'] = layout;
@@ -334,7 +396,98 @@ class BaseMaps {
         ],
       });
 
-  static Future<String> style(String id) async {
+  static Future<Map<String, dynamic>?> _libertyRaw() async {
+    const cache = 'style_liberty_raw.json';
+    try {
+      final r = await http.get(Uri.parse(ThemeEngine.baseUrl)).timeout(const Duration(seconds: 8));
+      if (r.statusCode == 200) {
+        final s = utf8.decode(r.bodyBytes);
+        try {
+          await (await FileStore.file(cache)).writeAsString(s);
+        } catch (_) {}
+        return jsonDecode(s) as Map<String, dynamic>;
+      }
+    } catch (_) {}
+    try {
+      final f = await FileStore.file(cache);
+      if (await f.exists()) return jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+    } catch (_) {}
+    return null;
+  }
+
+  /// يضيف فوق صور القمر: أسماء الشوارع والمعالم (محطات، مدارس، مطاعم…) والمدن من بيانات OpenStreetMap
+  static Future<String> _withLabels(String styleJson, {bool poiOnly = false}) async {
+    try {
+      final lib = await _libertyRaw();
+      if (lib == null) return styleJson;
+      final st = jsonDecode(styleJson) as Map<String, dynamic>;
+      final src = (lib['sources'] as Map)['openmaptiles'];
+      if (src == null) return styleJson;
+      st['sources'] = {...(st['sources'] as Map), 'openmaptiles': src};
+      if (lib['sprite'] != null) st['sprite'] = lib['sprite'];
+      st['glyphs'] ??= lib['glyphs'];
+      final layers = List<dynamic>.from(st['layers'] as List);
+      for (final raw in (lib['layers'] as List)) {
+        final l = Map<String, dynamic>.from(raw as Map);
+        final id = (l['id'] as String).toLowerCase();
+        final type = l['type'];
+        final paint = Map<String, dynamic>.from((l['paint'] as Map?) ?? {});
+        final layout = Map<String, dynamic>.from((l['layout'] as Map?) ?? {});
+        if (type == 'symbol') {
+          if (ThemeEngine._has(id, ['housenumber', 'shield', 'ref'])) continue;
+          if (poiOnly && !ThemeEngine._has(id, ['poi'])) continue;
+          if (layout['text-field'] == null && layout['icon-image'] == null) continue;
+          if (layout['text-field'] != null) {
+            layout['text-field'] = [
+              'coalesce',
+              ['get', 'name:ar'],
+              ['get', 'name']
+            ];
+            paint['text-color'] = '#FFFFFF';
+            paint['text-halo-color'] = '#101820';
+            paint['text-halo-width'] = 1.8;
+            paint['text-halo-blur'] = 0.3;
+          }
+          ThemeEngine._tuneSymbol(l, layout, id);
+        } else if (type == 'line' && !poiOnly) {
+          if (!ThemeEngine._has(id, ['road_', 'bridge_'])) continue;
+          if (ThemeEngine._has(id, ['casing', 'rail', 'aeroway', 'ferry', 'cablecar', 'boundary', 'tunnel', 'path', 'pedestrian'])) continue;
+          paint.clear();
+          paint['line-color'] = ThemeEngine._has(id, ['track']) ? '#FBBF24' : '#FFFFFF';
+          paint['line-opacity'] = 0.5;
+          paint['line-width'] = ['interpolate', ['linear'], ['zoom'], 8, 0.5, 12, 1.2, 16, 3.0, 19, 6.0];
+          ThemeEngine._tuneRoad(l, paint, id);
+        } else {
+          continue;
+        }
+        l['id'] = 'say-${l['id']}';
+        l['paint'] = paint;
+        l['layout'] = layout;
+        layers.add(l);
+      }
+      st['layers'] = layers;
+      return jsonEncode(st);
+    } catch (_) {
+      return styleJson;
+    }
+  }
+
+  /// ستايل الخريطة مع (اختيارياً) أسماء الشوارع والمعالم فوق الصور
+  static Future<String> style(String id, {bool labels = true}) async {
+    final s = await _styleRaw(id);
+    if (!labels || id == 'opentopo') return s;
+    if (custom.any((b) => b.id == id)) return s;
+    try {
+      if (s.trimLeft().startsWith('{')) return _withLabels(s);
+      if (s.startsWith('http') && (id == 'hybrid' || id == 'maptiler')) {
+        final r = await http.get(Uri.parse(s)).timeout(const Duration(seconds: 10));
+        if (r.statusCode == 200) return _withLabels(utf8.decode(r.bodyBytes), poiOnly: id == 'hybrid');
+      }
+    } catch (_) {}
+    return s;
+  }
+
+  static Future<String> _styleRaw(String id) async {
     for (final b in custom) {
       if (b.id == id) {
         final u = b.url!;

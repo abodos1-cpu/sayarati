@@ -53,11 +53,11 @@ class MapConfig extends ChangeNotifier {
   }
 
   /// خيارات الستايل: تضاريس، كنتور، حدود
-  Set<String> get styleOpts => overlays.intersection({'relief', 'contours', 'borders'});
+  Set<String> get styleOpts => overlays.intersection({'relief', 'contours', 'borders', 'nolabels'});
   String get styleKey => (styleOpts.toList()..sort()).join(',');
 
   Future<String> style() =>
-      baseId == 'theme' ? ThemeEngine.style(themeId, opts: styleOpts) : BaseMaps.style(baseId);
+      baseId == 'theme' ? ThemeEngine.style(themeId, opts: styleOpts) : BaseMaps.style(baseId, labels: !has('nolabels'));
 
   /// الخرائط بدون نت تنزل من الأساس المفتوح (كل الثيمات تستفيد منه)
   String get offlineUrl => ThemeEngine.baseUrl;
