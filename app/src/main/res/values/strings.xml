@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">سيارتي</string>
+    <string name="app_subtitle">تتبع • بر وكشتات • شبكة سيارتي</string>
+    <string name="mode_car_title">هذا جهاز السيارة</string>
+    <string name="mode_car_body">شاشة السيارة (أو جوال أندرويد احتياطي داخل السيارة).\nيتتبع، ويسجل المسار، ويبث الموقع.</string>
+    <string name="mode_phone_title">هذا جوالي</string>
+    <string name="mode_phone_body">تشوف فيه وين سيارتك، وتوصل لها، وتنبيه لو تحركت.</string>
+    <string name="settings_title">المفاتيح والإعدادات</string>
+    <string name="save">حفظ</string>
+    <string name="cancel">إلغاء</string>
+    <string name="close">إغلاق</string>
+    <string name="yes">نعم</string>
+    <string name="no">لا</string>
+</resources>

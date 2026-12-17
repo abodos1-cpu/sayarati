@@ -1,0 +1,850 @@
+package com.example.sayarati.ui.sheets
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.sayarati.data.GeoAndRouting
+import com.example.sayarati.data.MapStyleEngine
+import com.example.sayarati.data.SayTheme
+import com.example.sayarati.data.TowersRepo
+import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.IdentifyHit
+import com.example.sayarati.model.NearbyCat
+import com.example.sayarati.model.Place
+import com.example.sayarati.model.kNearbyCats
+import com.example.sayarati.ui.theme.SayAccent
+import com.example.sayarati.ui.theme.SayBlue
+import com.example.sayarati.ui.theme.SayGreen
+import com.example.sayarati.ui.theme.SayMuted
+import com.example.sayarati.ui.theme.SayTextSecondary
+import com.example.sayarati.ui.theme.SayTileBg
+import com.example.sayarati.ui.viewmodel.SayaratiViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.tan
+
+private fun parseColorSafe(hex: String): Color =
+    runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(Color.Gray)
+
+// ---- 1. Layers & Themes Sheet ----
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LayersSheetContent(
+    vm: SayaratiViewModel,
+    onOpenOffline: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onClose: () -> Unit
+) {
+    val cfg by vm.mapConfig.collectAsState()
+    var showAddCustom by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("الخرائط والطبقات", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+
+        // 9 Map Themes
+        Text("ألوان وثيمات الخريطة (تعمل بدون نت عند التنزيل)", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            MapStyleEngine.themes.forEach { t ->
+                val selected = cfg.baseId == "theme" && cfg.themeId == t.id
+                ThemePreviewCard(
+                    theme = t,
+                    selected = selected,
+                    onClick = { MapStyleEngine.setTheme(t.id) }
+                )
+            }
+        }
+
+        // Satellite & Custom Base Maps
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("خرائط الستلايت والطبوغرافيا", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            TextButton(onClick = { showAddCustom = true }, modifier = Modifier.testTag("add_custom_map_btn")) {
+                Icon(Icons.Filled.Add, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("إضافة خريطة", color = SayAccent, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MapStyleEngine.allBaseMaps().forEach { bm ->
+                val avail = MapStyleEngine.isAvailable(bm)
+                val selected = cfg.baseId == bm.id
+                Surface(
+                    onClick = {
+                        if (avail) MapStyleEngine.setBase(bm.id)
+                        else vm.emitToast("تحتاج إضافة المفتاح من «المفاتيح والإعدادات»")
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) SayAccent.copy(alpha = 0.22f) else SayTileBg,
+                    border = BorderStroke(1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.08f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                bm.name,
+                                color = if (avail) Color.White else SayMuted,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                bm.hint,
+                                color = if (avail) SayTextSecondary else SayAccent.copy(alpha = 0.8f),
+                                fontSize = 12.sp
+                            )
+                        }
+                        if (bm.isCustom) {
+                            IconButton(onClick = { MapStyleEngine.removeCustomMap(bm.id) }) {
+                                Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = Color(0xFFF87171))
+                            }
+                        } else if (selected) {
+                            Text("✓", color = SayAccent, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+        Text("الطبقات فوق الخريطة", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+
+        val overlays = listOf(
+            Triple("trail", "مسار الرحلة", "الخط البرتقالي لمسار سيارتك"),
+            Triple("pins", "كشتاتي ومواقعي", "الدبابيس المحفوظة على الخريطة"),
+            Triple("names", "مسميات البر والأودية", "الفياض، الرياض، النفود، الجبال والشعبان"),
+            Triple("tracks", "الطرق البرية والمدقات", "خطوط ردميات البر والدروب الترابية"),
+            Triple("towers", "أبراج الاتصالات (STC / موبايلي / زين)", if (TowersRepo.isDownloaded()) "محمّلة وتعمل بدون نت" else "تحتاج تنزيل (OpenCelliD)"),
+            Triple("relief", "ظل التضاريس والجبال", "تظليل المرتفعات والأودية (للثيمات)"),
+            Triple("contours", "خطوط الكنتور والارتفاعات", "طبقة OpenTopoMap فوق الثيم"),
+            Triple("borders", "الحدود الإدارية والمناطق", "إبراز حدود المناطق والمحافظات"),
+            Triple("nolabels", "إخفاء الأسماء والشوارع", "عرض الستلايت الصافي بدون كتابات")
+        )
+
+        overlays.forEach { (id, title, sub) ->
+            val checked = cfg.has(id)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        if (id == "towers" && !checked && !TowersRepo.isDownloaded()) {
+                            vm.downloadTowers()
+                        } else {
+                            MapStyleEngine.setOverlay(id, !checked)
+                        }
+                    }
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(sub, color = SayMuted, fontSize = 12.sp)
+                }
+                Switch(
+                    checked = checked,
+                    onCheckedChange = { on ->
+                        if (id == "towers" && on && !TowersRepo.isDownloaded()) {
+                            vm.downloadTowers()
+                        } else {
+                            MapStyleEngine.setOverlay(id, on)
+                        }
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SayAccent)
+                )
+            }
+        }
+
+        // Desert Legend
+        Surface(shape = RoundedCornerShape(14.dp), color = SayTileBg) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("دليل ألوان مسميات البر", color = SayTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "وادي/شعيب" to "#0369A1",
+                        "فيضة" to "#0E7490",
+                        "روضة" to "#15803D",
+                        "طعس" to "#B45309",
+                        "نفود" to "#C2410C",
+                        "جبل" to "#7C2D5B",
+                        "حرة/لابة" to "#475569"
+                    ).forEach { (name, hex) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(10.dp).background(parseColorSafe(hex), CircleShape))
+                            Spacer(Modifier.width(5.dp))
+                            Text(name, color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = { onClose(); onOpenOffline() },
+                modifier = Modifier.weight(1f).height(48.dp).testTag("layers_offline_btn"),
+                colors = ButtonDefaults.buttonColors(containerColor = SayBlue),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("تنزيل للعمل بدون نت", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+                onClick = { onClose(); onOpenSettings() },
+                modifier = Modifier.height(48.dp).testTag("layers_keys_btn"),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.Key, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("المفاتيح", color = Color.White, fontSize = 13.sp)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+
+    if (showAddCustom) {
+        AddCustomMapDialog(
+            onDismiss = { showAddCustom = false },
+            onAdd = { name, url ->
+                MapStyleEngine.addCustomMap(name, url)
+                showAddCustom = false
+                vm.emitToast("تمت إضافة الخريطة ✅")
+            }
+        )
+    }
+}
+
+@Composable
+private fun ThemePreviewCard(theme: SayTheme, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = SayTileBg,
+        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.12f)),
+        modifier = Modifier.width(104.dp)
+    ) {
+        Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(parseColorSafe(theme.p.land))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth(0.55f)
+                        .height(18.dp)
+                        .background(parseColorSafe(theme.p.sand))
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .background(parseColorSafe(theme.p.roadMajor))
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(16.dp)
+                        .background(parseColorSafe(theme.p.water), RoundedCornerShape(bottomStart = 8.dp))
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                theme.name,
+                color = if (selected) SayAccent else Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddCustomMapDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF162130),
+        title = { Text("إضافة خريطة مخصصة", color = Color.White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("اسم الخريطة") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("رابط XYZ {z}/{x}/{y} أو Style JSON") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (url.trim().startsWith("http")) onAdd(name.trim(), url.trim()) },
+                colors = ButtonDefaults.buttonColors(containerColor = SayAccent)
+            ) { Text("إضافة", color = Color.White) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء", color = SayTextSecondary) } }
+    )
+}
+
+// ---- 2. Search & Nearby Sheet ----
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SearchSheetContent(
+    vm: SayaratiViewModel,
+    onPlaceSelected: (Place) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<Place>>(emptyList()) }
+    var activeCat by remember { mutableStateOf<NearbyCat?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.length < 2) {
+            if (activeCat == null) results = emptyList()
+            return@LaunchedEffect
+        }
+        activeCat = null
+        delay(450L)
+        loading = true
+        errorMsg = null
+        val origin = vm.currentUserOrigin()
+        val found = GeoAndRouting.search(q, origin?.first, origin?.second)
+        results = found
+        loading = false
+        if (found.isEmpty()) errorMsg = "ما لقينا نتائج لـ «$q»"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .heightIn(min = 320.dp, max = 560.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("البحث والأماكن القريبة", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            singleLine = true,
+            placeholder = { Text("ابحث عن حي، شارع، فيضة، محطة…") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    IconButton(onClick = { query = ""; results = emptyList(); errorMsg = null }) {
+                        Icon(Icons.Filled.Clear, contentDescription = "مسح")
+                    }
+                }
+            } else null,
+            modifier = Modifier.fillMaxWidth().testTag("search_input")
+        )
+
+        // 11 Nearby categories
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            kNearbyCats.forEach { cat ->
+                FilterChip(
+                    selected = activeCat?.id == cat.id,
+                    onClick = {
+                        activeCat = cat
+                        query = ""
+                        scope.launch {
+                            loading = true
+                            errorMsg = null
+                            val origin = vm.currentUserOrigin()
+                            if (origin == null) {
+                                errorMsg = "ننتظر موقعك لتحديد الأقرب"
+                                loading = false
+                                return@launch
+                            }
+                            runCatching {
+                                GeoAndRouting.findNearby(cat, origin.first, origin.second)
+                            }.onSuccess {
+                                results = it
+                                if (it.isEmpty()) errorMsg = "ما لقينا ${cat.label} قريب خلال 30 كم"
+                            }.onFailure {
+                                errorMsg = "تعذّر البحث — تأكد من النت"
+                            }
+                            loading = false
+                        }
+                    },
+                    label = { Text("${cat.icon} ${cat.label}", fontSize = 13.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SayAccent,
+                        selectedLabelColor = Color.White
+                    )
+                )
+            }
+        }
+
+        if (loading) {
+            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = SayAccent)
+            }
+        } else if (errorMsg != null) {
+            Text(errorMsg!!, color = SayTextSecondary, fontSize = 14.sp, modifier = Modifier.padding(12.dp))
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(results) { p ->
+                    Surface(
+                        onClick = { onPlaceSelected(p) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = SayTileBg
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(p.icon, fontSize = 22.sp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(p.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (p.sub.isNotBlank()) {
+                                    Text(p.sub, color = SayMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (p.dist != null) {
+                                Text(GeoMath.fmtDist(p.dist), color = SayAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- 3. Place Detail Sheet ----
+@Composable
+fun PlaceSheetContent(
+    place: Place,
+    userOrigin: Pair<Double, Double>?,
+    hits: List<IdentifyHit>,
+    onStartNav: () -> Unit,
+    onSavePin: () -> Unit,
+    onCopyCoords: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val coords = "${"%.5f".format(Locale.US, place.lat)}, ${"%.5f".format(Locale.US, place.lng)}"
+    val distText = remember(place, userOrigin) {
+        if (userOrigin == null) null
+        else {
+            val d = GeoMath.meters(userOrigin.first, userOrigin.second, place.lat, place.lng)
+            val b = GeoMath.bearing(userOrigin.first, userOrigin.second, place.lat, place.lng)
+            "${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}"
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(place.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        if (place.sub.isNotBlank()) {
+            Text(place.sub, color = SayTextSecondary, fontSize = 14.sp)
+        }
+        if (distText != null) {
+            Text("يبعد عنك: $distText", color = SayAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text("📍 $coords", color = SayMuted, fontSize = 13.sp)
+        }
+
+        if (hits.isNotEmpty()) {
+            HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+            hits.take(5).forEach { h ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(32.dp).background(h.color, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(h.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(h.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        if (!h.sub.isNullOrBlank()) Text(h.sub, color = SayMuted, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = onStartNav,
+                modifier = Modifier.weight(1f).height(50.dp).testTag("place_nav_btn"),
+                colors = ButtonDefaults.buttonColors(containerColor = SayGreen),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.Directions, contentDescription = null, tint = Color.White)
+                Spacer(Modifier.width(6.dp))
+                Text("ابدأ الملاحة", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+            Button(
+                onClick = onSavePin,
+                modifier = Modifier.weight(1f).height(50.dp).testTag("place_save_pin_btn"),
+                colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.BookmarkAdd, contentDescription = null, tint = Color.White)
+                Spacer(Modifier.width(6.dp))
+                Text("حفظ كشتة", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val uri = Uri.parse("geo:${place.lat},${place.lng}?q=${place.lat},${place.lng}(${Uri.encode(place.name)})")
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                },
+                modifier = Modifier.weight(1f).height(48.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.Map, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("خرائط قوقل", color = Color.White)
+            }
+            OutlinedButton(
+                onClick = { onCopyCoords(coords) },
+                modifier = Modifier.weight(1f).height(48.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("نسخ الإحداثية", color = Color.White)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// ---- 4. GNSS Satellites Sheet ----
+@Composable
+fun GnssSheetContent(vm: SayaratiViewModel) {
+    val st by vm.gnssState.collectAsState()
+    DisposableEffect(Unit) {
+        vm.gnssMonitor.start()
+        onDispose { vm.gnssMonitor.stop() }
+    }
+
+    val constellations = listOf(
+        Triple("GPS", "الأمريكي (GPS)", Color(0xFF3B82F6)),
+        Triple("GLONASS", "الروسي (GLONASS)", Color(0xFFEF4444)),
+        Triple("Galileo", "الأوروبي (Galileo)", Color(0xFF22C55E)),
+        Triple("BeiDou", "الصيني (BeiDou)", Color(0xFFF59E0B)),
+        Triple("QZSS", "الياباني (QZSS)", Color(0xFFA855F7)),
+        Triple("SBAS", "التصحيح (SBAS)", Color(0xFF06B6D4))
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("الأقمار الصناعية (GNSS)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+            Surface(color = SayGreen.copy(alpha = 0.2f), shape = RoundedCornerShape(12.dp)) {
+                Text(
+                    "مستخدم: ${st.totalUsed}",
+                    color = SayGreen,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        if (st.error != null) {
+            Text(st.error!!, color = Color(0xFFF87171), fontSize = 14.sp)
+        }
+        if (st.dualFreq) {
+            Surface(color = SayBlue.copy(alpha = 0.25f), shape = RoundedCornerShape(12.dp)) {
+                Text(
+                    "⚡ تردد مزدوج L1 + L5 مفعّل — دقة عالية جداً",
+                    color = Color(0xFF93C5FD),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+
+        constellations.forEach { (key, label, col) ->
+            val seen = st.seen[key] ?: 0
+            val used = st.used[key] ?: 0
+            val frac = if (seen > 0) (used.toFloat() / seen.toFloat()).coerceIn(0f, 1f) else 0f
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("$used / $seen قمر", color = SayTextSecondary, fontSize = 13.sp)
+                }
+                LinearProgressIndicator(
+                    progress = { frac },
+                    color = col,
+                    trackColor = SayTileBg,
+                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                )
+            }
+        }
+        Text(
+            "ملاحظة: يجب أن تكون في مكان مكشوف للسماء لالتقاط الأقمار الصناعية بسرعة.",
+            color = SayMuted,
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+// ---- 5. Offline Regions Picker Sheet ----
+private data class OfflinePreset(
+    val name: String,
+    val sub: String,
+    val bounds: LatLngBounds?,
+    val minZ: Double,
+    val maxZ: Double
+)
+
+private fun estimateTiles(b: LatLngBounds, minZ: Int, maxZ: Int): Int {
+    var total = 0
+    for (z in minZ..maxZ) {
+        val n = 2.0.pow(z)
+        fun xOf(lo: Double) = floor((lo + 180.0) / 360.0 * n).toInt()
+        fun yOf(la: Double): Int {
+            val rad = la * PI / 180.0
+            return floor((1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0 * n).toInt()
+        }
+        val dx = (xOf(b.longitudeEast) - xOf(b.longitudeWest) + 1).coerceAtLeast(1)
+        val dy = (yOf(b.latitudeSouth) - yOf(b.latitudeNorth) + 1).coerceAtLeast(1)
+        total += dx * dy
+    }
+    return total
+}
+
+@Composable
+fun OfflinePickerSheetContent(vm: SayaratiViewModel, onDone: () -> Unit) {
+    val context = LocalContext.current
+    val cfg by vm.mapConfig.collectAsState()
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var statusText by remember { mutableStateOf("") }
+
+    val presets = remember {
+        listOf(
+            OfflinePreset("المنطقة الظاهرة على الشاشة الآن", "أفضل خيار لكشتتك القادمة (زوم 6 ← 14)", null, 6.0, 14.0),
+            OfflinePreset("منطقة الرياض والمحيط", "الرياض، الثمامة، رماح، روضة خريم", LatLngBounds.from(25.6, 47.6, 24.1, 46.0), 6.0, 13.0),
+            OfflinePreset("الصمان والدهناء", "فياض الصمان وعروق الدهناء", LatLngBounds.from(27.8, 48.2, 25.4, 45.6), 6.0, 12.0),
+            OfflinePreset("المملكة كاملة (طرق رئيسية)", "مساحة صغيرة للنظرة العامة (زوم 4 ← 9)", LatLngBounds.from(32.3, 55.8, 16.2, 34.4), 4.0, 9.0)
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("تنزيل الخريطة للعمل بدون نت", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Text(
+            "الخرائط الملونة (ثيمات الصحراء والليل والبر) تشتغل بالكامل بدون نت بعد تنزيل المنطقة هنا.",
+            color = SayTextSecondary,
+            fontSize = 13.sp
+        )
+
+        if (downloading) {
+            Surface(shape = RoundedCornerShape(16.dp), color = SayTileBg) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(statusText, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        color = SayAccent,
+                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                    )
+                    if (progress >= 1f || statusText.contains("خطأ") || statusText.contains("تجاوز")) {
+                        Button(onClick = onDone, colors = ButtonDefaults.buttonColors(containerColor = SayGreen)) {
+                            Text("إغلاق", color = Color.White)
+                        }
+                    }
+                }
+            }
+        } else {
+            presets.forEach { p ->
+                val bounds = p.bounds ?: vm.mapController.visibleBounds()
+                    ?: LatLngBounds.from(25.1, 47.1, 24.3, 46.2)
+                val est = estimateTiles(bounds, p.minZ.toInt(), p.maxZ.toInt())
+                Surface(
+                    onClick = {
+                        downloading = true
+                        progress = 0f
+                        statusText = "جاري تجهيز التنزيل (${p.name})…"
+                        vm.mapController.downloadOfflineRegion(
+                            context = context,
+                            name = p.name,
+                            bounds = bounds,
+                            styleUrl = cfg.offlineUrl,
+                            minZoom = p.minZ,
+                            maxZoom = p.maxZ
+                        ) { pct, msg ->
+                            progress = pct
+                            statusText = msg
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = SayTileBg,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(p.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(p.sub, color = SayMuted, fontSize = 12.sp)
+                            Text("تقدير القطع: ~$est قطعة", color = SayAccent, fontSize = 12.sp)
+                        }
+                        Icon(Icons.Filled.CloudDownload, contentDescription = "تنزيل", tint = SayAccent)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+}

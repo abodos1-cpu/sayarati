@@ -1,0 +1,569 @@
+package com.example.sayarati.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.RoundaboutLeft
+import androidx.compose.material.icons.filled.Straight
+import androidx.compose.material.icons.filled.TurnLeft
+import androidx.compose.material.icons.filled.TurnRight
+import androidx.compose.material.icons.filled.TurnSharpLeft
+import androidx.compose.material.icons.filled.TurnSharpRight
+import androidx.compose.material.icons.filled.TurnSlightLeft
+import androidx.compose.material.icons.filled.TurnSlightRight
+import androidx.compose.material.icons.filled.UTurnLeft
+import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.IdentifyHit
+import com.example.sayarati.model.NavRoute
+import com.example.sayarati.model.Pt
+import com.example.sayarati.service.VoiceEngine
+import com.example.sayarati.ui.theme.SayAccent
+import com.example.sayarati.ui.theme.SayAmber
+import com.example.sayarati.ui.theme.SayGreen
+import com.example.sayarati.ui.theme.SayRed
+import com.example.sayarati.ui.theme.SayTextSecondary
+import com.example.sayarati.ui.theme.SayTileBg
+import com.example.sayarati.ui.viewmodel.NavUiState
+import com.example.sayarati.ui.viewmodel.SpeedUiState
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+@Composable
+fun GlassCard(
+    modifier: Modifier = Modifier,
+    padding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val ui by AppPrefs.ui.collectAsState()
+    Surface(
+        modifier = modifier,
+        color = ui.cardColor,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+        shadowElevation = 8.dp
+    ) {
+        Column(modifier = Modifier.padding(padding), content = content)
+    }
+}
+
+@Composable
+fun StatusLine(icon: String, text: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(vertical = 2.dp)
+    ) {
+        Text(icon, fontSize = 15.sp)
+        Spacer(Modifier.width(8.dp))
+        Text(text, color = SayTextSecondary, fontSize = 14.sp)
+    }
+}
+
+@Composable
+fun StatusChip(text: String, color: Color? = null) {
+    val bg = color?.copy(alpha = 0.25f) ?: Color.White.copy(alpha = 0.08f)
+    Box(
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(20.dp))
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(text, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+fun SideBtn(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    tag: String? = null
+) {
+    val ui by AppPrefs.ui.collectAsState()
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .size(52.dp)
+            .let { if (tag != null) it.testTag(tag) else it },
+        shape = CircleShape,
+        color = if (active) SayAccent else ui.cardColor,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        shadowElevation = 6.dp
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = contentDescription, tint = Color.White, modifier = Modifier.size(26.dp))
+        }
+    }
+}
+
+@Composable
+fun ActionTile(
+    icon: ImageVector,
+    label: String,
+    sub: String? = null,
+    active: Boolean = false,
+    activeColor: Color = SayAccent,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = if (active) activeColor else SayTileBg,
+        modifier = Modifier.width(152.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp)
+        ) {
+            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(30.dp))
+            Spacer(Modifier.height(8.dp))
+            Text(label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            if (sub != null) {
+                Spacer(Modifier.height(3.dp))
+                Text(sub, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
+data class SayNavItem(
+    val id: String,
+    val icon: ImageVector,
+    val label: String,
+    val onClick: () -> Unit
+)
+
+@Composable
+fun SayNavBar(
+    items: List<SayNavItem>,
+    modifier: Modifier = Modifier
+) {
+    val ui by AppPrefs.ui.collectAsState()
+    Surface(
+        modifier = modifier
+            .navigationBarsPadding()
+            .widthIn(max = 560.dp)
+            .fillMaxWidth()
+            .testTag("say_nav_bar"),
+        shape = RoundedCornerShape(26.dp),
+        color = ui.cardColor,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        shadowElevation = 10.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            items.forEach { item ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = item.onClick)
+                        .padding(vertical = 8.dp)
+                        .testTag("nav_tab_${item.id}")
+                ) {
+                    Icon(item.icon, contentDescription = item.label, tint = Color.White, modifier = Modifier.size(25.dp))
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        item.label,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CompassButton(
+    bearing: Float,
+    onResetNorth: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ui by AppPrefs.ui.collectAsState()
+    Surface(
+        onClick = onResetNorth,
+        modifier = modifier
+            .size(62.dp)
+            .testTag("compass_button"),
+        shape = CircleShape,
+        color = ui.cardColor,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        shadowElevation = 6.dp
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.rotate(-bearing)) {
+            Canvas(modifier = Modifier.size(44.dp)) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val north = Path().apply {
+                    moveTo(cx, cy - 16.dp.toPx())
+                    lineTo(cx - 6.dp.toPx(), cy)
+                    lineTo(cx + 6.dp.toPx(), cy)
+                    close()
+                }
+                val south = Path().apply {
+                    moveTo(cx, cy + 16.dp.toPx())
+                    lineTo(cx - 6.dp.toPx(), cy)
+                    lineTo(cx + 6.dp.toPx(), cy)
+                    close()
+                }
+                drawPath(north, Color(0xFFEF4444))
+                drawPath(south, Color.White.copy(alpha = 0.7f))
+            }
+            Text(
+                "ش",
+                color = Color(0xFFEF4444),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun ZoomButtons(
+    is3d: Boolean,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+    onToggle3d: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SideBtn(Icons.Filled.Add, "تقريب", onZoomIn, tag = "zoom_in_btn")
+        SideBtn(Icons.Filled.Remove, "تبعيد", onZoomOut, tag = "zoom_out_btn")
+        SideBtn(Icons.Filled.ViewInAr, "3D", onToggle3d, active = is3d, tag = "tilt_3d_btn")
+    }
+}
+
+@Composable
+fun CoordsBadge(
+    lat: Double?,
+    lng: Double?,
+    onCopy: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (lat == null || lng == null) return
+    val ui by AppPrefs.ui.collectAsState()
+    val text = "${"%.5f".format(Locale.US, lat)}, ${"%.5f".format(Locale.US, lng)}"
+    Surface(
+        onClick = { onCopy(text) },
+        modifier = modifier.testTag("coords_badge"),
+        color = ui.cardColor,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(
+                "📍 $text",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun SpeedBadge(
+    state: SpeedUiState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (state.speed < 5 && state.camDist == null) return
+    val ui by AppPrefs.ui.collectAsState()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("speed_badge")
+    ) {
+        if (state.limit != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(Color.White, CircleShape)
+                    .padding(4.dp)
+                    .background(Color.White, CircleShape)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White,
+                    border = BorderStroke(5.dp, SayRed),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("${state.limit}", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+        Surface(
+            color = if (state.over) SayRed else ui.cardColor,
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text("${state.speed}", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                Text(
+                    if (state.camDist != null) "📷 ${state.camDist.roundToInt()} م" else "كم/س",
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun BackGuide(from: Pt, to: Pt) {
+    val d = GeoMath.meters(from.lat, from.lng, to.lat, to.lng)
+    val b = GeoMath.bearing(from.lat, from.lng, to.lat, to.lng)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            Icons.Filled.Navigation,
+            contentDescription = "اتجاه البداية",
+            tint = SayGreen,
+            modifier = Modifier
+                .size(38.dp)
+                .rotate(b.toFloat())
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            "نقطة البداية: ${GeoMath.fmtDist(d)}\nباتجاه ${GeoMath.dirName(b)} — اتبع الخط البرتقالي",
+            color = Color.White,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+private fun maneuverIcon(key: String): ImageVector = when (key) {
+    "left" -> Icons.Filled.TurnLeft
+    "right" -> Icons.Filled.TurnRight
+    "slight_left" -> Icons.Filled.TurnSlightLeft
+    "slight_right" -> Icons.Filled.TurnSlightRight
+    "sharp_left" -> Icons.Filled.TurnSharpLeft
+    "sharp_right" -> Icons.Filled.TurnSharpRight
+    "uturn" -> Icons.Filled.UTurnLeft
+    "roundabout" -> Icons.Filled.RoundaboutLeft
+    "arrive" -> Icons.Filled.Flag
+    else -> Icons.Filled.Straight
+}
+
+private fun etaText(r: NavRoute, remaining: Double): String {
+    val mins = (r.duration * (remaining / max(r.distance, 1.0)) / 60.0).roundToInt()
+    return if (mins < 60) "$mins د" else "${mins / 60} س ${mins % 60} د"
+}
+
+@Composable
+fun NavBanner(
+    nav: NavUiState,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val voiceOn by VoiceEngine.enabled.collectAsState()
+    if (nav.loading) {
+        GlassCard(modifier = modifier) {
+            Text("جاري حساب المسار…", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
+        return
+    }
+    val route = nav.route ?: return
+    val step = nav.next
+    GlassCard(modifier = modifier.testTag("nav_banner"), padding = PaddingValues(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                maneuverIcon(if (nav.arrived) "arrive" else (step?.icon ?: "straight")),
+                contentDescription = "التوجيه",
+                tint = SayGreen,
+                modifier = Modifier.size(42.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    if (nav.arrived) "وصلت إلى وجهتك ✅" else (step?.text ?: "استمر للأمام"),
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                if (!nav.arrived && step != null) {
+                    Text("بعد ${GeoMath.fmtDist(nav.toNext)}", color = Color.White.copy(alpha = 0.75f), fontSize = 15.sp)
+                }
+            }
+        }
+        if (nav.offRoute || nav.weak) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (nav.weak) "📡 إشارة الـ GPS ضعيفة — موقعك متوقّع مؤقتاً" else "↩️ خرجت عن المسار… نعيد الحساب",
+                color = SayAmber,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        HorizontalDivider(color = Color.White.copy(alpha = 0.2f), modifier = Modifier.padding(vertical = 8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${nav.dest?.name ?: ""}\nالمتبقي ${GeoMath.fmtDist(nav.remaining)} • ${etaText(route, nav.remaining)}",
+                color = Color.White.copy(alpha = 0.8f),
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = { VoiceEngine.toggle() }) {
+                Icon(
+                    if (voiceOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                    contentDescription = "صوت الملاحة",
+                    tint = Color.White.copy(alpha = 0.8f)
+                )
+            }
+            TextButton(onClick = onStop) {
+                Icon(Icons.Filled.Close, contentDescription = "إنهاء", tint = Color(0xFFF87171))
+                Spacer(Modifier.width(4.dp))
+                Text("إنهاء", color = Color(0xFFF87171))
+            }
+        }
+    }
+}
+
+@Composable
+fun IdentifyBubbleCard(
+    hits: List<IdentifyHit>,
+    loading: Boolean,
+    failed: Boolean,
+    onDetails: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ui by AppPrefs.ui.collectAsState()
+    val top = hits.firstOrNull()
+    val others = (hits.size - 1).coerceAtLeast(0)
+    Surface(
+        onClick = onDetails,
+        modifier = modifier
+            .widthIn(max = 310.dp)
+            .testTag("identify_bubble"),
+        shape = RoundedCornerShape(18.dp),
+        color = ui.cardColor,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        shadowElevation = 10.dp
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            if (top == null) {
+                if (loading) {
+                    CircularProgressIndicator(strokeWidth = 2.4.dp, color = Color.White, modifier = Modifier.size(20.dp))
+                } else {
+                    Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, tint = Color.White.copy(alpha = 0.7f))
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    when {
+                        loading -> "جاري التعرّف على المكان…"
+                        failed -> "ما قدرت أتعرّف (النت ضعيف) — اضغط للتفاصيل"
+                        else -> "ما لقيت شي مسجّل هنا — اضغط للتفاصيل"
+                    },
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(top.color, CircleShape)
+                ) {
+                    Icon(top.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(top.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (!top.sub.isNullOrBlank()) {
+                        Text(top.sub, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (others > 0 || loading) {
+                        Text(
+                            if (loading) "جاري البحث عن المزيد…" else "+ $others أشياء ثانية هنا",
+                            color = Color(0xFF93C5FD),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}

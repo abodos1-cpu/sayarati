@@ -1,0 +1,826 @@
+package com.example.sayarati.ui.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.location.LocationManager
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.data.CloudClient
+import com.example.sayarati.data.FileStore
+import com.example.sayarati.data.GeoAndRouting
+import com.example.sayarati.data.Keys
+import com.example.sayarati.data.MajorPoisRepo
+import com.example.sayarati.data.MapConfigState
+import com.example.sayarati.data.MapStyleEngine
+import com.example.sayarati.data.OsmNamesRepo
+import com.example.sayarati.data.SmartIdentify
+import com.example.sayarati.data.SpeedLookup
+import com.example.sayarati.data.TowersRepo
+import com.example.sayarati.model.AppMode
+import com.example.sayarati.model.FollowMode
+import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.IdentifyHit
+import com.example.sayarati.model.NavRoute
+import com.example.sayarati.model.NavStep
+import com.example.sayarati.model.Place
+import com.example.sayarati.model.Pt
+import com.example.sayarati.service.BleBeaconHelper
+import com.example.sayarati.service.CarTrackingService
+import com.example.sayarati.service.GnssMonitor
+import com.example.sayarati.service.GnssState
+import com.example.sayarati.service.VoiceEngine
+import com.example.sayarati.ui.map.SayMapController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class NavUiState(
+    val route: NavRoute? = null,
+    val dest: Place? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val arrived: Boolean = false,
+    val weak: Boolean = false,
+    val offRoute: Boolean = false,
+    val next: NavStep? = null,
+    val toNext: Double = 0.0,
+    val remaining: Double = 0.0
+) {
+    val active: Boolean get() = route != null
+}
+
+data class IdentifyUiState(
+    val visible: Boolean = false,
+    val lat: Double? = null,
+    val lng: Double? = null,
+    val hits: List<IdentifyHit> = emptyList(),
+    val loading: Boolean = false,
+    val failed: Boolean = false
+)
+
+data class SpeedUiState(
+    val speed: Int = 0,
+    val limit: Int? = null,
+    val fallback: Int = 140,
+    val over: Boolean = false,
+    val camDist: Double? = null
+)
+
+data class PhoneUiState(
+    val paired: Boolean = false,
+    val carId: String = "",
+    val carName: String = "سيارتي",
+    val car: Pt? = null,
+    val up: Long = 0L,
+    val source: String = "net",
+    val guard: Pt? = null,
+    val alarm: Boolean = false,
+    val btScanning: Boolean = false
+)
+
+class SayaratiViewModel(application: Application) : AndroidViewModel(application) {
+    val mapController = SayMapController()
+    val gnssMonitor = GnssMonitor(application)
+    private val ble = BleBeaconHelper(application)
+
+    private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toast: SharedFlow<String> = _toast.asSharedFlow()
+
+    private val _styleJson = MutableStateFlow<String?>(null)
+    val styleJson: StateFlow<String?> = _styleJson.asStateFlow()
+
+    private val _followMode = MutableStateFlow(FollowMode.values()[AppPrefs.followModeIndex])
+    val followMode: StateFlow<FollowMode> = _followMode.asStateFlow()
+    private var lastActiveFollow: FollowMode = FollowMode.values()[AppPrefs.followModeIndex]
+
+    private val _nav = MutableStateFlow(NavUiState())
+    val nav: StateFlow<NavUiState> = _nav.asStateFlow()
+
+    private val _identify = MutableStateFlow(IdentifyUiState())
+    val identify: StateFlow<IdentifyUiState> = _identify.asStateFlow()
+
+    private val _speed = MutableStateFlow(SpeedUiState(fallback = AppPrefs.speedFallback))
+    val speed: StateFlow<SpeedUiState> = _speed.asStateFlow()
+
+    private val _backMode = MutableStateFlow(false)
+    val backMode: StateFlow<Boolean> = _backMode.asStateFlow()
+
+    private val _trail = MutableStateFlow<List<Pt>>(emptyList())
+    val trail: StateFlow<List<Pt>> = _trail.asStateFlow()
+
+    private val _tripStart = MutableStateFlow<Pt?>(null)
+    val tripStart: StateFlow<Pt?> = _tripStart.asStateFlow()
+
+    private val _phone = MutableStateFlow(PhoneUiState())
+    val phone: StateFlow<PhoneUiState> = _phone.asStateFlow()
+
+    val gnssState: StateFlow<GnssState> = gnssMonitor.state
+    val mapConfig: StateFlow<MapConfigState> = MapStyleEngine.config
+
+    private var navIdx = 0
+    private var offCount = 0
+    private var lastRerouteAt = 0L
+    private val spokenKeys = mutableSetOf<String>()
+    private var resumeFollowJob: Job? = null
+    private var identifyJob: Job? = null
+    private var identifyHideJob: Job? = null
+    private var idleJob: Job? = null
+    private var phonePollJob: Job? = null
+    private var carLoopJob: Job? = null
+    private var btScanTimeoutJob: Job? = null
+    private var phoneCloud: CloudClient? = null
+    private var phoneFirstCentered = false
+    private var lastStyleKey = ""
+    private var lastSpeedFetchAt = 0L
+    private var lastSpeedLat = 0.0
+    private var lastSpeedLng = 0.0
+    private var speedCams: List<Pair<Double, Double>> = emptyList()
+    private val warnedCams = mutableSetOf<String>()
+    private var lastSpeedAlertAt = 0L
+    private var lastMsg: String? = null
+
+    init {
+        // Observe style changes
+        viewModelScope.launch {
+            MapStyleEngine.config.collect { cfg ->
+                if (cfg.styleKey != lastStyleKey) {
+                    lastStyleKey = cfg.styleKey
+                    val resolved = MapStyleEngine.resolveStyle(cfg)
+                    _styleJson.value = resolved
+                } else {
+                    redrawOverlays()
+                }
+            }
+        }
+        // Observe CarIcon config changes
+        viewModelScope.launch {
+            AppPrefs.carIcon.collect { cfg ->
+                mapController.redrawCar(cfg)
+            }
+        }
+        // Observe tracking status in Car mode
+        viewModelScope.launch {
+            CarTrackingService.status.collect { st ->
+                if (AppPrefs.mode.value == AppMode.CAR && st.pos != null) {
+                    applyCarFix(st.pos.lat, st.pos.lng, st.pos)
+                    updateSpeed(st.pos.lat, st.pos.lng, st.pos.spd)
+                }
+            }
+        }
+        // Restore Phone pairing if saved
+        AppPrefs.pairJson?.let { applyPairJson(it, silent = true) }
+    }
+
+    fun emitToast(msg: String) {
+        _toast.tryEmit(msg)
+    }
+
+    fun activeCloud(): CloudClient? {
+        return when (AppPrefs.mode.value) {
+            AppMode.CAR -> {
+                val id = AppPrefs.carId
+                val db = Keys.firebaseUrl
+                if (id.isNotEmpty() && Keys.isSet(db)) CloudClient(db, id) else null
+            }
+            AppMode.PHONE -> phoneCloud
+            AppMode.PICKER -> null
+        }
+    }
+
+    fun startCarMode() {
+        CarTrackingService.start(getApplication())
+        carLoopJob?.cancel()
+        carLoopJob = viewModelScope.launch {
+            var tick = 0
+            while (isActive) {
+                loadLocalTrail()
+                if (tick % 3 == 0) syncNow()
+                tick++
+                delay(10_000L)
+            }
+        }
+        // Dead reckoning watchdog (1s)
+        viewModelScope.launch {
+            while (isActive) {
+                delay(1000L)
+                if (AppPrefs.mode.value == AppMode.CAR) deadReckon()
+            }
+        }
+    }
+
+    private fun deadReckon() {
+        val p = CarTrackingService.status.value.pos ?: return
+        val age = (System.currentTimeMillis() - p.t) / 1000.0
+        if (age < 3.5) {
+            if (_nav.value.weak) _nav.value = _nav.value.copy(weak = false)
+            return
+        }
+        if (age > 25.0 || p.spd < 12) {
+            if (_nav.value.weak && age > 25.0) _nav.value = _nav.value.copy(weak = false)
+            return
+        }
+        val h = if (p.hdg >= 0) p.hdg.toDouble() else mapController.heading
+        val (la, lo) = GeoMath.movePoint(p.lat, p.lng, h, (p.spd / 3.6) * age)
+        if (!_nav.value.weak) _nav.value = _nav.value.copy(weak = true)
+        applyCarFix(la, lo, p)
+    }
+
+    private fun applyCarFix(lat: Double, lng: Double, src: Pt) {
+        val moving = src.spd >= 3
+        mapController.updateCar(lat, lng, "#2563EB", hdg = src.hdg, moving = moving)
+        if (_nav.value.active) updateNavProgress(lat, lng, src.acc)
+        mapController.followUpdate(
+            mode = _followMode.value,
+            lat = lat,
+            lng = lng,
+            heading = if (src.hdg >= 0) src.hdg.toDouble() else mapController.heading,
+            speed = src.spd,
+            toNext = if (_nav.value.active) _nav.value.toNext else null,
+            navActive = _nav.value.active
+        )
+    }
+
+    fun loadLocalTrail() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val startT = AppPrefs.tripStartMs
+            val all = FileStore.readAll(CarTrackingService.TRAIL_FILE)
+                .map { Pt.fromJson(it) }
+                .filter { it.t >= startT }
+            withContext(Dispatchers.Main) {
+                _trail.value = all
+                _tripStart.value = all.firstOrNull()
+                if (MapStyleEngine.config.value.has("trail")) {
+                    mapController.updateTrail(all)
+                } else {
+                    mapController.updateTrail(emptyList())
+                }
+                if (_backMode.value) mapController.updateStart(_tripStart.value)
+            }
+        }
+    }
+
+    fun startNewTrip() {
+        AppPrefs.tripStartMs = System.currentTimeMillis()
+        loadLocalTrail()
+        emitToast("بدأت طلعة جديدة ✅")
+    }
+
+    fun toggleBackMode() {
+        val next = !_backMode.value
+        _backMode.value = next
+        mapController.updateStart(if (next) _tripStart.value else null)
+        if (next && _tripStart.value == null) {
+            emitToast("ما فيه مسار مسجل للحين — امشِ شوي وبيتسجل تلقائياً")
+        }
+    }
+
+    // ---- Phone Mode Pairing & Polling ----
+    fun applyPairJson(raw: String, silent: Boolean = false): Boolean {
+        return runCatching {
+            val obj = JSONObject(raw)
+            val id = obj.getString("id")
+            if (id.isBlank()) return false
+            val name = obj.optString("n", "سيارتي").ifBlank { "سيارتي" }
+            val db = obj.optString("db").ifBlank { Keys.firebaseUrl }
+            AppPrefs.pairJson = raw
+            phoneCloud = if (Keys.isSet(db)) CloudClient(db, id) else null
+            _phone.value = _phone.value.copy(paired = true, carId = id, carName = name)
+            phoneFirstCentered = false
+            startPhonePolling()
+            if (!silent) emitToast("تم الربط بـ «$name» ✅")
+            true
+        }.getOrElse {
+            if (!silent) emitToast("الرمز غير صحيح")
+            false
+        }
+    }
+
+    private fun startPhonePolling() {
+        phonePollJob?.cancel()
+        phonePollJob = viewModelScope.launch {
+            var tick = 0
+            while (isActive) {
+                pollRemoteCar()
+                if (tick % 4 == 0) syncNow()
+                tick++
+                delay(5000L)
+            }
+        }
+    }
+
+    private suspend fun pollRemoteCar() {
+        val d = phoneCloud?.getLast() ?: return
+        val p = Pt.fromJson(d)
+        val cur = _phone.value
+        if (cur.car != null && cur.source == "bt" && cur.car.t > p.t) return
+        val up = d.optLong("up", p.t)
+        updatePhoneCar(p, up, "net")
+    }
+
+    private fun updatePhoneCar(p: Pt, up: Long, src: String) {
+        val cur = _phone.value
+        val triggered = cur.alarm || (cur.guard != null && cur.guard.distanceTo(p) > 100.0)
+        _phone.value = cur.copy(car = p, up = up, source = src, alarm = triggered)
+        drawPhoneCar()
+    }
+
+    private fun drawPhoneCar() {
+        val st = _phone.value
+        val car = st.car ?: return
+        val fresh = System.currentTimeMillis() - st.up < 3 * 60 * 1000L
+        val moving = fresh && car.spd > 3
+        val color = when {
+            st.source == "bt" -> "#3B82F6"
+            moving -> "#22C55E"
+            fresh -> "#F59E0B"
+            else -> "#64748B"
+        }
+        mapController.updateCar(car.lat, car.lng, color, hdg = car.hdg, moving = moving)
+        if (!phoneFirstCentered) {
+            phoneFirstCentered = true
+            mapController.goTo(car.lat, car.lng, 16.0)
+        }
+    }
+
+    fun togglePhoneGuard() {
+        val cur = _phone.value
+        _phone.value = cur.copy(guard = if (cur.guard == null) cur.car else null, alarm = false)
+    }
+
+    fun toggleBleScan() {
+        val cur = _phone.value
+        if (cur.btScanning) {
+            ble.stopScan()
+            btScanTimeoutJob?.cancel()
+            _phone.value = cur.copy(btScanning = false)
+            return
+        }
+        val err = ble.startScan(cur.carId) { lat, lng, rssi ->
+            val now = System.currentTimeMillis()
+            val p = Pt(lat, lng, now, spd = _phone.value.car?.spd ?: 0)
+            viewModelScope.launch(Dispatchers.Main) {
+                updatePhoneCar(p, now, "bt")
+                emitToast("📶 لقينا سيارتك! قوة الإشارة $rssi — كل ما زادت قربت")
+            }
+        }
+        if (err != null) {
+            emitToast(err)
+            return
+        }
+        _phone.value = cur.copy(btScanning = true)
+        btScanTimeoutJob?.cancel()
+        btScanTimeoutJob = viewModelScope.launch {
+            delay(30_000L)
+            ble.stopScan()
+            _phone.value = _phone.value.copy(btScanning = false)
+        }
+    }
+
+    fun findCar() {
+        val car = _phone.value.car
+        if (car != null) mapController.goTo(car.lat, car.lng, 17.0)
+        else emitToast("ننتظر موقع السيارة…")
+    }
+
+    // ---- Sync & Pins ----
+    fun syncNow(showSuccess: Boolean = false) {
+        viewModelScope.launch {
+            val c = activeCloud()
+            if (c == null) {
+                if (showSuccess) emitToast("اربط الجوال بالسيارة أو أضف رابط Firebase أول")
+                return@launch
+            }
+            val changed = AppPrefs.syncPinsAndLook(c)
+            if (changed) redrawOverlays()
+            if (showSuccess) emitToast("تمت المزامنة ✅")
+        }
+    }
+
+    fun pushLookToCloud() {
+        viewModelScope.launch { AppPrefs.pushLook(activeCloud()) }
+    }
+
+    fun addPin(name: String, lat: Double, lng: Double, icon: String) {
+        AppPrefs.addPin(name, lat, lng, icon)
+        MapStyleEngine.setOverlay("pins", true)
+        mapController.updatePins(AppPrefs.pins.value)
+        syncNow()
+        emitToast("انحفظ «$name» ✅")
+    }
+
+    fun updatePinIcon(id: String, icon: String) {
+        AppPrefs.updatePinIcon(id, icon)
+        mapController.updatePins(AppPrefs.pins.value)
+        syncNow()
+    }
+
+    fun removePin(id: String) {
+        AppPrefs.removePin(id)
+        mapController.updatePins(AppPrefs.pins.value)
+        syncNow()
+    }
+
+    // ---- Map Overlays & Idle Refresh ----
+    fun redrawOverlays() {
+        val cfg = MapStyleEngine.config.value
+        val mode = AppPrefs.mode.value
+        viewModelScope.launch {
+            if (mode == AppMode.CAR) {
+                loadLocalTrail()
+                CarTrackingService.status.value.pos?.let {
+                    mapController.updateCar(it.lat, it.lng, "#2563EB", hdg = it.hdg, moving = it.spd >= 3)
+                }
+                if (_backMode.value) mapController.updateStart(_tripStart.value)
+            } else if (mode == AppMode.PHONE) {
+                if (cfg.has("trail")) {
+                    val remoteTrail = phoneCloud?.getTrail(24L * 3600L * 1000L) ?: emptyList()
+                    mapController.updateTrail(remoteTrail, color = "#3B82F6")
+                } else {
+                    mapController.updateTrail(emptyList())
+                }
+                drawPhoneCar()
+            }
+            mapController.updatePins(if (cfg.has("pins")) AppPrefs.pins.value else emptyList())
+            mapController.updateTracks(cfg.has("tracks"))
+            if (cfg.has("towers")) refreshTowers() else mapController.updateTowers(emptyList())
+            if (cfg.has("names")) refreshNames(fetch = false) else mapController.updateNames(emptyList())
+            if (cfg.has("nolabels")) mapController.updateMajorPois(emptyList()) else refreshMajor(fetch = false)
+        }
+    }
+
+    fun onMapIdle() {
+        idleJob?.cancel()
+        idleJob = viewModelScope.launch {
+            delay(800L)
+            val cfg = MapStyleEngine.config.value
+            if (cfg.has("towers")) refreshTowers()
+            if (!cfg.has("nolabels")) refreshMajor(fetch = true)
+            if (cfg.has("names")) {
+                val msg = refreshNames(fetch = true)
+                if (msg != null && msg != lastMsg) {
+                    lastMsg = msg
+                    emitToast(msg)
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshTowers() {
+        if (!TowersRepo.isDownloaded()) return
+        val cam = mapController.camera.value
+        val list = TowersRepo.around(cam.lat, cam.lng, 25.0)
+        mapController.updateTowers(list)
+    }
+
+    suspend fun refreshNames(fetch: Boolean): String? {
+        val bounds = mapController.visibleBounds() ?: return null
+        val zoom = mapController.camera.value.zoom
+        val s = bounds.latitudeSouth; val w = bounds.longitudeWest
+        val n = bounds.latitudeNorth; val e = bounds.longitudeEast
+        if (zoom < 8.5) {
+            mapController.updateNames(OsmNamesRepo.inBounds(s, w, n, e, limit = 250))
+            return null
+        }
+        val msg = if (fetch) OsmNamesRepo.ensure(s, w, n, e) else null
+        mapController.updateNames(OsmNamesRepo.inBounds(s, w, n, e))
+        return msg
+    }
+
+    private suspend fun refreshMajor(fetch: Boolean) {
+        val zoom = mapController.camera.value.zoom
+        if (zoom < 8.0 || zoom > 12.6) return
+        val bounds = mapController.visibleBounds() ?: return
+        val s = bounds.latitudeSouth; val w = bounds.longitudeWest
+        val n = bounds.latitudeNorth; val e = bounds.longitudeEast
+        if (fetch) MajorPoisRepo.ensure(s, w, n, e)
+        mapController.updateMajorPois(MajorPoisRepo.inBounds(s, w, n, e))
+    }
+
+    fun downloadTowers() {
+        viewModelScope.launch {
+            emitToast("جاري تنزيل الأبراج… ممكن ياخذ دقيقة")
+            val r = TowersRepo.download()
+            emitToast(r)
+            if (TowersRepo.isDownloaded()) {
+                MapStyleEngine.setOverlay("towers", true)
+                refreshTowers()
+            } else {
+                MapStyleEngine.setOverlay("towers", false)
+            }
+        }
+    }
+
+    fun findNearestTower() {
+        viewModelScope.launch {
+            val pos = currentUserOrigin()
+            if (pos == null) {
+                emitToast("ننتظر إشارة الـ GPS")
+                return@launch
+            }
+            if (!TowersRepo.isDownloaded()) {
+                if (!Keys.isSet(Keys.openCellId)) {
+                    emitToast("أضف مفتاح OpenCelliD من المزيد ← المفاتيح والإعدادات أول")
+                } else {
+                    downloadTowers()
+                }
+                return@launch
+            }
+            val t = TowersRepo.nearest(pos.first, pos.second)
+            if (t == null) {
+                emitToast("ما فيه أبراج معروفة قريبة")
+                return@launch
+            }
+            val d = GeoMath.meters(pos.first, pos.second, t.lat, t.lng)
+            val b = GeoMath.bearing(pos.first, pos.second, t.lat, t.lng)
+            pauseFollow()
+            MapStyleEngine.setOverlay("towers", true)
+            mapController.goTo(t.lat, t.lng, 13.0)
+            emitToast("📡 أقرب برج: ${t.operator} ${t.gen} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)} (تقديري)")
+        }
+    }
+
+    // ---- Follow Camera ----
+    fun pauseFollow() {
+        if (_followMode.value == FollowMode.FREE) return
+        _followMode.value = FollowMode.FREE
+        resumeFollowJob?.cancel()
+        if (_nav.value.active) {
+            resumeFollowJob = viewModelScope.launch {
+                delay(12_000L)
+                if (_nav.value.active) engageFollow()
+            }
+        }
+    }
+
+    fun engageFollow() {
+        resumeFollowJob?.cancel()
+        if (_followMode.value == FollowMode.FREE) {
+            _followMode.value = lastActiveFollow
+        }
+    }
+
+    fun cycleFollow() {
+        resumeFollowJob?.cancel()
+        if (_followMode.value == FollowMode.FREE) {
+            engageFollow()
+            locateMe()
+            emitToast("✅ ${_followMode.value.label}")
+            return
+        }
+        val next = when (_followMode.value) {
+            FollowMode.FIXED -> FollowMode.AUTO
+            FollowMode.AUTO -> FollowMode.HEADING
+            FollowMode.HEADING -> FollowMode.FREE
+            FollowMode.FREE -> lastActiveFollow
+        }
+        if (next != FollowMode.FREE) {
+            lastActiveFollow = next
+            AppPrefs.followModeIndex = next.ordinal
+        }
+        _followMode.value = next
+        emitToast(if (next != FollowMode.FREE) "✅ ${next.label}" else "⏸️ بدون متابعة — الخريطة حرّة")
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    fun currentUserOrigin(): Pair<Double, Double>? {
+        if (AppPrefs.mode.value == AppMode.CAR) {
+            CarTrackingService.status.value.pos?.let { return it.lat to it.lng }
+        }
+        val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val best = runCatching {
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .mapNotNull { lm?.getLastKnownLocation(it) }
+                .maxByOrNull { it.time }
+        }.getOrNull()
+        if (best != null) return best.latitude to best.longitude
+        val cam = mapController.camera.value
+        return cam.lat to cam.lng
+    }
+
+    fun locateMe() {
+        engageFollow()
+        val pt = currentUserOrigin()
+        if (pt != null) {
+            mapController.goTo(pt.first, pt.second, 16.0)
+        } else {
+            emitToast("ما قدرنا نحدد موقعك — فعّل الـ GPS")
+        }
+    }
+
+    // ---- Smart Tap Identify ----
+    fun onMapTap(lat: Double, lng: Double) {
+        identifyJob?.cancel()
+        identifyHideJob?.cancel()
+        mapController.updatePicked(lat, lng)
+        val zoom = mapController.camera.value.zoom
+        val cfg = MapStyleEngine.config.value
+        val carPt = if (AppPrefs.mode.value == AppMode.CAR) CarTrackingService.status.value.pos else _phone.value.car
+
+        _identify.value = IdentifyUiState(visible = true, lat = lat, lng = lng, loading = true)
+        identifyJob = viewModelScope.launch {
+            val local = SmartIdentify.identifyLocal(
+                lat, lng, zoom,
+                pins = if (cfg.has("pins")) AppPrefs.pins.value else emptyList(),
+                towers = cfg.has("towers"),
+                carLat = carPt?.lat,
+                carLng = carPt?.lng
+            )
+            _identify.value = _identify.value.copy(hits = local)
+
+            val remote = SmartIdentify.identifyRemote(lat, lng, zoom)
+            val all = buildList {
+                addAll(local)
+                if (remote != null) addAll(remote)
+            }.sortedBy { it.score }.distinctBy { "${it.title}|${it.sub}" }
+
+            _identify.value = _identify.value.copy(
+                hits = all,
+                loading = false,
+                failed = remote == null
+            )
+            val secs = if (_followMode.value != FollowMode.FREE) 7000L else 12000L
+            identifyHideJob = viewModelScope.launch {
+                delay(secs)
+                clearIdentify()
+            }
+        }
+    }
+
+    fun clearIdentify() {
+        identifyJob?.cancel()
+        identifyHideJob?.cancel()
+        if (_identify.value.visible) {
+            _identify.value = IdentifyUiState()
+            mapController.updatePicked(null, null)
+        }
+    }
+
+    // ---- Turn-by-Turn Navigation ----
+    fun startNavigation(lat: Double, lng: Double, name: String) {
+        val origin = currentUserOrigin()
+        if (origin == null) {
+            emitToast("ننتظر إشارة الـ GPS عشان نبدأ الملاحة")
+            return
+        }
+        viewModelScope.launch {
+            _nav.value = NavUiState(loading = true)
+            val dest = Place(name, "", lat, lng)
+            val r = GeoAndRouting.route(origin.first, origin.second, lat, lng)
+            if (r == null) {
+                _nav.value = NavUiState(error = "تعذّر حساب المسار — تأكد من النت")
+                emitToast("تعذّر حساب المسار — تأكد من النت، أو إن المكان على طريق يوصل له بالسيارة")
+                return@launch
+            }
+            val extended = extendOffroadEnd(r, dest)
+            navIdx = 0; offCount = 0; spokenKeys.clear()
+            lastRerouteAt = System.currentTimeMillis()
+            _nav.value = NavUiState(route = extended, dest = dest, remaining = extended.distance)
+            VoiceEngine.say("بدأت الملاحة")
+            mapController.updateRoute(extended.pts)
+            mapController.fitRoute(extended.pts)
+            engageFollow()
+            updateNavProgress(origin.first, origin.second, 0)
+        }
+    }
+
+    private fun extendOffroadEnd(r: NavRoute, to: Place): NavRoute {
+        val last = r.pts.last()
+        val d = GeoMath.meters(last.first, last.second, to.lat, to.lng)
+        if (d < 60.0) return r
+        return NavRoute(r.pts + (to.lat to to.lng), r.cum + (r.cum.last() + d), r.steps, r.distance + d, r.duration + d / 8.0)
+    }
+
+    private fun updateNavProgress(lat: Double, lng: Double, acc: Int) {
+        val st = _nav.value
+        val r = st.route ?: return
+        val n = r.pts.size
+        var best = Double.POSITIVE_INFINITY
+        var bj = navIdx
+        fun scan(from: Int, to: Int) {
+            for (j in from..to) {
+                val d = GeoMath.segDist(lat, lng, r.pts[j], r.pts[j + 1])
+                if (d < best) { best = d; bj = j }
+            }
+        }
+        scan(max(0, navIdx - 3), min(n - 2, navIdx + 150))
+        val limit = max(130.0, acc * 2.5)
+        if (best > limit) scan(0, n - 2)
+        if (best > limit) {
+            offCount++
+            _nav.value = st.copy(offRoute = true)
+            if (offCount >= 3) {
+                offCount = 0
+                reroute(lat, lng)
+            }
+            return
+        }
+        offCount = 0
+        navIdx = bj
+        val v = r.pts[bj + 1]
+        val toV = GeoMath.meters(lat, lng, v.first, v.second)
+        val remaining = (r.cum[n - 1] - r.cum[bj + 1] + toV).coerceAtLeast(0.0)
+        var nextStep: NavStep? = null
+        var toNext = 0.0
+        for (s in r.steps) {
+            if (s.vi > bj) {
+                nextStep = s
+                toNext = (r.cum[s.vi] - r.cum[bj + 1] + toV).coerceAtLeast(0.0)
+                break
+            }
+        }
+        val arrived = remaining < 40.0
+        if (arrived && !st.arrived) VoiceEngine.say("وصلت إلى وجهتك")
+        if (nextStep != null && !arrived) {
+            for (th in listOf(1000, 300, 80)) {
+                if (toNext <= th && toNext > th * 0.4) {
+                    val key = "${nextStep.vi}_$th"
+                    if (spokenKeys.add(key)) {
+                        VoiceEngine.say(if (th == 80) nextStep.text else "بعد ${if (th == 1000) "كيلو" else "$th متر"}، ${nextStep.text}")
+                    }
+                    break
+                }
+            }
+        }
+        _nav.value = st.copy(offRoute = false, arrived = arrived, next = nextStep, toNext = toNext, remaining = remaining)
+    }
+
+    private fun reroute(lat: Double, lng: Double) {
+        val dest = _nav.value.dest ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastRerouteAt < 15_000L) return
+        lastRerouteAt = now
+        viewModelScope.launch {
+            val r = GeoAndRouting.route(lat, lng, dest.lat, dest.lng) ?: return@launch
+            if (!_nav.value.active) return@launch
+            val extended = extendOffroadEnd(r, dest)
+            navIdx = 0
+            _nav.value = _nav.value.copy(route = extended, offRoute = false)
+            mapController.updateRoute(extended.pts)
+            updateNavProgress(lat, lng, 0)
+        }
+    }
+
+    fun stopNavigation() {
+        _nav.value = NavUiState()
+        mapController.updateRoute(null)
+    }
+
+    // ---- Speed & Saher Guard ----
+    fun updateSpeedFallback(v: Int) {
+        AppPrefs.speedFallback = v
+        _speed.value = _speed.value.copy(fallback = AppPrefs.speedFallback)
+    }
+
+    private fun updateSpeed(lat: Double, lng: Double, kmh: Int) {
+        val now = System.currentTimeMillis()
+        val moved = if (lastSpeedLat == 0.0) 9999.0 else GeoMath.meters(lat, lng, lastSpeedLat, lastSpeedLng)
+        if (kmh >= 5 && now - lastSpeedFetchAt > 20_000L && (moved >= 150.0 || now - lastSpeedFetchAt > 90_000L)) {
+            lastSpeedFetchAt = now; lastSpeedLat = lat; lastSpeedLng = lng
+            viewModelScope.launch {
+                val res = SpeedLookup.query(lat, lng) ?: return@launch
+                speedCams = res.cameras
+                _speed.value = _speed.value.copy(limit = res.limit)
+            }
+        }
+        var nearestCam: Double? = null
+        var cid: String? = null
+        for (c in speedCams) {
+            val d = GeoMath.meters(lat, lng, c.first, c.second)
+            if (d < 500.0 && (nearestCam == null || d < nearestCam)) {
+                nearestCam = d
+                cid = "${c.first},${c.second}"
+            }
+        }
+        if (nearestCam != null && cid != null && kmh > 20 && warnedCams.add(cid)) {
+            VoiceEngine.say("انتبه، كاميرا مراقبة السرعة أمامك بعد ${(nearestCam / 50.0).roundToInt() * 50} متر")
+        }
+        val cur = _speed.value
+        val lim = cur.limit ?: cur.fallback
+        val over = kmh > lim + (if (cur.limit != null) 3 else 0)
+        if (over && now - lastSpeedAlertAt > 12_000L) {
+            lastSpeedAlertAt = now
+            VoiceEngine.say(if (cur.limit != null) "انتبه، تجاوزت السرعة المسموحة ${cur.limit}" else "انتبه، سرعتك عالية")
+        }
+        _speed.value = cur.copy(speed = kmh, over = over, camDist = nearestCam)
+    }
+
+    override fun onCleared() {
+        ble.stopScan()
+        gnssMonitor.stop()
+        super.onCleared()
+    }
+}

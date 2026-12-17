@@ -1,0 +1,942 @@
+package com.example.sayarati.data
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AddRoad
+import androidx.compose.material.icons.filled.Apartment
+import androidx.compose.material.icons.filled.Atm
+import androidx.compose.material.icons.filled.Attractions
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.Construction
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.EvStation
+import androidx.compose.material.icons.filled.Fence
+import androidx.compose.material.icons.filled.Flight
+import androidx.compose.material.icons.filled.HolidayVillage
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Landscape
+import androidx.compose.material.icons.filled.LocalCafe
+import androidx.compose.material.icons.filled.LocalGasStation
+import androidx.compose.material.icons.filled.LocalHospital
+import androidx.compose.material.icons.filled.LocalParking
+import androidx.compose.material.icons.filled.LocalPharmacy
+import androidx.compose.material.icons.filled.LocalPolice
+import androidx.compose.material.icons.filled.Mosque
+import androidx.compose.material.icons.filled.Park
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.Traffic
+import androidx.compose.material.icons.filled.Train
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Water
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.Wc
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.IdentifyHit
+import com.example.sayarati.model.MajorPoi
+import com.example.sayarati.model.NamedPlace
+import com.example.sayarati.model.NavRoute
+import com.example.sayarati.model.NavStep
+import com.example.sayarati.model.NearbyCat
+import com.example.sayarati.model.Pin
+import com.example.sayarati.model.Place
+import com.example.sayarati.model.Tower
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.zip.GZIPInputStream
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+private fun httpGet(url: String): String? = runCatching {
+    val req = Request.Builder().url(url).header("User-Agent", HttpShared.USER_AGENT).build()
+    HttpShared.client.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
+}.getOrNull()
+
+private fun httpPostOverpass(query: String, endpoints: List<String> = listOf(
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter"
+)): JSONObject? {
+    for (ep in endpoints) {
+        val body = FormBody.Builder().add("data", query).build()
+        val req = Request.Builder().url(ep).post(body).header("User-Agent", HttpShared.USER_AGENT).build()
+        val json = runCatching {
+            HttpShared.client.newCall(req).execute().use { r ->
+                if (r.isSuccessful) r.body?.string()?.let { JSONObject(it) } else null
+            }
+        }.getOrNull()
+        if (json != null) return json
+    }
+    return null
+}
+
+/** Geocoding search (Photon + Nominatim + optional MapTiler) + Nearby Overpass + OSRM routing */
+object GeoAndRouting {
+    suspend fun search(q: String, lat: Double? = null, lng: Double? = null): List<Place> = withContext(Dispatchers.IO) {
+        val queries = linkedSetOf(q)
+        val stripped = q.replaceFirst(Regex("^\\s*(حي|حى|مدينة|شارع)\\s+"), "")
+        if (stripped != q && stripped.isNotEmpty()) queries.add(stripped)
+
+        val all = coroutineScope {
+            queries.flatMap { term ->
+                buildList {
+                    add(async { runCatching { searchPhoton(term, lat, lng) }.getOrDefault(emptyList()) })
+                    add(async { runCatching { searchNominatim(term) }.getOrDefault(emptyList()) })
+                    if (Keys.isSet(Keys.mapTiler)) {
+                        add(async { runCatching { searchMapTiler(term, lat, lng) }.getOrDefault(emptyList()) })
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<Place>()
+        for (p in all) {
+            val k = "${p.name}|${"%.2f".format(Locale.US, p.lat)}|${"%.2f".format(Locale.US, p.lng)}"
+            if (seen.add(k)) out.add(p)
+        }
+        if (lat != null && lng != null) {
+            out.sortBy { GeoMath.meters(lat, lng, it.lat, it.lng) }
+        }
+        out.take(15)
+    }
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    private fun searchPhoton(q: String, lat: Double?, lng: Double?): List<Place> {
+        val ll = if (lat != null && lng != null) "&lat=$lat&lon=$lng" else ""
+        val txt = httpGet("https://photon.komoot.io/api/?q=${enc(q)}&limit=10&bbox=34.4,16.2,55.8,32.3$ll") ?: return emptyList()
+        val feats = JSONObject(txt).optJSONArray("features") ?: return emptyList()
+        val out = mutableListOf<Place>()
+        for (i in 0 until feats.length()) {
+            val f = feats.getJSONObject(i)
+            val p = f.optJSONObject("properties") ?: continue
+            val c = f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+            if (c.length() < 2) continue
+            val name = p.optString("name").ifEmpty { p.optString("street") }
+            if (name.isEmpty()) continue
+            val sub = listOf("street", "district", "city", "state")
+                .map { p.optString(it) }
+                .filter { it.isNotEmpty() && it != name }
+                .joinToString("، ")
+            out.add(Place(name, sub, c.getDouble(1), c.getDouble(0)))
+        }
+        return out
+    }
+
+    private fun searchNominatim(q: String): List<Place> {
+        val txt = httpGet(
+            "https://nominatim.openstreetmap.org/search?q=${enc(q)}&format=jsonv2&accept-language=ar&countrycodes=sa&addressdetails=1&limit=10"
+        ) ?: return emptyList()
+        val arr = JSONArray(txt)
+        val out = mutableListOf<Place>()
+        for (i in 0 until arr.length()) {
+            val m = arr.getJSONObject(i)
+            val a = m.optJSONObject("address") ?: JSONObject()
+            val name = m.optString("name").ifEmpty { m.optString("display_name").substringBefore("،") }
+            if (name.isEmpty()) continue
+            val sub = listOf(
+                a.optString("suburb").ifEmpty { a.optString("neighbourhood") },
+                a.optString("city").ifEmpty { a.optString("town").ifEmpty { a.optString("village") } },
+                a.optString("state")
+            ).filter { it.isNotEmpty() && it != name }.joinToString("، ")
+            val la = m.optString("lat").toDoubleOrNull() ?: continue
+            val lo = m.optString("lon").toDoubleOrNull() ?: continue
+            out.add(Place(name, sub, la, lo))
+        }
+        return out
+    }
+
+    private fun searchMapTiler(q: String, lat: Double?, lng: Double?): List<Place> {
+        val prox = if (lat != null && lng != null) "&proximity=$lng,$lat" else ""
+        val txt = httpGet("https://api.maptiler.com/geocoding/${enc(q)}.json?key=${Keys.mapTiler}&language=ar&country=sa&limit=8$prox")
+            ?: return emptyList()
+        val feats = JSONObject(txt).optJSONArray("features") ?: return emptyList()
+        val out = mutableListOf<Place>()
+        for (i in 0 until feats.length()) {
+            val f = feats.getJSONObject(i)
+            val c = f.optJSONArray("center") ?: f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+            if (c.length() < 2) continue
+            val name = f.optString("text")
+            if (name.isEmpty()) continue
+            val pn = f.optString("place_name")
+            val sub = if (pn.startsWith(name)) pn.removePrefix(name).replaceFirst(Regex("^[,،\\s]+"), "") else pn
+            out.add(Place(name, sub, c.getDouble(1), c.getDouble(0)))
+        }
+        return out
+    }
+
+    suspend fun findNearby(cat: NearbyCat, lat: Double, lng: Double): List<Place> = withContext(Dispatchers.IO) {
+        for (radius in listOf(3000, 10000, 30000)) {
+            val q = "[out:json][timeout:25];nwr(around:$radius,$lat,$lng)${cat.filter};out center 60;"
+            val json = httpPostOverpass(q) ?: throw RuntimeException("overpass error")
+            val els = json.optJSONArray("elements") ?: continue
+            val out = mutableListOf<Place>()
+            for (i in 0 until els.length()) {
+                val m = els.getJSONObject(i)
+                val tags = m.optJSONObject("tags") ?: JSONObject()
+                val la: Double
+                val lo: Double
+                if (m.has("lat")) {
+                    la = m.getDouble("lat")
+                    lo = m.getDouble("lon")
+                } else {
+                    val ctr = m.optJSONObject("center") ?: continue
+                    la = ctr.getDouble("lat")
+                    lo = ctr.getDouble("lon")
+                }
+                val name = tags.optString("name:ar")
+                    .ifEmpty { tags.optString("name") }
+                    .ifEmpty { tags.optString("brand") }
+                    .ifEmpty { cat.label }
+                out.add(Place(name, "", la, lo, dist = GeoMath.meters(lat, lng, la, lo), icon = cat.icon))
+            }
+            if (out.isNotEmpty()) {
+                out.sortBy { it.dist }
+                return@withContext out.take(12)
+            }
+        }
+        emptyList()
+    }
+
+    suspend fun route(la1: Double, lo1: Double, la2: Double, lo2: Double): NavRoute? = withContext(Dispatchers.IO) {
+        runCatching {
+            val txt = httpGet("https://router.project-osrm.org/route/v1/driving/$lo1,$la1;$lo2,$la2?overview=full&geometries=geojson&steps=true")
+                ?: return@withContext null
+            val routes = JSONObject(txt).optJSONArray("routes") ?: return@withContext null
+            if (routes.length() == 0) return@withContext null
+            val rt = routes.getJSONObject(0)
+            val coords = rt.getJSONObject("geometry").getJSONArray("coordinates")
+            val pts = ArrayList<Pair<Double, Double>>(coords.length())
+            for (i in 0 until coords.length()) {
+                val c = coords.getJSONArray(i)
+                pts.add(c.getDouble(1) to c.getDouble(0))
+            }
+            if (pts.size < 2) return@withContext null
+            val cum = ArrayList<Double>(pts.size).apply { add(0.0) }
+            for (i in 1 until pts.size) {
+                cum.add(cum.last() + GeoMath.meters(pts[i - 1].first, pts[i - 1].second, pts[i].first, pts[i].second))
+            }
+            val steps = mutableListOf<NavStep>()
+            val legs = rt.optJSONArray("legs") ?: JSONArray()
+            for (li in 0 until legs.length()) {
+                val legSteps = legs.getJSONObject(li).optJSONArray("steps") ?: continue
+                for (si in 0 until legSteps.length()) {
+                    val s = legSteps.getJSONObject(si)
+                    val mv = s.getJSONObject("maneuver")
+                    val loc = mv.getJSONArray("location")
+                    val name = s.optString("name", "")
+                    val exit = if (mv.has("exit")) mv.optInt("exit") else null
+                    val (text, icon) = maneuverText(mv.optString("type"), mv.optString("modifier"), name, exit)
+                    steps.add(NavStep(text, icon, loc.getDouble(1), loc.getDouble(0)))
+                }
+            }
+            var from = 0
+            for (s in steps) {
+                var best = Double.POSITIVE_INFINITY
+                var bi = from
+                for (i in from until pts.size) {
+                    val d = GeoMath.meters(s.lat, s.lng, pts[i].first, pts[i].second)
+                    if (d < best) {
+                        best = d
+                        bi = i
+                        if (d < 1.0) break
+                    }
+                }
+                s.vi = bi
+                from = bi
+            }
+            NavRoute(pts, cum, steps, rt.getDouble("distance"), rt.getDouble("duration"))
+        }.getOrNull()
+    }
+
+    private fun maneuverText(type: String, mod: String, name: String, exit: Int?): Pair<String, String> {
+        val on = if (name.isEmpty()) "" else " إلى $name"
+        fun dir(m: String) = when (m) {
+            "left" -> "يسار"
+            "right" -> "يمين"
+            "slight left" -> "يسار قليلاً"
+            "slight right" -> "يمين قليلاً"
+            "sharp left" -> "يسار بحدة"
+            "sharp right" -> "يمين بحدة"
+            else -> ""
+        }
+        fun icon(m: String) = when (m) {
+            "left" -> "left"
+            "right" -> "right"
+            "slight left" -> "slight_left"
+            "slight right" -> "slight_right"
+            "sharp left" -> "sharp_left"
+            "sharp right" -> "sharp_right"
+            "uturn" -> "uturn"
+            else -> "straight"
+        }
+        return when (type) {
+            "depart" -> ("انطلق${if (name.isEmpty()) "" else " على $name"}") to "straight"
+            "arrive" -> "وصلت إلى وجهتك" to "arrive"
+            "roundabout", "rotary", "roundabout turn" ->
+                ("ادخل الدوّار${if (exit != null) " وخذ المخرج $exit" else ""}$on") to "roundabout"
+            "fork" -> ("عند التفرّع خذ ${dir(mod).ifEmpty { "الأمام" }}$on") to icon(mod)
+            "merge" -> ("اندمج مع الطريق$on") to icon(mod)
+            "on ramp", "off ramp" ->
+                ("اخرج من المنحدر${if (dir(mod).isEmpty()) "" else " ${dir(mod)}"}$on") to icon(mod)
+            else -> when {
+                mod == "uturn" -> "استدر للخلف" to "uturn"
+                mod == "straight" || mod.isEmpty() -> "استمر للأمام$on" to "straight"
+                else -> "انعطف ${dir(mod)}$on" to icon(mod)
+            }
+        }
+    }
+}
+
+/** Cell Towers (OpenCelliD + OpenStreetMap) */
+object TowersRepo {
+    private const val FILE = "towers_sa.csv"
+    private const val OSM_FILE = "towers_osm.csv"
+    @Volatile private var cache: List<Tower>? = null
+    private val osmList = mutableListOf<Tower>()
+    private val osmKeys = mutableSetOf<String>()
+    private val osmCells = mutableMapOf<String, Long>()
+    private val osmOk = mutableSetOf<String>()
+    @Volatile private var osmLoaded = false
+
+    fun isDownloaded(): Boolean = FileStore.file(FILE).exists()
+
+    suspend fun download(): String = withContext(Dispatchers.IO) {
+        if (!Keys.isSet(Keys.openCellId)) {
+            return@withContext "أضف مفتاح OpenCelliD من «المزيد ← المفاتيح والإعدادات» أول"
+        }
+        val url = "https://opencellid.org/ocid/downloads?token=${Keys.openCellId}&type=mcc&file=${Keys.SAUDI_MCC}.csv.gz"
+        runCatching {
+            val req = Request.Builder().url(url).build()
+            HttpShared.client.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return@withContext "فشل التنزيل (${r.code})"
+                val bytes = r.body?.bytes() ?: return@withContext "فشل التنزيل"
+                if (bytes.size < 100) return@withContext "فشل التنزيل (${r.code})"
+                val out = StringBuilder()
+                var n = 0
+                GZIPInputStream(ByteArrayInputStream(bytes)).bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        val c = line.split(",")
+                        if (c.size >= 9 && c[0] != "radio") {
+                            out.append("${c[7]},${c[6]},${c[2]},${c[0]},${c[8]}\n")
+                            n++
+                        }
+                    }
+                }
+                FileStore.file(FILE).writeText(out.toString())
+                cache = null
+                "تم تنزيل $n برج ✅"
+            }
+        }.getOrElse { "فشل التنزيل — تأكد من النت" }
+    }
+
+    private fun all(): List<Tower> {
+        cache?.let { return it }
+        val f = FileStore.file(FILE)
+        if (!f.exists()) return emptyList<Tower>().also { cache = it }
+        val list = mutableListOf<Tower>()
+        runCatching {
+            f.forEachLine { line ->
+                val c = line.split(",")
+                if (c.size >= 5) {
+                    val lat = c[0].toDoubleOrNull()
+                    val lng = c[1].toDoubleOrNull()
+                    if (lat != null && lng != null) {
+                        list.add(Tower(lat, lng, c[2].toIntOrNull() ?: 0, c[3], c[4].toIntOrNull() ?: 0))
+                    }
+                }
+            }
+        }
+        cache = list
+        return list
+    }
+
+    private fun opNet(s: String): Int {
+        val l = s.lowercase(Locale.US)
+        return when {
+            "stc" in l || "الاتصالات السعودية" in l || "saudi telecom" in l -> 1
+            "mobily" in l || "موبايلي" in l -> 3
+            "zain" in l || "زين" in l -> 4
+            else -> 0
+        }
+    }
+
+    private fun loadOsm() {
+        if (osmLoaded) return
+        osmLoaded = true
+        val f = FileStore.file(OSM_FILE)
+        if (!f.exists()) return
+        runCatching {
+            f.forEachLine { line ->
+                val c = line.split(",")
+                if (c.size >= 3) {
+                    val lat = c[0].toDoubleOrNull()
+                    val lng = c[1].toDoubleOrNull()
+                    if (lat != null && lng != null) {
+                        val k = "${"%.5f".format(Locale.US, lat)},${"%.5f".format(Locale.US, lng)}"
+                        if (osmKeys.add(k)) osmList.add(Tower(lat, lng, c[2].toIntOrNull() ?: 0, "OSM", 0))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun fetchOsmCell(lat: Double, lng: Double) {
+        val cs = 0.2
+        val i = floor(lat / cs).toInt()
+        val j = floor(lng / cs).toInt()
+        val key = "$i,$j"
+        val prev = osmCells[key]
+        val now = System.currentTimeMillis()
+        if (prev != null && (key in osmOk || now - prev < 120_000L)) return
+        osmCells[key] = now
+        val s = i * cs; val w = j * cs; val n = s + cs; val e = w + cs
+        val bb = "$s,$w,$n,$e"
+        val q = "[out:json][timeout:25];(" +
+            """node["man_made"~"^(mast|tower|communications_tower)$"]["tower:type"="communication"]($bb);""" +
+            """node["man_made"="communications_tower"]($bb);""" +
+            """node["man_made"~"^(mast|tower)$"]["communication:mobile_phone"="yes"]($bb);""" +
+            ");out;"
+        val data = httpPostOverpass(q) ?: return
+        val els = data.optJSONArray("elements") ?: return
+        val add = StringBuilder()
+        for (idx in 0 until els.length()) {
+            val el = els.getJSONObject(idx)
+            if (!el.has("lat")) continue
+            val la = el.getDouble("lat")
+            val lo = el.getDouble("lon")
+            val tags = el.optJSONObject("tags") ?: JSONObject()
+            val net = opNet(tags.optString("operator").ifEmpty { tags.optString("brand").ifEmpty { tags.optString("network") } })
+            val k = "${"%.5f".format(Locale.US, la)},${"%.5f".format(Locale.US, lo)}"
+            if (osmKeys.add(k)) {
+                osmList.add(Tower(la, lo, net, "OSM", 0))
+                add.append("$la,$lo,$net\n")
+            }
+        }
+        if (add.isNotEmpty()) runCatching { FileStore.file(OSM_FILE).appendText(add.toString()) }
+        osmOk.add(key)
+    }
+
+    suspend fun around(lat: Double, lng: Double, km: Double, limit: Int = 300): List<Tower> = withContext(Dispatchers.IO) {
+        val dLat = km / 111.0
+        val dLng = km / (111.0 * abs(cos(Math.toRadians(lat))).coerceIn(0.1, 1.0))
+        fun inBox(t: Tower) = abs(t.lat - lat) < dLat && abs(t.lng - lng) < dLng
+        val res = all().filter(::inBox).toMutableList()
+        loadOsm()
+        fetchOsmCell(lat, lng)
+        for (o in osmList.filter(::inBox)) {
+            if (res.any { !it.isOsm && abs(it.lat - o.lat) < 0.001 && abs(it.lng - o.lng) < 0.001 && GeoMath.meters(it.lat, it.lng, o.lat, o.lng) < 100.0 }) {
+                continue
+            }
+            res.add(o)
+        }
+        res.sortBy { GeoMath.meters(lat, lng, it.lat, it.lng) }
+        res.take(limit)
+    }
+
+    suspend fun nearest(lat: Double, lng: Double): Tower? = withContext(Dispatchers.IO) {
+        var best: Tower? = null
+        var bd = Double.POSITIVE_INFINITY
+        for (t in all()) {
+            if (abs(t.lat - lat) > 1.5 || abs(t.lng - lng) > 1.5) continue
+            val d = GeoMath.meters(lat, lng, t.lat, t.lng)
+            if (d < bd) {
+                bd = d
+                best = t
+            }
+        }
+        best
+    }
+}
+
+/** Desert place names (wadis, rawdas, dunes, mountains) from Overpass with local cache */
+object OsmNamesRepo {
+    private const val FILE = "names_cache2.jsonl"
+    private const val CELL = 0.5
+    private const val RE = "^(ال)?(وادي|شعيب|شعيبات|فياض|فيضة|روضة|رباض|رياض|طعس|طعوس|نفود|عرق|جبل|جبال|لابة|قاع|قدير|كهف|ثنية|هضبة|حرة|خشم)"
+
+    private val seen = mutableSetOf<String>()
+    private var allCache: MutableList<NamedPlace>? = null
+
+    private fun kindOf(n: String, tags: JSONObject): String {
+        val s = n.removePrefix("ال")
+        if (s.startsWith("وادي") || s.startsWith("شعيب")) return "wadi"
+        if (s.startsWith("فياض") || s.startsWith("فيضة") || s.startsWith("قاع") || s.startsWith("قدير")) return "fayad"
+        if (s.startsWith("جبل") || s.startsWith("جبال") || s.startsWith("هضبة") || s.startsWith("خشم") || s.startsWith("ثنية") || s.startsWith("كهف")) return "jabal"
+        if (s.startsWith("لابة") || s.startsWith("حرة")) return "laba"
+        val nat = tags.optString("natural")
+        if (nat in setOf("peak", "ridge", "cave_entrance", "saddle", "plateau", "escarpment")) return "jabal"
+        if (s.startsWith("روضة") || s.startsWith("رباض") || s.startsWith("رياض")) return "rawda"
+        if (s.startsWith("طعس") || s.startsWith("طعوس")) return "ta3s"
+        if (s.startsWith("نفود") || s.startsWith("عرق")) return "nafud"
+        if (tags.optString("waterway") == "wadi" || nat == "valley") return "wadi"
+        if (nat == "sand" || nat == "dune_field") return "nafud"
+        return "other"
+    }
+
+    private fun isBad(tags: JSONObject): Boolean {
+        val badKeys = listOf("highway", "building", "amenity", "shop", "landuse", "railway", "leisure", "tourism", "office", "boundary", "man_made", "public_transport", "aeroway")
+        if (badKeys.any { tags.has(it) }) return true
+        val pl = tags.optString("place")
+        return pl.isNotEmpty() && pl != "locality"
+    }
+
+    @Synchronized
+    private fun load(): MutableList<NamedPlace> {
+        allCache?.let { return it }
+        val list = mutableListOf<NamedPlace>()
+        for (r in FileStore.readAll(FILE)) {
+            runCatching {
+                val p = NamedPlace.fromJson(r)
+                val k = "${p.name}|${"%.3f".format(Locale.US, p.lat)}|${"%.3f".format(Locale.US, p.lng)}"
+                if (seen.add(k)) list.add(p)
+            }
+        }
+        allCache = list
+        return list
+    }
+
+    private fun fetchCell(i: Int, j: Int): Int? {
+        val s = i * CELL; val w = j * CELL; val n = s + CELL; val e = w + CELL
+        val bb = "($s,$w,$n,$e)"
+        val q = "[out:json][timeout:40];(" +
+            """nwr["waterway"="wadi"]["name"]$bb;""" +
+            """nwr["natural"~"^(valley|sand|dune_field|peak|ridge|cave_entrance|saddle|plateau|rock|cliff|escarpment)$"]["name"]$bb;""" +
+            """nwr["place"="locality"]["name"~"$RE"]$bb;""" +
+            """nwr["natural"]["name"~"$RE"]$bb;""" +
+            ");out center 1500;"
+        val data = httpPostOverpass(q) ?: return null
+        val els = data.optJSONArray("elements") ?: return 0
+        val list = load()
+        val out = StringBuilder()
+        var added = 0
+        for (idx in 0 until els.length()) {
+            val m = els.getJSONObject(idx)
+            val tags = m.optJSONObject("tags") ?: continue
+            val name = tags.optString("name:ar").ifEmpty { tags.optString("name") }.trim()
+            if (name.isEmpty() || isBad(tags)) continue
+            val la: Double
+            val lo: Double
+            if (m.has("lat")) {
+                la = m.getDouble("lat"); lo = m.getDouble("lon")
+            } else {
+                val c = m.optJSONObject("center") ?: continue
+                la = c.getDouble("lat"); lo = c.getDouble("lon")
+            }
+            val p = NamedPlace(name, kindOf(name, tags), la, lo)
+            val k = "${p.name}|${"%.3f".format(Locale.US, la)}|${"%.3f".format(Locale.US, lo)}"
+            if (!seen.add(k)) continue
+            list.add(p)
+            out.append("${p.toJson()}\n")
+            added++
+        }
+        if (added > 0) runCatching { FileStore.file(FILE).appendText(out.toString()) }
+        return added
+    }
+
+    suspend fun ensure(s: Double, w: Double, n: Double, e: Double): String? = withContext(Dispatchers.IO) {
+        val i0 = floor(s / CELL).toInt(); val i1 = floor(n / CELL).toInt()
+        val j0 = floor(w / CELL).toInt(); val j1 = floor(e / CELL).toInt()
+        if ((i1 - i0 + 1) * (j1 - j0 + 1) > 9) return@withContext "قرّب الخريطة أكثر عشان نحمّل أسماء المنطقة"
+        val done = AppPrefs.namesCells.toMutableSet()
+        var fetched = 0; var added = 0; var failed = false
+        outer@ for (i in i0..i1) {
+            for (j in j0..j1) {
+                if (fetched >= 4) break@outer
+                val key = "$i,$j"
+                if (key in done) continue
+                fetched++
+                val r = fetchCell(i, j)
+                if (r == null) failed = true else { added += r; done.add(key) }
+            }
+        }
+        AppPrefs.namesCells = done
+        when {
+            failed -> "تعذّر تحميل أسماء المنطقة (تأكد من النت وجرب مرة ثانية)"
+            fetched > 0 && added == 0 -> "ما لقينا أسماء مسجلة في هذي المنطقة على الخريطة المفتوحة"
+            added > 0 -> "تم تحميل $added اسم (وديان، فياض، رباض، طعوس، نفود…)"
+            else -> null
+        }
+    }
+
+    suspend fun inBounds(s: Double, w: Double, n: Double, e: Double, limit: Int = 400): List<NamedPlace> = withContext(Dispatchers.IO) {
+        val res = load().filter { it.kind != "other" && it.lat in s..n && it.lng in w..e }
+        if (res.size > limit) {
+            val cy = (s + n) / 2; val cx = (w + e) / 2
+            res.sortedBy { (it.lat - cy).pow(2) + (it.lng - cx).pow(2) }.take(limit)
+        } else res
+    }
+}
+
+/** Major POIs (fuel, hospitals, universities, malls, airports) for low zooms */
+object MajorPoisRepo {
+    private const val FILE = "pois_major1.jsonl"
+    private val seen = mutableSetOf<String>()
+    private var allCache: MutableList<MajorPoi>? = null
+
+    private fun kindOf(t: JSONObject): String = when {
+        t.optString("aeroway") == "aerodrome" -> "airport"
+        t.optString("amenity") == "fuel" -> "fuel"
+        t.optString("amenity") == "hospital" -> "hospital"
+        t.optString("amenity") == "university" -> "university"
+        t.optString("shop") == "mall" -> "mall"
+        else -> "other"
+    }
+
+    @Synchronized
+    private fun load(): MutableList<MajorPoi> {
+        allCache?.let { return it }
+        val list = mutableListOf<MajorPoi>()
+        for (r in FileStore.readAll(FILE)) {
+            runCatching {
+                val p = MajorPoi.fromJson(r)
+                val k = "${p.name}|${"%.4f".format(Locale.US, p.lat)}|${"%.4f".format(Locale.US, p.lng)}"
+                if (seen.add(k)) list.add(p)
+            }
+        }
+        allCache = list
+        return list
+    }
+
+    suspend fun ensure(s: Double, w: Double, n: Double, e: Double) = withContext(Dispatchers.IO) {
+        val i0 = floor(s).toInt(); val i1 = floor(n).toInt()
+        val j0 = floor(w).toInt(); val j1 = floor(e).toInt()
+        if ((i1 - i0 + 1) * (j1 - j0 + 1) > 12) return@withContext
+        val done = AppPrefs.majorPoiCells.toMutableSet()
+        var fetched = 0
+        outer@ for (i in i0..i1) {
+            for (j in j0..j1) {
+                if (fetched >= 3) break@outer
+                val key = "$i,$j"
+                if (key in done) continue
+                fetched++
+                val bb = "($i,$j,${i + 1},${j + 1})"
+                val q = "[out:json][timeout:40];(" +
+                    """nwr["amenity"="fuel"]["name"]$bb;""" +
+                    """nwr["amenity"="hospital"]["name"]$bb;""" +
+                    """nwr["amenity"="university"]["name"]$bb;""" +
+                    """nwr["shop"="mall"]["name"]$bb;""" +
+                    """nwr["aeroway"="aerodrome"]["name"]$bb;""" +
+                    ");out center 2500;"
+                val data = httpPostOverpass(q) ?: continue
+                val els = data.optJSONArray("elements") ?: continue
+                val list = load()
+                val out = StringBuilder()
+                for (idx in 0 until els.length()) {
+                    val m = els.getJSONObject(idx)
+                    val tags = m.optJSONObject("tags") ?: continue
+                    val name = tags.optString("name:ar").ifEmpty { tags.optString("name") }.trim()
+                    if (name.isEmpty()) continue
+                    val kind = kindOf(tags)
+                    if (kind == "other") continue
+                    val la: Double; val lo: Double
+                    if (m.has("lat")) { la = m.getDouble("lat"); lo = m.getDouble("lon") }
+                    else { val c = m.optJSONObject("center") ?: continue; la = c.getDouble("lat"); lo = c.getDouble("lon") }
+                    val k = "$name|${"%.4f".format(Locale.US, la)}|${"%.4f".format(Locale.US, lo)}"
+                    if (!seen.add(k)) continue
+                    val p = MajorPoi(name, kind, la, lo)
+                    list.add(p)
+                    out.append("${p.toJson()}\n")
+                }
+                if (out.isNotEmpty()) runCatching { FileStore.file(FILE).appendText(out.toString()) }
+                done.add(key)
+            }
+        }
+        if (fetched > 0) AppPrefs.majorPoiCells = done
+    }
+
+    suspend fun inBounds(s: Double, w: Double, n: Double, e: Double, limit: Int = 500): List<MajorPoi> = withContext(Dispatchers.IO) {
+        val res = load().filter { it.lat in s..n && it.lng in w..e }
+        if (res.size > limit) res.sortedBy { it.rank }.take(limit) else res
+    }
+}
+
+/** Smart tap Identify (local pins/towers/desert names + remote Overpass OSM tags) */
+object SmartIdentify {
+    private fun mpp(lat: Double, zoom: Double): Double = 78271.5 * cos(lat * PI / 180.0) / 2.0.pow(zoom)
+
+    private val powerLabels = mapOf(
+        "tower" to "برج كهرباء", "pole" to "عمود كهرباء", "line" to "خط كهرباء ضغط عالي",
+        "minor_line" to "خط كهرباء توزيع", "substation" to "محطة كهرباء", "transformer" to "محوّل كهرباء",
+        "generator" to "محطة توليد كهرباء", "plant" to "محطة طاقة"
+    )
+    private val manMadeLabels = mapOf(
+        "mast" to "سارية / برج", "tower" to "برج", "communications_tower" to "برج اتصالات",
+        "water_tower" to "خزان مياه مرتفع", "water_well" to "بئر ماء", "storage_tank" to "خزان",
+        "pipeline" to "أنبوب", "pumping_station" to "محطة ضخ", "surveillance" to "كاميرا مراقبة",
+        "works" to "مصنع", "petroleum_well" to "بئر نفط", "gas_well" to "بئر غاز"
+    )
+    private val amenityLabels = mapOf(
+        "mosque" to "مسجد", "place_of_worship" to "دار عبادة", "fuel" to "محطة وقود",
+        "restaurant" to "مطعم", "cafe" to "مقهى", "fast_food" to "وجبات سريعة",
+        "hospital" to "مستشفى", "clinic" to "مركز صحي / عيادة", "pharmacy" to "صيدلية",
+        "school" to "مدرسة", "university" to "جامعة", "bank" to "بنك", "atm" to "صراف آلي",
+        "police" to "مركز شرطة", "parking" to "موقف سيارات", "toilets" to "دورات مياه",
+        "drinking_water" to "ماء شرب", "shelter" to "مظلة / استراحة", "car_wash" to "مغسلة سيارات",
+        "charging_station" to "شاحن سيارات كهربائية"
+    )
+    private val shopLabels = mapOf(
+        "supermarket" to "سوبرماركت", "convenience" to "بقالة", "car_repair" to "ورشة سيارات",
+        "tyres" to "محل إطارات", "bakery" to "مخبز", "mall" to "مجمع تجاري", "outdoor" to "محل مستلزمات رحلات"
+    )
+    private val naturalLabels = mapOf(
+        "peak" to "قمة جبل", "hill" to "تل", "cliff" to "جرف", "ridge" to "حافة جبلية",
+        "valley" to "وادي", "wadi" to "وادي", "spring" to "نبع / عين ماء", "water" to "مسطح مائي",
+        "sand" to "رمال", "dune" to "كثيب رملي", "rock" to "صخرة", "cave_entrance" to "مدخل كهف",
+        "tree" to "شجرة", "wood" to "غابة / أشجار", "desert" to "صحراء", "plateau" to "هضبة"
+    )
+    private val highwayLabels = mapOf(
+        "motorway" to "طريق سريع", "trunk" to "طريق رئيسي", "primary" to "طريق رئيسي",
+        "secondary" to "طريق ثانوي", "tertiary" to "طريق فرعي", "residential" to "شارع سكني",
+        "service" to "طريق خدمة", "track" to "درب ترابي", "path" to "ممر / درب",
+        "speed_camera" to "كاميرا مراقبة سرعة (ساهر)", "traffic_signals" to "إشارة مرور"
+    )
+    private val buildingLabels = mapOf(
+        "house" to "منزل", "villa" to "فيلا", "apartments" to "عمارة سكنية",
+        "commercial" to "مبنى تجاري", "warehouse" to "مستودع", "mosque" to "مسجد",
+        "school" to "مبنى مدرسة", "hospital" to "مبنى مستشفى", "hotel" to "فندق", "tent" to "خيمة"
+    )
+
+    suspend fun identifyLocal(
+        lat: Double,
+        lng: Double,
+        zoom: Double,
+        pins: List<Pin>,
+        towers: Boolean,
+        carLat: Double?,
+        carLng: Double?
+    ): List<IdentifyHit> = withContext(Dispatchers.IO) {
+        val m = mpp(lat, zoom)
+        val out = mutableListOf<IdentifyHit>()
+
+        if (carLat != null && carLng != null) {
+            val d = GeoMath.meters(lat, lng, carLat, carLng)
+            if (d <= max(25.0, 34.0 * m)) {
+                out.add(IdentifyHit("سيارتي", "موقعك الحالي", Icons.Filled.DirectionsCar, Color(0xFF2563EB), d / m - 20, carLat, carLng))
+            }
+        }
+        for (p in pins) {
+            val d = GeoMath.meters(lat, lng, p.lat, p.lng)
+            if (d <= max(30.0, 40.0 * m)) {
+                out.add(IdentifyHit(p.name, "مكان محفوظ عندك", Icons.Filled.Place, Color(0xFFF97316), d / m - 10, p.lat, p.lng))
+            }
+        }
+        if (towers && TowersRepo.isDownloaded()) {
+            val tol = max(40.0, 46.0 * m)
+            val list = TowersRepo.around(lat, lng, tol / 1000.0 * 1.5, limit = 40)
+            for (t in list) {
+                val d = GeoMath.meters(lat, lng, t.lat, t.lng)
+                if (d > tol) continue
+                val c = Color(android.graphics.Color.parseColor(t.colorHex))
+                val sub = if (t.isOsm) "موقع مرسوم في OpenStreetMap (دقيق)"
+                else "${t.gen} • الموقع تقديري${if (t.range > 0) " (±${t.range} م)" else ""}"
+                out.add(IdentifyHit("برج اتصالات ${t.operator}", sub, Icons.Filled.CellTower, c, d / m - 15, t.lat, t.lng))
+            }
+        }
+        val dl = max(0.0006, 40.0 * m / 111000.0)
+        for (n in OsmNamesRepo.inBounds(lat - dl, lng - dl, lat + dl, lng + dl)) {
+            val d = GeoMath.meters(lat, lng, n.lat, n.lng)
+            if (d > max(40.0, 44.0 * m)) continue
+            val kindAr = when (n.kind) {
+                "wadi" -> "وادي / شعيب"
+                "fayad" -> "فياض"
+                "rawda" -> "روضة"
+                "ta3s" -> "طعس"
+                "nafud" -> "نفود / عرق"
+                "jabal" -> "جبل"
+                "laba" -> "لابة / حرّة"
+                else -> "معلم"
+            }
+            out.add(IdentifyHit(n.name, "اسم مكان في البر ($kindAr)", Icons.Filled.Terrain, Color(0xFF15803D), d / m - 5, n.lat, n.lng))
+        }
+        out.sortBy { it.score }
+        out
+    }
+
+    suspend fun identifyRemote(lat: Double, lng: Double, zoom: Double): List<IdentifyHit>? = withContext(Dispatchers.IO) {
+        val m = mpp(lat, zoom)
+        val r = (26.0 * m).coerceIn(12.0, 260.0).roundToInt()
+        val at = "$r,$lat,$lng"
+        val q = StringBuilder("[out:json][timeout:10];is_in($lat,$lng)->.a;(")
+        for (k in listOf("power", "man_made", "amenity", "shop", "tourism", "historic", "natural", "barrier")) {
+            q.append("node(around:$at)[$k];")
+        }
+        q.append("""node(around:$at)[highway~"^(speed_camera|bus_stop|traffic_signals|crossing|stop|give_way|turning_circle|motorway_junction|street_lamp|milestone)$"];""")
+        for (k in listOf("power", "building", "highway", "waterway", "railway", "aeroway", "barrier")) {
+            q.append("way(around:$at)[$k];")
+        }
+        q.append(")->.n;(")
+        for (k in listOf("building", "amenity", "landuse", "natural", "leisure", "tourism", "aeroway")) {
+            q.append("way(pivot.a)[$k];")
+        }
+        q.append("rel(pivot.a)[natural];rel(pivot.a)[landuse];rel(pivot.a)[leisure];rel(pivot.a)[boundary=protected_area];")
+        q.append(")->.i;.n out tags geom 60;.i out tags center 20;")
+
+        val data = httpPostOverpass(q.toString()) ?: return@withContext null
+        val els = data.optJSONArray("elements") ?: return@withContext emptyList()
+        val best = mutableMapOf<String, IdentifyHit>()
+        for (idx in 0 until els.length()) {
+            val e = els.getJSONObject(idx)
+            val tags = e.optJSONObject("tags") ?: continue
+            val type = e.optString("type")
+            var hl: Double? = null
+            var hg: Double? = null
+            val d: Double = when {
+                type == "node" && e.has("lat") -> {
+                    hl = e.getDouble("lat"); hg = e.getDouble("lon")
+                    GeoMath.meters(lat, lng, hl, hg)
+                }
+                e.has("geometry") -> {
+                    val geom = e.getJSONArray("geometry")
+                    if (geom.length() < 2) continue
+                    val pts = (0 until geom.length()).map {
+                        val g = geom.getJSONObject(it)
+                        g.getDouble("lat") to g.getDouble("lon")
+                    }
+                    var minD = Double.POSITIVE_INFINITY
+                    for (i in 0 until pts.size - 1) {
+                        val sd = GeoMath.segDist(lat, lng, pts[i], pts[i + 1])
+                        if (sd < minD) minD = sd
+                    }
+                    minD
+                }
+                e.has("center") -> 0.0
+                else -> continue
+            }
+            val hit = classify(tags, type == "node", d / m, hl, hg) ?: continue
+            val id = "$type${e.optLong("id")}"
+            val old = best[id]
+            if (old == null || hit.score < old.score) best[id] = hit
+        }
+        best.values.sortedBy { it.score }
+    }
+
+    private fun joinNonEmpty(vararg parts: String?): String? =
+        parts.filter { !it.isNullOrBlank() }.joinToString(" • ").ifEmpty { null }
+
+    private fun classify(t: JSONObject, isNode: Boolean, baseScore: Double, lat: Double?, lng: Double?): IdentifyHit? {
+        fun v(k: String): String? = t.optString(k).takeIf { it.isNotBlank() }
+        val name = v("name:ar") ?: v("name") ?: v("name:en")
+        fun hit(title: String, sub: String?, icon: ImageVector, color: Long, rank: Int) =
+            IdentifyHit(title, sub, icon, Color(color), baseScore + 6.0 * rank, if (isNode) lat else null, if (isNode) lng else null)
+
+        v("power")?.let { pw ->
+            val title = powerLabels[pw] ?: "منشأة كهرباء"
+            return hit(title, joinNonEmpty(name, v("operator")), Icons.Filled.Bolt, 0xFFF59E0B, if (isNode) 0 else 1)
+        }
+        v("man_made")?.let { mm ->
+            val telecom = mm == "communications_tower" ||
+                ((mm == "mast" || mm == "tower") && (v("tower:type") == "communication" || v("communication:mobile_phone") == "yes"))
+            if (telecom) {
+                val op = v("operator") ?: v("brand")
+                return hit(if (op == null) "برج اتصالات" else "برج اتصالات $op", name, Icons.Filled.CellTower, 0xFF7C3AED, 0)
+            }
+            val icon = if ("water" in mm || mm == "storage_tank") Icons.Filled.WaterDrop else Icons.Filled.Construction
+            return hit(manMadeLabels[mm] ?: "منشأة", joinNonEmpty(name, v("operator")), icon, 0xFF475569, if (isNode) 0 else 1)
+        }
+        v("amenity")?.let { am ->
+            val icon = when (am) {
+                "mosque", "place_of_worship" -> Icons.Filled.Mosque
+                "fuel" -> Icons.Filled.LocalGasStation
+                "restaurant", "fast_food" -> Icons.Filled.Restaurant
+                "cafe" -> Icons.Filled.LocalCafe
+                "hospital", "clinic" -> Icons.Filled.LocalHospital
+                "pharmacy" -> Icons.Filled.LocalPharmacy
+                "school", "university" -> Icons.Filled.School
+                "bank" -> Icons.Filled.AccountBalance
+                "atm" -> Icons.Filled.Atm
+                "parking" -> Icons.Filled.LocalParking
+                "police" -> Icons.Filled.LocalPolice
+                "drinking_water" -> Icons.Filled.WaterDrop
+                "toilets" -> Icons.Filled.Wc
+                "charging_station" -> Icons.Filled.EvStation
+                else -> Icons.Filled.Place
+            }
+            return hit(amenityLabels[am] ?: "خدمة", joinNonEmpty(name, v("brand")), icon, 0xFF2563EB, if (isNode) 0 else 1)
+        }
+        v("shop")?.let { sh ->
+            return hit(shopLabels[sh] ?: "محل", joinNonEmpty(name, v("brand")), Icons.Filled.Storefront, 0xFFDB2777, if (isNode) 0 else 1)
+        }
+        v("tourism")?.let { to ->
+            val icon = if (to == "camp_site" || to == "caravan_site") Icons.Filled.HolidayVillage else Icons.Filled.Attractions
+            return hit(if (to == "camp_site") "مخيم" else "معلم سياحي", name, icon, 0xFF0D9488, if (isNode) 0 else 1)
+        }
+        v("natural")?.let { na ->
+            val ele = v("ele")?.let { "ارتفاع $it م" }
+            val icon = if (na == "water" || na == "spring") Icons.Filled.Water else Icons.Filled.Terrain
+            return hit(naturalLabels[na] ?: "معلم طبيعي", joinNonEmpty(name, ele), icon, 0xFF15803D, if (isNode) 0 else 4)
+        }
+        v("barrier")?.let { return hit("حاجز", name, Icons.Filled.Fence, 0xFF78716C, 1) }
+        v("aeroway")?.let { return hit("مطار / منشأة جوية", joinNonEmpty(name, v("iata")), Icons.Filled.Flight, 0xFF4F46E5, 1) }
+        v("railway")?.let { return hit("سكة حديد", name, Icons.Filled.Train, 0xFF4F46E5, 2) }
+        v("building")?.let { bu ->
+            val icon = if (bu in setOf("apartments", "commercial", "office")) Icons.Filled.Apartment else Icons.Filled.Home
+            return hit(buildingLabels[bu] ?: "مبنى", joinNonEmpty(name, v("addr:street")), icon, 0xFF64748B, 2)
+        }
+        v("highway")?.let { hw ->
+            val ms = v("maxspeed")?.let { "السرعة المسموحة $it" }
+            val isCam = hw == "speed_camera"
+            return hit(
+                highwayLabels[hw] ?: "طريق",
+                joinNonEmpty(name, v("ref"), ms),
+                if (isCam) Icons.Filled.Videocam else if (isNode) Icons.Filled.Traffic else Icons.Filled.AddRoad,
+                if (isCam) 0xFFDC2626 else 0xFF475569,
+                if (isNode) 0 else 3
+            )
+        }
+        v("waterway")?.let { return hit("وادي / مجرى مائي", name, Icons.Filled.Water, 0xFF0284C7, 3) }
+        v("leisure")?.let { return hit("حديقة / منطقة ترفيه", name, Icons.Filled.Park, 0xFF65A30D, 4) }
+        v("landuse")?.let { return hit("منطقة", name, Icons.Filled.Landscape, 0xFF84A04B, 5) }
+        if (v("boundary") == "protected_area") return hit("محمية", name, Icons.Filled.Park, 0xFF16A34A, 5)
+        return null
+    }
+}
+
+/** Road speed limit & Saher camera lookup via Overpass */
+object SpeedLookup {
+    data class SpeedData(val limit: Int?, val cameras: List<Pair<Double, Double>>)
+
+    suspend fun query(lat: Double, lng: Double): SpeedData? = withContext(Dispatchers.IO) {
+        val q = "[out:json][timeout:15];(" +
+            """way(around:30,$lat,$lng)["highway"]["maxspeed"];""" +
+            """node(around:1500,$lat,$lng)["highway"="speed_camera"];""" +
+            ");out center tags 40;"
+        val data = httpPostOverpass(q) ?: return@withContext null
+        val els = data.optJSONArray("elements") ?: return@withContext SpeedData(null, emptyList())
+        var limit: Int? = null
+        val cams = mutableListOf<Pair<Double, Double>>()
+        for (i in 0 until els.length()) {
+            val m = els.getJSONObject(i)
+            val tags = m.optJSONObject("tags") ?: continue
+            if (m.optString("type") == "node" && tags.optString("highway") == "speed_camera") {
+                cams.add(m.getDouble("lat") to m.getDouble("lon"))
+            } else if (tags.has("maxspeed") && limit == null) {
+                val s = tags.optString("maxspeed")
+                val n = Regex("^\\d+").find(s)?.value?.toIntOrNull()
+                if (n != null) limit = if ("mph" in s) (n * 1.609).roundToInt() else n
+            }
+        }
+        SpeedData(limit, cams)
+    }
+}

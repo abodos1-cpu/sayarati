@@ -1,0 +1,320 @@
+package com.example.sayarati.model
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LocationSearching
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.ZoomOutMap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import org.json.JSONObject
+import kotlin.math.PI
+import kotlin.math.asin
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+enum class AppMode { PICKER, CAR, PHONE }
+
+enum class FollowMode(val label: String, val icon: ImageVector) {
+    FREE("بدون متابعة — اضغط ترجع المتابعة", Icons.Filled.LocationSearching),
+    FIXED("متابعة المؤشر (زوم ثابت)", Icons.Filled.MyLocation),
+    AUTO("متابعة + زوم تلقائي", Icons.Filled.ZoomOutMap),
+    HEADING("متابعة + الخريطة تدور مع اتجاهك", Icons.Filled.Navigation)
+}
+
+data class Pt(
+    val lat: Double,
+    val lng: Double,
+    val t: Long,
+    val spd: Int = 0,
+    val acc: Int = 0,
+    val hdg: Int = -1
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("lat", lat)
+        put("lng", lng)
+        put("t", t)
+        put("spd", spd)
+        put("acc", acc)
+        if (hdg >= 0) put("hdg", hdg)
+    }
+
+    fun distanceTo(other: Pt): Double = GeoMath.meters(lat, lng, other.lat, other.lng)
+
+    companion object {
+        fun fromJson(o: JSONObject): Pt = Pt(
+            lat = o.optDouble("lat", 0.0),
+            lng = o.optDouble("lng", 0.0),
+            t = o.optLong("t", 0L),
+            spd = o.optInt("spd", 0),
+            acc = o.optInt("acc", 0),
+            hdg = o.optInt("hdg", -1)
+        )
+    }
+}
+
+data class Pin(
+    val id: String,
+    val name: String,
+    val icon: String = "pin",
+    val lat: Double,
+    val lng: Double,
+    val t: Long,
+    val u: Long
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("icon", icon)
+        put("lat", lat)
+        put("lng", lng)
+        put("t", t)
+        put("u", u)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): Pin {
+            val t = o.optLong("t", 0L)
+            return Pin(
+                id = o.optString("id").ifEmpty { "p$t" },
+                name = o.optString("name", "مكان"),
+                icon = o.optString("icon", "pin").ifEmpty { "pin" },
+                lat = o.optDouble("lat", 0.0),
+                lng = o.optDouble("lng", 0.0),
+                t = t,
+                u = o.optLong("u", t)
+            )
+        }
+    }
+}
+
+data class Place(
+    val name: String,
+    val sub: String,
+    val lat: Double,
+    val lng: Double,
+    val dist: Double? = null,
+    val icon: String = "📍"
+)
+
+data class NearbyCat(
+    val id: String,
+    val label: String,
+    val icon: String,
+    val filter: String
+)
+
+val kNearbyCats = listOf(
+    NearbyCat("fuel", "محطة بنزين", "⛽", """["amenity"="fuel"]"""),
+    NearbyCat("cafe", "كوفي", "☕", """["amenity"="cafe"]"""),
+    NearbyCat("pharmacy", "صيدلية", "💊", """["amenity"="pharmacy"]"""),
+    NearbyCat("mosque", "مسجد", "🕌", """["amenity"="place_of_worship"]["religion"="muslim"]"""),
+    NearbyCat("restaurant", "مطعم", "🍽️", """["amenity"~"^(restaurant|fast_food)$"]"""),
+    NearbyCat("hospital", "مستشفى", "🏥", """["amenity"~"^(hospital|clinic)$"]"""),
+    NearbyCat("market", "سوبرماركت", "🛒", """["shop"~"^(supermarket|convenience)$"]"""),
+    NearbyCat("atm", "صراف / بنك", "🏧", """["amenity"~"^(atm|bank)$"]"""),
+    NearbyCat("hotel", "فندق", "🏨", """["tourism"~"^(hotel|motel|guest_house)$"]"""),
+    NearbyCat("mall", "مول", "🛍️", """["shop"="mall"]"""),
+    NearbyCat("landmark", "معالم", "🏛️", """["tourism"~"^(attraction|viewpoint|museum)$"]""")
+)
+
+data class NavStep(
+    val text: String,
+    val icon: String,
+    val lat: Double,
+    val lng: Double,
+    var vi: Int = 0
+)
+
+data class NavRoute(
+    val pts: List<Pair<Double, Double>>,
+    val cum: List<Double>,
+    val steps: List<NavStep>,
+    val distance: Double,
+    val duration: Double
+)
+
+data class Tower(
+    val lat: Double,
+    val lng: Double,
+    val net: Int,
+    val radio: String,
+    val range: Int
+) {
+    val isOsm: Boolean get() = radio == "OSM"
+    val operator: String
+        get() = when (net) {
+            1 -> "STC"
+            3 -> "موبايلي"
+            4 -> "زين"
+            5 -> "فيرجن"
+            6 -> "ليبارا"
+            else -> "أخرى"
+        }
+    val gen: String
+        get() = when (radio) {
+            "NR" -> "5G"
+            "LTE" -> "4G"
+            "UMTS" -> "3G"
+            "OSM" -> "OSM"
+            else -> "2G"
+        }
+    val colorHex: String
+        get() = when (net) {
+            1 -> "#7C3AED"
+            3 -> "#0EA5E9"
+            4 -> "#22C55E"
+            else -> "#94A3B8"
+        }
+}
+
+data class NamedPlace(
+    val name: String,
+    val kind: String,
+    val lat: Double,
+    val lng: Double
+) {
+    val colorHex: String
+        get() = when (kind) {
+            "wadi" -> "#0369A1"
+            "fayad" -> "#0E7490"
+            "rawda" -> "#15803D"
+            "ta3s" -> "#B45309"
+            "nafud" -> "#C2410C"
+            "jabal" -> "#7C2D5B"
+            "laba" -> "#475569"
+            else -> "#6B21A8"
+        }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("n", name)
+        put("k", kind)
+        put("la", lat)
+        put("lo", lng)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): NamedPlace = NamedPlace(
+            name = o.getString("n"),
+            kind = o.getString("k"),
+            lat = o.getDouble("la"),
+            lng = o.getDouble("lo")
+        )
+    }
+}
+
+data class MajorPoi(
+    val name: String,
+    val kind: String,
+    val lat: Double,
+    val lng: Double
+) {
+    val colorHex: String
+        get() = when (kind) {
+            "fuel" -> "#D97706"
+            "hospital" -> "#DC2626"
+            "university" -> "#7C3AED"
+            "mall" -> "#DB2777"
+            "airport" -> "#0369A1"
+            else -> "#475569"
+        }
+
+    val rank: Int
+        get() = when (kind) {
+            "airport" -> 0
+            "university" -> 1
+            "hospital" -> 2
+            "mall" -> 3
+            else -> 4
+        }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("n", name)
+        put("k", kind)
+        put("la", lat)
+        put("lo", lng)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): MajorPoi = MajorPoi(
+            name = o.getString("n"),
+            kind = o.getString("k"),
+            lat = o.getDouble("la"),
+            lng = o.getDouble("lo")
+        )
+    }
+}
+
+data class IdentifyHit(
+    val title: String,
+    val sub: String? = null,
+    val icon: ImageVector,
+    val color: Color,
+    val score: Double = 0.0,
+    val lat: Double? = null,
+    val lng: Double? = null
+)
+
+object GeoMath {
+    private const val EARTH_RADIUS_M = 6371000.0
+
+    fun meters(la1: Double, lo1: Double, la2: Double, lo2: Double): Double {
+        val dLa = Math.toRadians(la2 - la1)
+        val dLo = Math.toRadians(lo2 - lo1)
+        val s = sin(dLa / 2).pow(2) + cos(Math.toRadians(la1)) * cos(Math.toRadians(la2)) * sin(dLo / 2).pow(2)
+        return 2 * EARTH_RADIUS_M * asin(sqrt(s.coerceIn(0.0, 1.0)))
+    }
+
+    fun bearing(la1: Double, lo1: Double, la2: Double, lo2: Double): Double {
+        val rLa1 = Math.toRadians(la1)
+        val rLa2 = Math.toRadians(la2)
+        val dLo = Math.toRadians(lo2 - lo1)
+        val y = sin(dLo) * cos(rLa2)
+        val x = cos(rLa1) * sin(rLa2) - sin(rLa1) * cos(rLa2) * cos(dLo)
+        return (Math.toDegrees(atan2(y, x)) + 360.0) % 360.0
+    }
+
+    fun movePoint(lat: Double, lng: Double, brg: Double, distM: Double): Pair<Double, Double> {
+        val b = Math.toRadians(brg)
+        val la = Math.toRadians(lat)
+        val lo = Math.toRadians(lng)
+        val dr = distM / EARTH_RADIUS_M
+        val la2 = asin(sin(la) * cos(dr) + cos(la) * sin(dr) * cos(b))
+        val lo2 = lo + atan2(sin(b) * sin(dr) * cos(la), cos(dr) - sin(la) * sin(la2))
+        return Math.toDegrees(la2) to Math.toDegrees(lo2)
+    }
+
+    fun segDist(lat: Double, lng: Double, a: Pair<Double, Double>, b: Pair<Double, Double>): Double {
+        val k = cos(lat * PI / 180.0)
+        fun x(lo: Double) = lo * 111320.0 * k
+        fun y(la: Double) = la * 110540.0
+        val px = x(lng); val py = y(lat)
+        val ax = x(a.second); val ay = y(a.first)
+        val bx = x(b.second); val by = y(b.first)
+        val dx = bx - ax; val dy = by - ay
+        val l2 = dx * dx + dy * dy
+        val t = if (l2 == 0.0) 0.0 else (((px - ax) * dx + (py - ay) * dy) / l2).coerceIn(0.0, 1.0)
+        val cx = ax + t * dx; val cy = ay + t * dy
+        return sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy))
+    }
+
+    fun fmtDist(m: Double): String = if (m < 1000.0) {
+        "${m.roundToInt()} م"
+    } else if (m < 10000.0) {
+        String.format(java.util.Locale.US, "%.1f كم", m / 1000.0)
+    } else {
+        "${(m / 1000.0).roundToInt()} كم"
+    }
+
+    fun dirName(b: Double): String {
+        val names = arrayOf(
+            "الشمال", "الشمال الشرقي", "الشرق", "الجنوب الشرقي",
+            "الجنوب", "الجنوب الغربي", "الغرب", "الشمال الغربي"
+        )
+        return names[(((b + 22.5) % 360.0) / 45.0).toInt().coerceIn(0, 7)]
+    }
+}

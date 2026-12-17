@@ -1,0 +1,644 @@
+package com.example.sayarati.ui.map
+
+import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.data.CarIconConfig
+import com.example.sayarati.graphics.MapBitmaps
+import com.example.sayarati.model.FollowMode
+import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.MajorPoi
+import com.example.sayarati.model.NamedPlace
+import com.example.sayarati.model.Pin
+import com.example.sayarati.model.Pt
+import com.example.sayarati.model.Tower
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.offline.OfflineManager
+import org.maplibre.android.offline.OfflineRegion
+import org.maplibre.android.offline.OfflineRegionError
+import org.maplibre.android.offline.OfflineRegionStatus
+import org.maplibre.android.offline.OfflineTilePyramidRegionDefinition
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+
+data class CameraSnapshot(
+    val lat: Double = 24.7136,
+    val lng: Double = 46.6753,
+    val zoom: Double = 11.0,
+    val bearing: Float = 0f,
+    val tilt: Double = 0.0
+)
+
+class SayMapController {
+    var map: MapLibreMap? = null
+        private set
+    private var style: Style? = null
+
+    private val _camera = MutableStateFlow(CameraSnapshot())
+    val camera: StateFlow<CameraSnapshot> = _camera.asStateFlow()
+
+    var carLat: Double? = null
+        private set
+    var carLng: Double? = null
+        private set
+    var heading: Double = 0.0
+        private set
+
+    private var prevLat: Double? = null
+    private var prevLng: Double? = null
+    private var lastCarColor: String = "#2563EB"
+    private var currentCarImageKey: String? = null
+    private var routePts: List<Pair<Double, Double>>? = null
+    private val addedPinImages = mutableSetOf<String>()
+    private val addedTowerImages = mutableSetOf<String>()
+
+    fun attach(m: MapLibreMap) {
+        map = m
+        m.uiSettings.isCompassEnabled = false
+        m.uiSettings.isAttributionEnabled = false
+        m.uiSettings.isLogoEnabled = false
+        m.addOnCameraMoveListener {
+            val pos = m.cameraPosition
+            _camera.value = CameraSnapshot(
+                lat = pos.target?.latitude ?: 24.7136,
+                lng = pos.target?.longitude ?: 46.6753,
+                zoom = pos.zoom,
+                bearing = pos.bearing.toFloat(),
+                tilt = pos.tilt
+            )
+        }
+    }
+
+    fun onStyleLoaded(s: Style) {
+        style = s
+        currentCarImageKey = null
+        addedPinImages.clear()
+        addedTowerImages.clear()
+        ensureBaseSourcesAndLayers(s)
+        routePts?.let { updateRoute(it) }
+    }
+
+    private fun emptyFc(): String = """{"type":"FeatureCollection","features":[]}"""
+
+    private fun ensureBaseSourcesAndLayers(s: Style) {
+        // 1. Trail line
+        if (s.getSource("say-trail-src") == null) {
+            s.addSource(GeoJsonSource("say-trail-src", emptyFc()))
+            s.addLayer(
+                LineLayer("say-trail-layer", "say-trail-src").withProperties(
+                    PropertyFactory.lineColor("#F97316"),
+                    PropertyFactory.lineWidth(5f),
+                    PropertyFactory.lineOpacity(0.9f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+                )
+            )
+        }
+        // 2. Navigation route line
+        if (s.getSource("say-route-src") == null) {
+            s.addSource(GeoJsonSource("say-route-src", emptyFc()))
+            s.addLayer(
+                LineLayer("say-route-layer", "say-route-src").withProperties(
+                    PropertyFactory.lineColor("#2563EB"),
+                    PropertyFactory.lineWidth(7f),
+                    PropertyFactory.lineOpacity(0.92f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+                )
+            )
+        }
+        // 3. Desert names (circle + text)
+        if (s.getSource("say-names-src") == null) {
+            s.addSource(GeoJsonSource("say-names-src", emptyFc()))
+            s.addLayer(
+                CircleLayer("say-names-dot", "say-names-src").withProperties(
+                    PropertyFactory.circleRadius(
+                        Expression.interpolate(Expression.linear(), Expression.zoom(),
+                            Expression.stop(8, 2.5f), Expression.stop(12, 4f), Expression.stop(16, 6f))
+                    ),
+                    PropertyFactory.circleColor(Expression.get("color")),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleStrokeWidth(1.2f)
+                )
+            )
+            s.addLayer(
+                SymbolLayer("say-names-txt", "say-names-src").withProperties(
+                    PropertyFactory.textField(Expression.get("name")),
+                    PropertyFactory.textSize(
+                        Expression.interpolate(Expression.linear(), Expression.zoom(),
+                            Expression.stop(8, 10f), Expression.stop(12, 13f), Expression.stop(16, 16f))
+                    ),
+                    PropertyFactory.textColor(Expression.get("color")),
+                    PropertyFactory.textHaloColor("#FFFFFF"),
+                    PropertyFactory.textHaloWidth(2f),
+                    PropertyFactory.textOffset(arrayOf(0f, 0.9f)),
+                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textOptional(true)
+                )
+            )
+        }
+        // 4. Major POIs
+        if (s.getSource("say-major-src") == null) {
+            s.addSource(GeoJsonSource("say-major-src", emptyFc()))
+            s.addLayer(
+                CircleLayer("say-major-dot", "say-major-src").apply {
+                    minZoom = 8f
+                    maxZoom = 12.6f
+                    setProperties(
+                        PropertyFactory.circleRadius(4f),
+                        PropertyFactory.circleColor(Expression.get("color")),
+                        PropertyFactory.circleStrokeColor("#FFFFFF"),
+                        PropertyFactory.circleStrokeWidth(1.2f)
+                    )
+                }
+            )
+            s.addLayer(
+                SymbolLayer("say-major-txt", "say-major-src").apply {
+                    minZoom = 8f
+                    maxZoom = 12.6f
+                    setProperties(
+                        PropertyFactory.textField(Expression.get("name")),
+                        PropertyFactory.textSize(11f),
+                        PropertyFactory.textColor(Expression.get("color")),
+                        PropertyFactory.textHaloColor("#FFFFFF"),
+                        PropertyFactory.textHaloWidth(2f),
+                        PropertyFactory.textOffset(arrayOf(0f, 0.9f)),
+                        PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                        PropertyFactory.textOptional(true)
+                    )
+                }
+            )
+        }
+        // 5. Cell towers
+        if (s.getSource("say-towers-src") == null) {
+            s.addSource(GeoJsonSource("say-towers-src", emptyFc()))
+            s.addLayer(
+                SymbolLayer("say-towers-layer", "say-towers-src").withProperties(
+                    PropertyFactory.iconImage(Expression.get("img")),
+                    PropertyFactory.iconSize(0.45f),
+                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
+                    PropertyFactory.iconAllowOverlap(true)
+                )
+            )
+        }
+        // 6. Saved Pins ("كشتاتي")
+        if (s.getSource("say-pins-src") == null) {
+            s.addSource(GeoJsonSource("say-pins-src", emptyFc()))
+            s.addLayer(
+                SymbolLayer("say-pins-layer", "say-pins-src").withProperties(
+                    PropertyFactory.iconImage(Expression.get("img")),
+                    PropertyFactory.iconSize(0.55f),
+                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.textField(Expression.get("name")),
+                    PropertyFactory.textSize(14f),
+                    PropertyFactory.textColor("#7C2D12"),
+                    PropertyFactory.textHaloColor("#FFFFFF"),
+                    PropertyFactory.textHaloWidth(2f),
+                    PropertyFactory.textOffset(arrayOf(0f, 0.4f)),
+                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP)
+                )
+            )
+        }
+        // 7. Start marker (green dot for BackGuide)
+        if (s.getSource("say-start-src") == null) {
+            s.addSource(GeoJsonSource("say-start-src", emptyFc()))
+            s.addLayer(
+                CircleLayer("say-start-layer", "say-start-src").withProperties(
+                    PropertyFactory.circleRadius(9f),
+                    PropertyFactory.circleColor("#22C55E"),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleStrokeWidth(3f)
+                )
+            )
+        }
+        // 8. Picked marker (red dot on tap/long press)
+        if (s.getSource("say-picked-src") == null) {
+            s.addSource(GeoJsonSource("say-picked-src", emptyFc()))
+            s.addLayer(
+                CircleLayer("say-picked-layer", "say-picked-src").withProperties(
+                    PropertyFactory.circleRadius(10f),
+                    PropertyFactory.circleColor("#EF4444"),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleStrokeWidth(3f)
+                )
+            )
+        }
+        // 9. Car marker
+        if (s.getSource("say-car-src") == null) {
+            s.addSource(GeoJsonSource("say-car-src", emptyFc()))
+            s.addLayer(
+                SymbolLayer("say-car-layer", "say-car-src").withProperties(
+                    PropertyFactory.iconImage(Expression.get("img")),
+                    PropertyFactory.iconSize(Expression.get("size")),
+                    PropertyFactory.iconRotate(Expression.get("rot")),
+                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true)
+                )
+            )
+        }
+    }
+
+    private fun setGeoJson(sourceId: String, json: String) {
+        val s = style ?: return
+        runCatching {
+            (s.getSource(sourceId) as? GeoJsonSource)?.setGeoJson(json)
+        }
+    }
+
+    fun updateTrail(pts: List<Pt>, color: String = "#F97316") {
+        val s = style ?: return
+        (s.getLayer("say-trail-layer") as? LineLayer)?.setProperties(PropertyFactory.lineColor(color))
+        if (pts.size < 2) {
+            setGeoJson("say-trail-src", emptyFc())
+            return
+        }
+        val coords = JSONArray()
+        pts.forEach { coords.put(JSONArray().put(it.lng).put(it.lat)) }
+        val fc = JSONObject().put("type", "FeatureCollection").put(
+            "features", JSONArray().put(
+                JSONObject().put("type", "Feature").put(
+                    "geometry", JSONObject().put("type", "LineString").put("coordinates", coords)
+                )
+            )
+        )
+        setGeoJson("say-trail-src", fc.toString())
+    }
+
+    fun updateRoute(pts: List<Pair<Double, Double>>?) {
+        routePts = pts
+        if (pts == null || pts.size < 2) {
+            setGeoJson("say-route-src", emptyFc())
+            return
+        }
+        val coords = JSONArray()
+        pts.forEach { coords.put(JSONArray().put(it.second).put(it.first)) }
+        val fc = JSONObject().put("type", "FeatureCollection").put(
+            "features", JSONArray().put(
+                JSONObject().put("type", "Feature").put(
+                    "geometry", JSONObject().put("type", "LineString").put("coordinates", coords)
+                )
+            )
+        )
+        setGeoJson("say-route-src", fc.toString())
+    }
+
+    fun updateStart(pt: Pt?) {
+        if (pt == null) {
+            setGeoJson("say-start-src", emptyFc())
+            return
+        }
+        val fc = pointFc(pt.lat, pt.lng, JSONObject())
+        setGeoJson("say-start-src", fc)
+    }
+
+    fun updatePicked(lat: Double?, lng: Double?) {
+        if (lat == null || lng == null) {
+            setGeoJson("say-picked-src", emptyFc())
+            return
+        }
+        setGeoJson("say-picked-src", pointFc(lat, lng, JSONObject()))
+    }
+
+    fun updateCar(lat: Double, lng: Double, autoColor: String, hdg: Int = -1, moving: Boolean = true, cfg: CarIconConfig = AppPrefs.carIcon.value) {
+        carLat = lat
+        carLng = lng
+        lastCarColor = autoColor
+        if (hdg >= 0 && moving) {
+            heading = hdg.toDouble()
+            prevLat = lat; prevLng = lng
+        } else if (prevLat == null) {
+            prevLat = lat; prevLng = lng
+        } else if (GeoMath.meters(prevLat!!, prevLng!!, lat, lng) > 6.0) {
+            heading = GeoMath.bearing(prevLat!!, prevLng!!, lat, lng)
+            prevLat = lat; prevLng = lng
+        }
+        val s = style ?: return
+        val key = "car-${cfg.modelId}-${cfg.colorHex}-$autoColor-${if (cfg.cone) 1 else 0}"
+        if (currentCarImageKey != key) {
+            runCatching {
+                s.addImage(key, MapBitmaps.renderCar(cfg.modelId, cfg.colorHex, autoColor, cfg.cone))
+                currentCarImageKey = key
+            }
+        }
+        val camBearing = map?.cameraPosition?.bearing ?: 0.0
+        val rot = if (cfg.rotate) heading - camBearing else 0.0
+        val props = JSONObject().apply {
+            put("img", key)
+            put("size", 0.36 * cfg.size)
+            put("rot", rot)
+        }
+        setGeoJson("say-car-src", pointFc(lat, lng, props))
+    }
+
+    fun redrawCar(cfg: CarIconConfig = AppPrefs.carIcon.value) {
+        val la = carLat ?: return
+        val lo = carLng ?: return
+        updateCar(la, lo, lastCarColor, cfg = cfg)
+    }
+
+    fun updatePins(pins: List<Pin>) {
+        val s = style ?: return
+        if (pins.isEmpty()) {
+            setGeoJson("say-pins-src", emptyFc())
+            return
+        }
+        val feats = JSONArray()
+        for (p in pins) {
+            val imgKey = "pin-${MapBitmaps.pinShapeById(p.icon).id}"
+            if (addedPinImages.add(imgKey)) {
+                runCatching { s.addImage(imgKey, MapBitmaps.renderPin(p.icon)) }
+            }
+            feats.put(pointFeature(p.lat, p.lng, JSONObject().put("img", imgKey).put("name", p.name)))
+        }
+        setGeoJson("say-pins-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
+    }
+
+    fun updateTowers(towers: List<Tower>) {
+        val s = style ?: return
+        if (towers.isEmpty()) {
+            setGeoJson("say-towers-src", emptyFc())
+            return
+        }
+        val withLabel = (map?.cameraPosition?.zoom ?: 0.0) >= 12.5
+        val feats = JSONArray()
+        for (t in towers) {
+            val imgKey = "tw-${t.net}-${t.gen}-${if (withLabel) 1 else 0}"
+            if (addedTowerImages.add(imgKey)) {
+                runCatching { s.addImage(imgKey, MapBitmaps.renderTower(t.colorHex, "${t.operator} ${t.gen}", withLabel)) }
+            }
+            feats.put(pointFeature(t.lat, t.lng, JSONObject().put("img", imgKey)))
+        }
+        setGeoJson("say-towers-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
+    }
+
+    fun updateNames(list: List<NamedPlace>) {
+        val feats = JSONArray()
+        list.forEach { p ->
+            feats.put(pointFeature(p.lat, p.lng, JSONObject().put("name", p.name).put("color", p.colorHex)))
+        }
+        setGeoJson("say-names-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
+    }
+
+    fun updateMajorPois(list: List<MajorPoi>) {
+        val feats = JSONArray()
+        list.forEach { p ->
+            feats.put(pointFeature(p.lat, p.lng, JSONObject().put("name", p.name).put("color", p.colorHex)))
+        }
+        setGeoJson("say-major-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
+    }
+
+    fun updateTracks(on: Boolean) {
+        val s = style ?: return
+        runCatching { s.removeLayer("say-tracks") }
+        if (!on) return
+        runCatching {
+            if (s.getSource("openmaptiles") != null) {
+                val layer = LineLayer("say-tracks", "openmaptiles").apply {
+                    sourceLayer = "transportation"
+                    minZoom = 7f
+                    setFilter(Expression.eq(Expression.get("class"), Expression.literal("track")))
+                    setProperties(
+                        PropertyFactory.lineColor("#B45309"),
+                        PropertyFactory.lineWidth(2.8f),
+                        PropertyFactory.lineOpacity(0.95f),
+                        PropertyFactory.lineDasharray(arrayOf(2f, 1.2f))
+                    )
+                }
+                s.addLayer(layer)
+            }
+        }
+    }
+
+    private fun pointFeature(lat: Double, lng: Double, props: JSONObject): JSONObject =
+        JSONObject().put("type", "Feature")
+            .put("geometry", JSONObject().put("type", "Point").put("coordinates", JSONArray().put(lng).put(lat)))
+            .put("properties", props)
+
+    private fun pointFc(lat: Double, lng: Double, props: JSONObject): String =
+        JSONObject().put("type", "FeatureCollection").put("features", JSONArray().put(pointFeature(lat, lng, props))).toString()
+
+    // ---- Camera Controls ----
+    fun goTo(lat: Double, lng: Double, zoom: Double = 15.0) {
+        map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(lat, lng), zoom))
+    }
+
+    fun fitRoute(pts: List<Pair<Double, Double>>) {
+        val m = map ?: return
+        if (pts.size < 2) return
+        runCatching {
+            val builder = LatLngBounds.Builder()
+            pts.forEach { builder.include(LatLng(it.first, it.second)) }
+            m.animateCamera(CameraUpdateFactory.newLatLngBounds(builder.build(), 80, 180, 80, 200))
+        }
+    }
+
+    fun zoomIn() { map?.animateCamera(CameraUpdateFactory.zoomIn()) }
+    fun zoomOut() { map?.animateCamera(CameraUpdateFactory.zoomOut()) }
+    fun resetNorth() {
+        val m = map ?: return
+        val cur = m.cameraPosition
+        m.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(cur).bearing(0.0).build()))
+    }
+    fun toggle3d() {
+        val m = map ?: return
+        val cur = m.cameraPosition
+        val nextTilt = if (cur.tilt > 5.0) 0.0 else 60.0
+        m.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(cur).tilt(nextTilt).build()))
+    }
+
+    fun visibleBounds(): LatLngBounds? = runCatching { map?.projection?.visibleRegion?.latLngBounds }.getOrNull()
+
+    fun followUpdate(mode: FollowMode, lat: Double, lng: Double, heading: Double?, speed: Int, toNext: Double?, navActive: Boolean) {
+        if (mode == FollowMode.FREE) return
+        val m = map ?: return
+        val cam = m.cameraPosition
+        var zoom = cam.zoom
+        if (mode == FollowMode.AUTO || mode == FollowMode.HEADING) {
+            var z = when {
+                speed < 15 -> 17.4
+                speed < 40 -> 16.8
+                speed < 70 -> 16.1
+                speed < 100 -> 15.4
+                else -> 14.8
+            }
+            if (navActive && toNext != null && toNext < 300.0) z += 0.7
+            z = z.coerceIn(12.0, 18.2)
+            if (kotlin.math.abs(z - zoom) > 0.3) zoom = z
+        }
+        val target = LatLng(lat, lng)
+        when (mode) {
+            FollowMode.HEADING -> {
+                val b = if (heading != null && speed >= 5) heading else cam.bearing
+                m.animateCamera(CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder().target(target).zoom(zoom).bearing(b).tilt(cam.tilt).build()
+                ))
+            }
+            FollowMode.AUTO -> m.animateCamera(CameraUpdateFactory.newLatLngZoom(target, zoom))
+            FollowMode.FIXED -> m.animateCamera(CameraUpdateFactory.newLatLng(target))
+            FollowMode.FREE -> Unit
+        }
+    }
+
+    fun downloadOfflineRegion(
+        context: Context,
+        name: String,
+        bounds: LatLngBounds,
+        styleUrl: String,
+        minZoom: Double,
+        maxZoom: Double,
+        onProgress: (Float, String) -> Unit
+    ) {
+        val om = OfflineManager.getInstance(context.applicationContext)
+        val def = OfflineTilePyramidRegionDefinition(
+            styleUrl,
+            bounds,
+            minZoom,
+            maxZoom,
+            context.resources.displayMetrics.density
+        )
+        val meta = JSONObject().put("name", name).toString().toByteArray(Charsets.UTF_8)
+        om.createOfflineRegion(def, meta, object : OfflineManager.CreateOfflineRegionCallback {
+            override fun onCreate(offlineRegion: OfflineRegion) {
+                offlineRegion.setObserver(object : OfflineRegion.OfflineRegionObserver {
+                    override fun onStatusChanged(status: OfflineRegionStatus) {
+                        val pct = if (status.requiredResourceCount > 0) {
+                            (status.completedResourceCount.toFloat() / status.requiredResourceCount.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        if (status.isComplete) {
+                            onProgress(1f, "تم ✅ — هذي المنطقة تشتغل الحين بدون نت")
+                        } else {
+                            onProgress(pct, "جاري التنزيل… ${(pct * 100).toInt()}%")
+                        }
+                    }
+
+                    override fun onError(error: OfflineRegionError) {
+                        onProgress(0f, "صار خطأ — تأكد من النت وجرب منطقة أصغر")
+                    }
+
+                    override fun mapboxTileCountLimitExceeded(limit: Long) {
+                        onProgress(0f, "تجاوز الحد المسموح للقطع ($limit) — اختر منطقة أصغر")
+                    }
+                })
+                offlineRegion.setDownloadState(OfflineRegion.STATE_ACTIVE)
+            }
+
+            override fun onError(error: String) {
+                onProgress(0f, "تعذّر بدء التنزيل: $error")
+            }
+        })
+    }
+}
+
+@Composable
+fun SayMapView(
+    controller: SayMapController,
+    styleContent: String?,
+    onStyleReady: () -> Unit,
+    onUserMove: () -> Unit,
+    onIdle: () -> Unit,
+    onTap: (lat: Double, lng: Double) -> Unit,
+    onLongPress: (lat: Double, lng: Double) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mapViewHolder = remember { arrayOfNulls<MapView>(1) }
+    val loadedStyleRef = remember { arrayOfNulls<String>(1) }
+
+    fun applyStyle(m: MapLibreMap, s: String) {
+        if (loadedStyleRef[0] == s) return
+        loadedStyleRef[0] = s
+        val builder = if (s.trimStart().startsWith("{")) Style.Builder().fromJson(s) else Style.Builder().fromUri(s)
+        m.setStyle(builder) { loaded ->
+            controller.onStyleLoaded(loaded)
+            onStyleReady()
+        }
+    }
+
+    LaunchedEffect(styleContent) {
+        val m = controller.map
+        if (m != null && !styleContent.isNullOrBlank()) {
+            applyStyle(m, styleContent)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            val mv = mapViewHolder[0] ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_START -> mv.onStart()
+                Lifecycle.Event.ON_RESUME -> mv.onResume()
+                Lifecycle.Event.ON_PAUSE -> mv.onPause()
+                Lifecycle.Event.ON_STOP -> mv.onStop()
+                Lifecycle.Event.ON_DESTROY -> mv.onDestroy()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            mapViewHolder[0]?.onDestroy()
+        }
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            MapView(ctx).apply {
+                onCreate(null)
+                onStart()
+                onResume()
+                mapViewHolder[0] = this
+                getMapAsync { m ->
+                    controller.attach(m)
+                    m.cameraPosition = CameraPosition.Builder()
+                        .target(LatLng(24.7136, 46.6753))
+                        .zoom(11.0)
+                        .build()
+                    m.addOnCameraMoveStartedListener { reason ->
+                        if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                            onUserMove()
+                        }
+                    }
+                    m.addOnCameraIdleListener { onIdle() }
+                    m.addOnMapClickListener { ll ->
+                        onTap(ll.latitude, ll.longitude)
+                        true
+                    }
+                    m.addOnMapLongClickListener { ll ->
+                        onLongPress(ll.latitude, ll.longitude)
+                        true
+                    }
+                    if (!styleContent.isNullOrBlank()) {
+                        applyStyle(m, styleContent)
+                    }
+                }
+            }
+        }
+    )
+}

@@ -1,0 +1,507 @@
+package com.example.sayarati.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.CellTower
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.SatelliteAlt
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.example.sayarati.model.AppMode
+import com.example.sayarati.model.FollowMode
+import com.example.sayarati.model.Pin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.SecureRandom
+
+data class UiAppearance(
+    val opacity: Float = 0.94f,
+    val tone: Float = 0.0f
+) {
+    val cardColor: Color
+        get() = lerp(Color(0xFF0A0F16), Color(0xFF5B6B80), tone.coerceIn(0f, 1f))
+            .copy(alpha = opacity.coerceIn(0.15f, 1f))
+}
+
+data class CarIconConfig(
+    val modelId: String = "sedan",
+    val colorHex: String = "auto",
+    val size: Float = 1.0f,
+    val rotate: Boolean = true,
+    val cone: Boolean = true
+)
+
+data class TabDef(
+    val id: String,
+    val label: String,
+    val icon: ImageVector
+)
+
+object FileStore {
+    private lateinit var rootDir: File
+
+    fun init(context: Context) {
+        rootDir = context.applicationContext.filesDir
+    }
+
+    fun file(name: String): File = File(rootDir, name)
+
+    @Synchronized
+    fun append(name: String, row: JSONObject) {
+        runCatching {
+            file(name).appendText("${row}\n")
+        }
+    }
+
+    @Synchronized
+    fun readAll(name: String): List<JSONObject> {
+        val f = file(name)
+        if (!f.exists()) return emptyList()
+        val out = mutableListOf<JSONObject>()
+        runCatching {
+            f.forEachLine { line ->
+                val trimmed = line.trim()
+                if (trimmed.isNotEmpty()) {
+                    runCatching { out.add(JSONObject(trimmed)) }
+                }
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun writeAll(name: String, rows: List<JSONObject>) {
+        runCatching {
+            file(name).writeText(rows.joinToString("\n") { it.toString() } + if (rows.isNotEmpty()) "\n" else "")
+        }
+    }
+}
+
+object AppPrefs {
+    private lateinit var prefs: SharedPreferences
+
+    private val _mode = MutableStateFlow(AppMode.PICKER)
+    val mode: StateFlow<AppMode> = _mode.asStateFlow()
+
+    private val _ui = MutableStateFlow(UiAppearance())
+    val ui: StateFlow<UiAppearance> = _ui.asStateFlow()
+
+    private val _carIcon = MutableStateFlow(CarIconConfig())
+    val carIcon: StateFlow<CarIconConfig> = _carIcon.asStateFlow()
+
+    private val _gpsRaw = MutableStateFlow(true)
+    val gpsRaw: StateFlow<Boolean> = _gpsRaw.asStateFlow()
+
+    private val _awakeAlways = MutableStateFlow(false)
+    val awakeAlways: StateFlow<Boolean> = _awakeAlways.asStateFlow()
+
+    private val _tabsRev = MutableStateFlow(0)
+    val tabsRev: StateFlow<Int> = _tabsRev.asStateFlow()
+
+    private val _pins = MutableStateFlow<List<Pin>>(emptyList())
+    val pins: StateFlow<List<Pin>> = _pins.asStateFlow()
+
+    val carTabs = listOf(
+        TabDef("trip", "الرحلة", Icons.Filled.Route),
+        TabDef("wild", "البر", Icons.Filled.Terrain),
+        TabDef("map", "الخرائط", Icons.Filled.Layers),
+        TabDef("search", "بحث", Icons.Filled.Search),
+        TabDef("locate", "موقعي", Icons.Filled.MyLocation),
+        TabDef("pin", "ثبّت كشتة", Icons.Filled.AddLocationAlt),
+        TabDef("tower", "أقرب برج", Icons.Filled.CellTower),
+        TabDef("gnss", "الأقمار", Icons.Filled.SatelliteAlt),
+        TabDef("more", "المزيد", Icons.Filled.Apps)
+    )
+
+    val phoneTabs = listOf(
+        TabDef("gocar", "ودّني لها", Icons.AutoMirrored.Filled.DirectionsWalk),
+        TabDef("bt", "بلوتوث", Icons.Filled.Bluetooth),
+        TabDef("guard", "تنبيه الحركة", Icons.Outlined.Shield),
+        TabDef("findcar", "وين سيارتي", Icons.Filled.DirectionsCar),
+        TabDef("map", "الخرائط", Icons.Filled.Layers),
+        TabDef("search", "بحث", Icons.Filled.Search),
+        TabDef("locate", "موقعي", Icons.Filled.MyLocation),
+        TabDef("pin", "ثبّت كشتة", Icons.Filled.AddLocationAlt),
+        TabDef("wild", "البر", Icons.Filled.Terrain),
+        TabDef("tower", "أقرب برج", Icons.Filled.CellTower),
+        TabDef("gnss", "الأقمار", Icons.Filled.SatelliteAlt),
+        TabDef("more", "المزيد", Icons.Filled.Apps)
+    )
+
+    const val MAX_TABS = 5
+
+    fun init(context: Context) {
+        FileStore.init(context)
+        prefs = context.applicationContext.getSharedPreferences("sayarati_prefs", Context.MODE_PRIVATE)
+        _mode.value = when (prefs.getString("mode", null)) {
+            "car" -> AppMode.CAR
+            "phone" -> AppMode.PHONE
+            else -> AppMode.PICKER
+        }
+        _ui.value = UiAppearance(
+            opacity = prefs.getFloat("ui_opacity", 0.94f),
+            tone = prefs.getFloat("ui_tone", 0.0f)
+        )
+        _carIcon.value = CarIconConfig(
+            modelId = prefs.getString("car_icon_model", "sedan") ?: "sedan",
+            colorHex = prefs.getString("car_icon_color", "auto") ?: "auto",
+            size = prefs.getFloat("car_icon_size", 1.0f),
+            rotate = prefs.getBoolean("car_icon_rotate", true),
+            cone = prefs.getBoolean("car_icon_cone", true)
+        )
+        _gpsRaw.value = prefs.getBoolean("gps_raw", _mode.value == AppMode.CAR)
+        _awakeAlways.value = prefs.getBoolean("awake_always", false)
+        _pins.value = loadPinsFromPrefs()
+    }
+
+    fun setMode(m: AppMode) {
+        _mode.value = m
+        val str = when (m) {
+            AppMode.CAR -> "car"
+            AppMode.PHONE -> "phone"
+            AppMode.PICKER -> null
+        }
+        prefs.edit().putString("mode", str).apply()
+    }
+
+    fun ensureCarId(): String {
+        val existing = prefs.getString("car_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val rnd = SecureRandom()
+        val hex = "0123456789abcdef"
+        val id = buildString(40) {
+            repeat(40) { append(hex[rnd.nextInt(16)]) }
+        }
+        prefs.edit().putString("car_id", id).apply()
+        return id
+    }
+
+    var carId: String
+        get() = prefs.getString("car_id", "") ?: ""
+        set(value) = prefs.edit().putString("car_id", value).apply()
+
+    var carName: String
+        get() = prefs.getString("car_name", "سيارتي") ?: "سيارتي"
+        set(value) = prefs.edit().putString("car_name", value.ifBlank { "سيارتي" }).apply()
+
+    var pairJson: String?
+        get() = prefs.getString("pair", null)
+        set(value) = prefs.edit().putString("pair", value).apply()
+
+    var tripStartMs: Long
+        get() {
+            val saved = prefs.getLong("trip_start", -1L)
+            return if (saved > 0) saved else System.currentTimeMillis() - 12L * 3600L * 1000L
+        }
+        set(value) = prefs.edit().putLong("trip_start", value).apply()
+
+    var followModeIndex: Int
+        get() = prefs.getInt("follow_mode", FollowMode.FIXED.ordinal).coerceIn(1, 3)
+        set(value) = prefs.edit().putInt("follow_mode", value.coerceIn(1, 3)).apply()
+
+    var speedFallback: Int
+        get() = prefs.getInt("speed_fallback", 140).coerceIn(40, 220)
+        set(value) = prefs.edit().putInt("speed_fallback", value.coerceIn(40, 220)).apply()
+
+    var mapTheme: String
+        get() = prefs.getString("map_theme", "desert") ?: "desert"
+        set(value) = prefs.edit().putString("map_theme", value).apply()
+
+    var mapBase: String
+        get() = prefs.getString("map_base", null)
+            ?: if (Keys.isSet(Keys.mapTiler)) "hybrid" else "esrimax"
+        set(value) = prefs.edit().putString("map_base", value).apply()
+
+    var mapOverlays: Set<String>
+        get() = prefs.getStringSet("map_overlays_v2", null) ?: setOf("trail", "pins", "names")
+        set(value) = prefs.edit().putStringSet("map_overlays_v2", value).apply()
+
+    var customMapsJson: String
+        get() = prefs.getString("custom_maps", "[]") ?: "[]"
+        set(value) = prefs.edit().putString("custom_maps", value).apply()
+
+    var namesCells: Set<String>
+        get() = prefs.getStringSet("names_cells3", emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet("names_cells3", value).apply()
+
+    var majorPoiCells: Set<String>
+        get() = prefs.getStringSet("poi_cells1", emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet("poi_cells1", value).apply()
+
+    fun updateUi(opacity: Float = _ui.value.opacity, tone: Float = _ui.value.tone) {
+        val next = UiAppearance(opacity.coerceIn(0.15f, 1f), tone.coerceIn(0f, 1f))
+        _ui.value = next
+        prefs.edit()
+            .putFloat("ui_opacity", next.opacity)
+            .putFloat("ui_tone", next.tone)
+            .apply()
+    }
+
+    fun updateCarIcon(
+        modelId: String = _carIcon.value.modelId,
+        colorHex: String = _carIcon.value.colorHex,
+        size: Float = _carIcon.value.size,
+        rotate: Boolean = _carIcon.value.rotate,
+        cone: Boolean = _carIcon.value.cone
+    ) {
+        val next = CarIconConfig(modelId, colorHex, size.coerceIn(0.5f, 2.5f), rotate, cone)
+        _carIcon.value = next
+        prefs.edit()
+            .putString("car_icon_model", next.modelId)
+            .putString("car_icon_color", next.colorHex)
+            .putFloat("car_icon_size", next.size)
+            .putBoolean("car_icon_rotate", next.rotate)
+            .putBoolean("car_icon_cone", next.cone)
+            .apply()
+    }
+
+    fun setGpsRaw(raw: Boolean) {
+        _gpsRaw.value = raw
+        prefs.edit().putBoolean("gps_raw", raw).apply()
+    }
+
+    fun setAwakeAlways(always: Boolean) {
+        _awakeAlways.value = always
+        prefs.edit().putBoolean("awake_always", always).apply()
+    }
+
+    // ---- Customizable Bottom Tabs ----
+    fun allTabs(phone: Boolean): List<TabDef> = if (phone) phoneTabs else carTabs
+
+    private fun defaultOnTabs(phone: Boolean): Set<String> =
+        if (phone) setOf("gocar", "bt", "guard", "map", "more")
+        else setOf("trip", "wild", "map", "more")
+
+    fun tabOrder(phone: Boolean): List<String> {
+        val all = allTabs(phone)
+        val key = if (phone) "tabs_order_phone" else "tabs_order_car"
+        val raw = prefs.getString(key, null)
+        if (raw.isNullOrBlank()) return all.map { it.id }
+        val known = raw.split(",").filter { id -> all.any { it.id == id } }.toMutableList()
+        for (t in all) if (t.id !in known) known.add(t.id)
+        return known
+    }
+
+    fun tabEnabled(phone: Boolean): Set<String> {
+        val all = allTabs(phone)
+        val key = if (phone) "tabs_on_phone" else "tabs_on_car"
+        val set = prefs.getStringSet(key, null)
+        val out = (set?.filter { id -> all.any { it.id == id } }?.toMutableSet())
+            ?: defaultOnTabs(phone).toMutableSet()
+        out.add("more")
+        return out
+    }
+
+    fun visibleTabs(phone: Boolean): List<TabDef> {
+        val all = allTabs(phone).associateBy { it.id }
+        val enabled = tabEnabled(phone)
+        return tabOrder(phone).filter { it in enabled }.mapNotNull { all[it] }
+    }
+
+    fun toggleTab(phone: Boolean, id: String, value: Boolean): Boolean {
+        if (id == "more") return false
+        val enabled = tabEnabled(phone).toMutableSet()
+        if (value && enabled.size >= MAX_TABS) return false
+        if (value) enabled.add(id) else enabled.remove(id)
+        val key = if (phone) "tabs_on_phone" else "tabs_on_car"
+        prefs.edit().putStringSet(key, enabled).apply()
+        _tabsRev.value++
+        return true
+    }
+
+    fun moveTab(phone: Boolean, from: Int, to: Int) {
+        val order = tabOrder(phone).toMutableList()
+        if (from !in order.indices || to !in order.indices) return
+        val item = order.removeAt(from)
+        order.add(to, item)
+        val key = if (phone) "tabs_order_phone" else "tabs_order_car"
+        prefs.edit().putString(key, order.joinToString(",")).apply()
+        _tabsRev.value++
+    }
+
+    fun resetTabs(phone: Boolean) {
+        val orderKey = if (phone) "tabs_order_phone" else "tabs_order_car"
+        val onKey = if (phone) "tabs_on_phone" else "tabs_on_car"
+        prefs.edit().remove(orderKey).remove(onKey).apply()
+        _tabsRev.value++
+    }
+
+    // ---- Pins & Sync ----
+    private fun loadPinsFromPrefs(): List<Pin> {
+        val out = mutableListOf<Pin>()
+        runCatching {
+            val arr = JSONArray(prefs.getString("pins", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                out.add(Pin.fromJson(arr.getJSONObject(i)))
+            }
+        }
+        return out
+    }
+
+    private fun savePinsToPrefs(list: List<Pin>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("pins", arr.toString()).apply()
+        _pins.value = list
+    }
+
+    private fun loadTombs(): MutableMap<String, Long> {
+        val out = mutableMapOf<String, Long>()
+        runCatching {
+            val obj = JSONObject(prefs.getString("pins_del", "{}") ?: "{}")
+            val it = obj.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                out[k] = obj.optLong(k, 0L)
+            }
+        }
+        return out
+    }
+
+    private fun saveTombs(tombs: Map<String, Long>) {
+        val obj = JSONObject()
+        tombs.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString("pins_del", obj.toString()).apply()
+    }
+
+    fun addPin(name: String, lat: Double, lng: Double, icon: String): Pin {
+        val now = System.currentTimeMillis()
+        val id = "p${now.toString(36)}${SecureRandom().nextInt(1 shl 30).toString(36)}"
+        val pin = Pin(id = id, name = name, icon = icon, lat = lat, lng = lng, t = now, u = now)
+        savePinsToPrefs(_pins.value + pin)
+        return pin
+    }
+
+    fun updatePinIcon(id: String, icon: String) {
+        val now = System.currentTimeMillis()
+        val next = _pins.value.map { if (it.id == id) it.copy(icon = icon, u = now) else it }
+        savePinsToPrefs(next)
+    }
+
+    fun removePin(id: String) {
+        val tombs = loadTombs()
+        tombs[id] = System.currentTimeMillis()
+        saveTombs(tombs)
+        savePinsToPrefs(_pins.value.filterNot { it.id == id })
+    }
+
+    private val syncMutex = Mutex()
+
+    suspend fun syncPinsAndLook(cloud: CloudClient?): Boolean = syncMutex.withLock {
+        if (cloud == null) return false
+        return withContext(Dispatchers.IO) {
+            var changed = false
+            runCatching {
+                val remote = cloud.getMap("pins")
+                if (remote != null) {
+                    val tombs = loadTombs()
+                    val win = mutableMapOf<String, JSONObject>()
+                    fun uOf(o: JSONObject): Long = o.optLong("u", o.optLong("t", 0L))
+                    fun consider(o: JSONObject) {
+                        val id = o.optString("id")
+                        if (id.isEmpty()) return
+                        val cur = win[id]
+                        if (cur == null || uOf(o) > uOf(cur)) win[id] = o
+                    }
+                    _pins.value.forEach { consider(it.toJson()) }
+                    tombs.forEach { (id, u) ->
+                        consider(JSONObject().put("id", id).put("del", true).put("u", u))
+                    }
+                    val rKeys = remote.keys()
+                    while (rKeys.hasNext()) {
+                        val rk = rKeys.next()
+                        remote.optJSONObject(rk)?.let { consider(it) }
+                    }
+
+                    val push = JSONObject()
+                    for (w in win.values) {
+                        val wid = w.optString("id")
+                        val r = remote.optJSONObject(wid)
+                        if (r == null || uOf(r) < uOf(w)) push.put(wid, w)
+                    }
+                    if (push.length() > 0) cloud.patchMap("pins", push)
+
+                    val live = win.values
+                        .filter { !it.optBoolean("del", false) }
+                        .map { Pin.fromJson(it) }
+                        .sortedBy { it.t }
+                    val newTombs = win.values
+                        .filter { it.optBoolean("del", false) }
+                        .associate { it.optString("id") to uOf(it) }
+                    if (live != _pins.value) {
+                        savePinsToPrefs(live)
+                        changed = true
+                    }
+                    saveTombs(newTombs)
+                }
+
+                // Sync Look (pull if remote newer)
+                val remoteLook = cloud.getMap("look")
+                if (remoteLook != null && remoteLook.length() > 0) {
+                    val ru = remoteLook.optLong("u", 0L)
+                    val localU = prefs.getLong("look_u", 0L)
+                    if (ru > localU) {
+                        updateCarIcon(
+                            modelId = remoteLook.optString("model", _carIcon.value.modelId),
+                            colorHex = remoteLook.optString("color", _carIcon.value.colorHex),
+                            size = remoteLook.optDouble("size", _carIcon.value.size.toDouble()).toFloat(),
+                            rotate = remoteLook.optBoolean("rot", _carIcon.value.rotate),
+                            cone = remoteLook.optBoolean("cone", _carIcon.value.cone)
+                        )
+                        updateUi(
+                            opacity = remoteLook.optDouble("opacity", _ui.value.opacity.toDouble()).toFloat(),
+                            tone = remoteLook.optDouble("tone", _ui.value.tone.toDouble()).toFloat()
+                        )
+                        prefs.edit().putLong("look_u", ru).apply()
+                        changed = true
+                    }
+                }
+            }
+            changed
+        }
+    }
+
+    suspend fun pushLook(cloud: CloudClient?) {
+        if (cloud == null) return
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val u = System.currentTimeMillis()
+                val c = _carIcon.value
+                val ui = _ui.value
+                val body = JSONObject().apply {
+                    put("model", c.modelId)
+                    put("color", c.colorHex)
+                    put("size", c.size.toDouble())
+                    put("rot", c.rotate)
+                    put("cone", c.cone)
+                    put("opacity", ui.opacity.toDouble())
+                    put("tone", ui.tone.toDouble())
+                    put("u", u)
+                }
+                if (cloud.putMap("look", body)) {
+                    prefs.edit().putLong("look_u", u).apply()
+                }
+            }
+        }
+    }
+}
