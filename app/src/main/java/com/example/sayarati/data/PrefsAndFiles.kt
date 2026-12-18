@@ -328,7 +328,7 @@ object AppPrefs {
     fun allTabs(phone: Boolean): List<TabDef> = if (phone) phoneTabs else carTabs
 
     private fun defaultOnTabs(phone: Boolean): Set<String> =
-        if (phone) setOf("trip", "history", "findcar", "map", "more")
+        if (phone) setOf("trip", "wild", "map", "search", "more")
         else setOf("trip", "history", "wild", "map", "more")
 
     fun tabOrder(phone: Boolean): List<String> {
@@ -343,7 +343,7 @@ object AppPrefs {
 
     fun tabEnabled(phone: Boolean): Set<String> {
         val all = allTabs(phone)
-        val key = if (phone) "tabs_on_phone" else "tabs_on_car"
+        val key = if (phone) "tabs_on_phone_v2" else "tabs_on_car"
         val set = prefs.getStringSet(key, null)
         val out = (set?.filter { id -> all.any { it.id == id } }?.toMutableSet())
             ?: defaultOnTabs(phone).toMutableSet()
@@ -362,7 +362,7 @@ object AppPrefs {
         val enabled = tabEnabled(phone).toMutableSet()
         if (value && enabled.size >= MAX_TABS) return false
         if (value) enabled.add(id) else enabled.remove(id)
-        val key = if (phone) "tabs_on_phone" else "tabs_on_car"
+        val key = if (phone) "tabs_on_phone_v2" else "tabs_on_car"
         prefs.edit().putStringSet(key, enabled).apply()
         _tabsRev.value++
         return true
@@ -380,7 +380,7 @@ object AppPrefs {
 
     fun resetTabs(phone: Boolean) {
         val orderKey = if (phone) "tabs_order_phone" else "tabs_order_car"
-        val onKey = if (phone) "tabs_on_phone" else "tabs_on_car"
+        val onKey = if (phone) "tabs_on_phone_v2" else "tabs_on_car"
         prefs.edit().remove(orderKey).remove(onKey).apply()
         _tabsRev.value++
     }

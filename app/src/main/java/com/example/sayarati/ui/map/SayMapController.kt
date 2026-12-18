@@ -67,6 +67,10 @@ class SayMapController {
         private set
     var carLng: Double? = null
         private set
+    var userLat: Double? = null
+        private set
+    var userLng: Double? = null
+        private set
     var heading: Double = 0.0
         private set
 
@@ -102,6 +106,11 @@ class SayMapController {
         addedTowerImages.clear()
         ensureBaseSourcesAndLayers(s)
         routePts?.let { updateRoute(it) }
+        val uLa = userLat
+        val uLo = userLng
+        if (uLa != null && uLo != null) {
+            setGeoJson("say-user-src", pointFc(uLa, uLo, JSONObject()))
+        }
     }
 
     fun detach() {
@@ -343,22 +352,22 @@ class SayMapController {
                 )
             )
         }
-        // 8b. User GPS live dot (especially useful in Phone Mode & before first car fix)
+        // 8b. User GPS live dot (Phone Mode primary marker & Car pre-fix marker)
         if (s.getSource("say-user-src") == null) {
             s.addSource(GeoJsonSource("say-user-src", emptyFc()))
             s.addLayer(
                 CircleLayer("say-user-halo", "say-user-src").withProperties(
-                    PropertyFactory.circleRadius(18f),
+                    PropertyFactory.circleRadius(22f),
                     PropertyFactory.circleColor("#3B82F6"),
-                    PropertyFactory.circleOpacity(0.22f)
+                    PropertyFactory.circleOpacity(0.26f)
                 )
             )
             s.addLayer(
                 CircleLayer("say-user-dot", "say-user-src").withProperties(
-                    PropertyFactory.circleRadius(8f),
+                    PropertyFactory.circleRadius(9f),
                     PropertyFactory.circleColor("#2563EB"),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(3f)
+                    PropertyFactory.circleStrokeWidth(3.5f)
                 )
             )
         }
@@ -440,11 +449,19 @@ class SayMapController {
     }
 
     fun updateUserLocation(lat: Double?, lng: Double?) {
+        userLat = lat
+        userLng = lng
         if (lat == null || lng == null) {
             setGeoJson("say-user-src", emptyFc())
             return
         }
         setGeoJson("say-user-src", pointFc(lat, lng, JSONObject()))
+    }
+
+    fun clearCar() {
+        carLat = null
+        carLng = null
+        setGeoJson("say-car-src", emptyFc())
     }
 
     fun updateCar(lat: Double, lng: Double, autoColor: String, hdg: Int = -1, moving: Boolean = true, cfg: CarIconConfig = AppPrefs.carIcon.value) {

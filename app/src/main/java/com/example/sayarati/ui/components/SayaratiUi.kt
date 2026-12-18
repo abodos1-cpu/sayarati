@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -114,14 +115,24 @@ fun StatusLine(icon: String, text: String) {
 }
 
 @Composable
-fun StatusChip(text: String, color: Color? = null) {
+fun StatusChip(text: String, color: Color? = null, compact: Boolean = false) {
     val bg = color?.copy(alpha = 0.25f) ?: Color.White.copy(alpha = 0.08f)
     Box(
         modifier = Modifier
             .background(bg, RoundedCornerShape(20.dp))
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(
+                horizontal = if (compact) 8.dp else 10.dp,
+                vertical = if (compact) 3.dp else 5.dp
+            )
     ) {
-        Text(text, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text,
+            color = Color.White,
+            fontSize = if (compact) 11.sp else 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -132,13 +143,14 @@ fun SideBtn(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     active: Boolean = false,
+    compact: Boolean = false,
     tag: String? = null
 ) {
     val ui by AppPrefs.ui.collectAsState()
     Surface(
         onClick = onClick,
         modifier = modifier
-            .size(52.dp)
+            .size(if (compact) 48.dp else 52.dp)
             .let { if (tag != null) it.testTag(tag) else it },
         shape = CircleShape,
         color = if (active) SayAccent else ui.cardColor,
@@ -146,7 +158,12 @@ fun SideBtn(
         shadowElevation = 6.dp
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = contentDescription, tint = Color.White, modifier = Modifier.size(26.dp))
+            Icon(
+                icon,
+                contentDescription = contentDescription,
+                tint = Color.White,
+                modifier = Modifier.size(if (compact) 22.dp else 26.dp)
+            )
         }
     }
 }
@@ -158,24 +175,41 @@ fun ActionTile(
     sub: String? = null,
     active: Boolean = false,
     activeColor: Color = SayAccent,
+    modifier: Modifier = Modifier.width(152.dp),
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (active) activeColor else SayTileBg,
-        modifier = Modifier.width(152.dp)
+        modifier = modifier.heightIn(min = 96.dp)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp)
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp)
         ) {
-            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(30.dp))
-            Spacer(Modifier.height(8.dp))
-            Text(label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.height(6.dp))
+            Text(
+                label,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             if (sub != null) {
-                Spacer(Modifier.height(3.dp))
-                Text(sub, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    sub,
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -191,6 +225,7 @@ data class SayNavItem(
 @Composable
 fun SayNavBar(
     items: List<SayNavItem>,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val ui by AppPrefs.ui.collectAsState()
@@ -200,31 +235,41 @@ fun SayNavBar(
             .widthIn(max = 560.dp)
             .fillMaxWidth()
             .testTag("say_nav_bar"),
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(if (compact) 22.dp else 26.dp),
         color = ui.cardColor,
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
         shadowElevation = 10.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            modifier = Modifier.padding(
+                horizontal = if (compact) 4.dp else 6.dp,
+                vertical = if (compact) 4.dp else 6.dp
+            ),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
             items.forEach { item ->
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(20.dp))
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable(onClick = item.onClick)
-                        .padding(vertical = 8.dp)
+                        .padding(vertical = if (compact) 6.dp else 8.dp, horizontal = 2.dp)
                         .testTag("nav_tab_${item.id}")
                 ) {
-                    Icon(item.icon, contentDescription = item.label, tint = Color.White, modifier = Modifier.size(25.dp))
-                    Spacer(Modifier.height(3.dp))
+                    Icon(
+                        item.icon,
+                        contentDescription = item.label,
+                        tint = Color.White,
+                        modifier = Modifier.size(if (compact) 22.dp else 25.dp)
+                    )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         item.label,
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = if (compact) 11.sp else 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -239,13 +284,18 @@ fun SayNavBar(
 fun CompassButton(
     bearing: Float,
     onResetNorth: () -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val ui by AppPrefs.ui.collectAsState()
+    val btnSize = if (compact) 48.dp else 62.dp
+    val canvasSize = if (compact) 34.dp else 44.dp
+    val arrowLen = if (compact) 12.dp else 16.dp
+    val arrowHalfW = if (compact) 4.5.dp else 6.dp
     Surface(
         onClick = onResetNorth,
         modifier = modifier
-            .size(62.dp)
+            .size(btnSize)
             .testTag("compass_button"),
         shape = CircleShape,
         color = ui.cardColor,
@@ -253,19 +303,19 @@ fun CompassButton(
         shadowElevation = 6.dp
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.rotate(-bearing)) {
-            Canvas(modifier = Modifier.size(44.dp)) {
+            Canvas(modifier = Modifier.size(canvasSize)) {
                 val cx = size.width / 2f
                 val cy = size.height / 2f
                 val north = Path().apply {
-                    moveTo(cx, cy - 16.dp.toPx())
-                    lineTo(cx - 6.dp.toPx(), cy)
-                    lineTo(cx + 6.dp.toPx(), cy)
+                    moveTo(cx, cy - arrowLen.toPx())
+                    lineTo(cx - arrowHalfW.toPx(), cy)
+                    lineTo(cx + arrowHalfW.toPx(), cy)
                     close()
                 }
                 val south = Path().apply {
-                    moveTo(cx, cy + 16.dp.toPx())
-                    lineTo(cx - 6.dp.toPx(), cy)
-                    lineTo(cx + 6.dp.toPx(), cy)
+                    moveTo(cx, cy + arrowLen.toPx())
+                    lineTo(cx - arrowHalfW.toPx(), cy)
+                    lineTo(cx + arrowHalfW.toPx(), cy)
                     close()
                 }
                 drawPath(north, Color(0xFFEF4444))
@@ -274,11 +324,11 @@ fun CompassButton(
             Text(
                 "ش",
                 color = Color(0xFFEF4444),
-                fontSize = 12.sp,
+                fontSize = if (compact) 10.sp else 12.sp,
                 fontWeight = FontWeight.Black,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 2.dp)
+                    .padding(top = 1.dp)
             )
         }
     }
@@ -289,12 +339,54 @@ fun ZoomButtons(
     is3d: Boolean,
     onZoomIn: () -> Unit,
     onZoomOut: () -> Unit,
-    onToggle3d: () -> Unit
+    onToggle3d: () -> Unit,
+    compact: Boolean = false
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SideBtn(Icons.Filled.Add, "تقريب", onZoomIn, tag = "zoom_in_btn")
-        SideBtn(Icons.Filled.Remove, "تبعيد", onZoomOut, tag = "zoom_out_btn")
-        SideBtn(Icons.Filled.ViewInAr, "3D", onToggle3d, active = is3d, tag = "tilt_3d_btn")
+    if (compact) {
+        val ui by AppPrefs.ui.collectAsState()
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = ui.cardColor,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                shadowElevation = 6.dp
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable(onClick = onZoomIn)
+                            .testTag("zoom_in_btn")
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = "تقريب", tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier.width(30.dp)
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable(onClick = onZoomOut)
+                            .testTag("zoom_out_btn")
+                    ) {
+                        Icon(Icons.Filled.Remove, contentDescription = "تبعيد", tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+            SideBtn(Icons.Filled.ViewInAr, "3D", onToggle3d, active = is3d, compact = true, tag = "tilt_3d_btn")
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SideBtn(Icons.Filled.Add, "تقريب", onZoomIn, tag = "zoom_in_btn")
+            SideBtn(Icons.Filled.Remove, "تبعيد", onZoomOut, tag = "zoom_out_btn")
+            SideBtn(Icons.Filled.ViewInAr, "3D", onToggle3d, active = is3d, tag = "tilt_3d_btn")
+        }
     }
 }
 
@@ -303,6 +395,7 @@ fun CoordsBadge(
     lat: Double?,
     lng: Double?,
     onCopy: (String) -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (lat == null || lng == null) return
@@ -310,19 +403,27 @@ fun CoordsBadge(
     val text = "${"%.5f".format(Locale.US, lat)}, ${"%.5f".format(Locale.US, lng)}"
     Surface(
         onClick = { onCopy(text) },
-        modifier = modifier.testTag("coords_badge"),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag("coords_badge"),
         color = ui.cardColor,
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
     ) {
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Text(
-                "📍 $text",
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-            )
+        Box(contentAlignment = Alignment.Center) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    "📍 $text",
+                    color = Color.White,
+                    fontSize = if (compact) 11.5.sp else 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(
+                        horizontal = if (compact) 10.dp else 12.dp,
+                        vertical = if (compact) 8.dp else 12.dp
+                    )
+                )
+            }
         }
     }
 }
@@ -331,6 +432,7 @@ fun CoordsBadge(
 fun SpeedBadge(
     state: SpeedUiState,
     onClick: () -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (state.speed < 5 && state.camDist == null) return
@@ -338,31 +440,29 @@ fun SpeedBadge(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .testTag("speed_badge")
     ) {
         if (state.limit != null) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .background(Color.White, CircleShape)
-                    .padding(4.dp)
-                    .background(Color.White, CircleShape)
+            val ringSize = if (compact) 42.dp else 48.dp
+            Surface(
+                shape = CircleShape,
+                color = Color.White,
+                border = BorderStroke(if (compact) 4.dp else 5.dp, SayRed),
+                modifier = Modifier.size(ringSize)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.White,
-                    border = BorderStroke(5.dp, SayRed),
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("${state.limit}", color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Black)
-                    }
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        "${state.limit}",
+                        color = Color.Black,
+                        fontSize = if (compact) 14.sp else 16.sp,
+                        fontWeight = FontWeight.Black
+                    )
                 }
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(6.dp))
         }
         Surface(
             color = if (state.over) SayRed else ui.cardColor,
@@ -370,13 +470,16 @@ fun SpeedBadge(
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                modifier = Modifier.padding(
+                    horizontal = if (compact) 11.dp else 14.dp,
+                    vertical = if (compact) 6.dp else 8.dp
+                )
             ) {
-                Text("${state.speed}", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                Text("${state.speed}", color = Color.White, fontSize = if (compact) 19.sp else 22.sp, fontWeight = FontWeight.Black)
                 Text(
                     if (state.camDist != null) "📷 ${state.camDist.roundToInt()} م" else "كم/س",
                     color = Color.White.copy(alpha = 0.75f),
-                    fontSize = 12.sp
+                    fontSize = if (compact) 10.5.sp else 12.sp
                 )
             }
         }

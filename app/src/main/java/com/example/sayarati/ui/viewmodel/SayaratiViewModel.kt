@@ -176,6 +176,9 @@ class SayaratiViewModel(
     private val _phoneRecording = MutableStateFlow(true)
     val phoneRecording: StateFlow<Boolean> = _phoneRecording.asStateFlow()
 
+    private val _userPos = MutableStateFlow<Pt?>(null)
+    val userPos: StateFlow<Pt?> = _userPos.asStateFlow()
+
     val gnssState: StateFlow<GnssState> = gnssMonitor.state
     val mapConfig: StateFlow<MapConfigState> = MapStyleEngine.config
 
@@ -208,7 +211,7 @@ class SayaratiViewModel(
     private var localAllTrailPts: List<Pt> = emptyList()
     private var lastBtRecordedPt: Pt? = null
     private var lastPhoneSelfPt: Pt? = null
-    private var phoneSelfListener: LocationListener? = null
+    private val phoneSelfListeners = mutableListOf<LocationListener>()
     private var syncedLocalPinsOnce = false
     private val meshRelayedAt = ConcurrentHashMap<String, Long>()
     private val meshObserverJobs = mutableListOf<Job>()
@@ -748,23 +751,52 @@ class SayaratiViewModel(
 
     @android.annotation.SuppressLint("MissingPermission")
     private fun startPhoneSelfGps() {
-        if (!hasLocationPermission() || phoneSelfListener != null) return
-        val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
-        val listener = object : LocationListener {
-            override fun onLocationChanged(loc: Location) {
-                if (loc.accuracy > 80f) return
-                lastFreshUserLoc = loc
-                mapController.updateUserLocation(loc.latitude, loc.longitude)
-                val spdKmh = (loc.speed * 3.6f).roundToInt().coerceIn(0, 400)
+        if (!hasLocationPermission() || phoneSelfListeners.isNotEmpty()) return
+        val app = getApplication<Application>()
+        val lm = app.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+
+        fun handlePhoneLocation(loc: Location, fromLiveStream: Boolean) {
+            // Accept up to 350m accuracy for map display so indoors & quick cold-starts work immediately
+            if (loc.accuracy > 350f) return
+            val prev = lastFreshUserLoc
+            if (prev != null && loc.provider == LocationManager.NETWORK_PROVIDER &&
+                prev.provider == LocationManager.GPS_PROVIDER &&
+                (SystemClock.elapsedRealtimeNanos() - prev.elapsedRealtimeNanos) < 25_000_000_000L &&
+                prev.accuracy < loc.accuracy
+            ) {
+                return
+            }
+            lastFreshUserLoc = loc
+            val spdKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).roundToInt().coerceIn(0, 400) else 0
+            val hdg = if (loc.hasBearing() && spdKmh >= 3) loc.bearing.roundToInt() else -1
+            val now = System.currentTimeMillis()
+            val pt = Pt(loc.latitude, loc.longitude, now, spd = spdKmh, acc = loc.accuracy.roundToInt(), hdg = hdg)
+            _userPos.value = pt
+            mapController.updateUserLocation(loc.latitude, loc.longitude)
+
+            if (!initialCenteredOnUser) {
+                initialCenteredOnUser = true
+                mapController.goTo(loc.latitude, loc.longitude, 15.5)
+            }
+            if (fromLiveStream) {
                 updateSpeed(loc.latitude, loc.longitude, spdKmh)
                 if (_nav.value.active) {
                     updateNavProgress(loc.latitude, loc.longitude, loc.accuracy.roundToInt())
                 }
-                if (_phoneRecording.value) {
-                    val now = System.currentTimeMillis()
-                    val pt = Pt(loc.latitude, loc.longitude, now, spd = spdKmh, acc = loc.accuracy.roundToInt())
-                    val prev = lastPhoneSelfPt
-                    if (prev == null || prev.distanceTo(pt) >= Keys.TRAIL_MIN_METERS) {
+                if (AppPrefs.mode.value == AppMode.PHONE) {
+                    mapController.followUpdate(
+                        mode = _followMode.value,
+                        lat = loc.latitude,
+                        lng = loc.longitude,
+                        heading = if (hdg >= 0) hdg.toDouble() else mapController.heading,
+                        speed = spdKmh,
+                        toNext = if (_nav.value.active) _nav.value.toNext else null,
+                        navActive = _nav.value.active
+                    )
+                }
+                if (_phoneRecording.value && loc.accuracy <= 80f) {
+                    val prevPt = lastPhoneSelfPt
+                    if (prevPt == null || prevPt.distanceTo(pt) >= Keys.TRAIL_MIN_METERS) {
                         lastPhoneSelfPt = pt
                         viewModelScope.launch(Dispatchers.IO) {
                             FileStore.append(CarTrackingService.TRAIL_FILE, pt.toJson())
@@ -777,29 +809,63 @@ class SayaratiViewModel(
                     }
                 }
             }
+        }
+
+        // Seed immediately from best recent lastKnownLocation so user's blue dot appears instantaneously
+        val allProviders = runCatching { lm.allProviders }.getOrDefault(emptyList())
+        val seedProviders = buildList {
+            if (Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in allProviders) add(LocationManager.FUSED_PROVIDER)
+            if (LocationManager.GPS_PROVIDER in allProviders) add(LocationManager.GPS_PROVIDER)
+            if (LocationManager.NETWORK_PROVIDER in allProviders) add(LocationManager.NETWORK_PROVIDER)
+        }
+        val bestLast = seedProviders
+            .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+            .filter { loc ->
+                val ageSec = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000_000.0
+                ageSec in 0.0..600.0 && loc.accuracy in 0.1f..350f
+            }
+            .minByOrNull { it.accuracy }
+        if (bestLast != null) {
+            handlePhoneLocation(bestLast, fromLiveStream = false)
+        }
+
+        fun makeListener() = object : LocationListener {
+            override fun onLocationChanged(loc: Location) {
+                handlePhoneLocation(loc, fromLiveStream = true)
+            }
             @Deprecated("Deprecated in Android")
             override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
         }
-        phoneSelfListener = listener
+
+        val rawOnly = AppPrefs.gpsRaw.value
         runCatching {
-            val all = lm.allProviders
-            if (Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in all) {
+            if (!rawOnly && Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in allProviders) {
+                val l = makeListener()
+                phoneSelfListeners.add(l)
                 val req = android.location.LocationRequest.Builder(2000L)
                     .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
                     .setMinUpdateIntervalMillis(1000L)
                     .build()
-                lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, getApplication<Application>().mainExecutor, listener)
-            } else if (LocationManager.GPS_PROVIDER in all) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 3f, listener, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, app.mainExecutor, l)
+            }
+            if (LocationManager.GPS_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                val l = makeListener()
+                phoneSelfListeners.add(l)
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 2f, l, Looper.getMainLooper())
+            }
+            if (!rawOnly && LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                val l = makeListener()
+                phoneSelfListeners.add(l)
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 4000L, 5f, l, Looper.getMainLooper())
             }
         }
     }
 
     private fun stopPhoneSelfGps() {
-        val listener = phoneSelfListener ?: return
-        phoneSelfListener = null
+        if (phoneSelfListeners.isEmpty()) return
         val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-        runCatching { lm?.removeUpdates(listener) }
+        phoneSelfListeners.forEach { l -> runCatching { lm?.removeUpdates(l) } }
+        phoneSelfListeners.clear()
     }
 
     fun applyPairJson(raw: String, silent: Boolean = false): Boolean {
@@ -870,10 +936,17 @@ class SayaratiViewModel(
             else -> "#64748B"
         }
         mapController.updateCar(car.lat, car.lng, color, hdg = car.hdg, moving = moving)
-        if (!phoneFirstCentered) {
-            phoneFirstCentered = true
-            mapController.goTo(car.lat, car.lng, 16.0)
-        }
+        // Do NOT hijack the phone's camera away from the user's own location;
+        // the user can tap the dedicated "وين سيارتي" button whenever they want to jump to the car.
+    }
+
+    fun unpairCar() {
+        AppPrefs.pairJson = null
+        phonePollJob?.cancel()
+        phoneCloud = null
+        _phone.value = PhoneUiState(btAutoListening = _phone.value.btAutoListening)
+        mapController.clearCar()
+        emitToast("تم فك الربط — التطبيق يعمل الآن مستقل بالكامل على جوالك ✅")
     }
 
     fun togglePhoneGuard() {
@@ -1231,7 +1304,7 @@ class SayaratiViewModel(
             if (LocationManager.GPS_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 add(LocationManager.GPS_PROVIDER)
             }
-            if (!rawOnly && isEmpty() && LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            if (!rawOnly && LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 add(LocationManager.NETWORK_PROVIDER)
             }
         }
@@ -1250,16 +1323,31 @@ class SayaratiViewModel(
             fun acceptFix(loc: Location) {
                 val prev = bestFix
                 val isBetter = prev == null || loc.accuracy < prev.accuracy ||
-                    (loc.provider == LocationManager.GPS_PROVIDER && prev.provider != LocationManager.GPS_PROVIDER && loc.accuracy <= prev.accuracy + 15f)
+                    (loc.provider == LocationManager.GPS_PROVIDER && prev.provider != LocationManager.GPS_PROVIDER && loc.accuracy <= prev.accuracy + 20f)
                 if (!isBetter) return
                 bestFix = loc
                 lastFreshUserLoc = loc
+                val spdKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).roundToInt().coerceIn(0, 400) else 0
+                val hdg = if (loc.hasBearing() && spdKmh >= 3) loc.bearing.roundToInt() else -1
+                _userPos.value = Pt(loc.latitude, loc.longitude, System.currentTimeMillis(), spd = spdKmh, acc = loc.accuracy.roundToInt(), hdg = hdg)
                 mapController.updateUserLocation(loc.latitude, loc.longitude)
-                if (animate && (!movedCamera || loc.accuracy < 30f)) {
+                if (animate && (!movedCamera || loc.accuracy < 35f)) {
                     movedCamera = true
                     initialCenteredOnUser = true
-                    mapController.goTo(loc.latitude, loc.longitude, 15.5)
+                    mapController.goTo(loc.latitude, loc.longitude, 16.0)
                 }
+            }
+
+            // Instant fallback seed from recent lastKnownLocation so indoor taps pan immediately
+            val seed = activeProviders
+                .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+                .filter { loc ->
+                    val ageSec = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000_000.0
+                    ageSec in 0.0..300.0 && loc.accuracy in 0.1f..350f
+                }
+                .minByOrNull { it.accuracy }
+            if (seed != null) {
+                acceptFix(seed)
             }
 
             if (Build.VERSION.SDK_INT >= 30) {
@@ -1268,7 +1356,7 @@ class SayaratiViewModel(
                     signals.add(sig)
                     runCatching {
                         lm.getCurrentLocation(provider, sig, app.mainExecutor) { loc ->
-                            if (loc != null && loc.accuracy <= 150f) acceptFix(loc)
+                            if (loc != null && loc.accuracy <= 350f) acceptFix(loc)
                         }
                     }
                 }
@@ -1276,7 +1364,7 @@ class SayaratiViewModel(
                 activeProviders.forEach { provider ->
                     val listener = object : LocationListener {
                         override fun onLocationChanged(loc: Location) {
-                            if (loc.accuracy <= 150f) acceptFix(loc)
+                            if (loc.accuracy <= 350f) acceptFix(loc)
                         }
                         @Deprecated("Deprecated in Android")
                         override fun onStatusChanged(p: String?, s: Int, e: Bundle?) {}
@@ -1289,18 +1377,18 @@ class SayaratiViewModel(
             }
 
             try {
-                // Wait up to 9 seconds or until we lock <= 18m precision
-                repeat(18) {
+                // Wait up to 8 seconds or until we lock <= 20m precision
+                repeat(16) {
                     delay(500L)
                     val cur = bestFix
-                    if (cur != null && cur.accuracy <= 18f) return@repeat
+                    if (cur != null && cur.accuracy <= 20f) return@repeat
                 }
                 val finalFix = bestFix
                 if (showToast) {
                     if (finalFix != null) {
-                        emitToast("📍 تم تحديد موقعك بدقة ${finalFix.accuracy.roundToInt()} م")
+                        emitToast("📍 تم تحديد موقعك (دقة ${finalFix.accuracy.roundToInt()} م)")
                     } else {
-                        emitToast("تعذّر التقاط إشارة GPS دقيقة — تأكد من وجودك في مكان مفتوح")
+                        emitToast("تعذّر التقاط موقعك — تأكد من تشغيل GPS في إعدادات الجوال")
                     }
                 }
             } finally {
@@ -1312,13 +1400,26 @@ class SayaratiViewModel(
 
     fun locateMe() {
         engageFollow()
-        val liveCar = if (AppPrefs.mode.value == AppMode.CAR) CarTrackingService.status.value.pos else null
-        if (liveCar != null && System.currentTimeMillis() - liveCar.t < 20_000L && liveCar.acc <= 40) {
-            mapController.goTo(liveCar.lat, liveCar.lng, 16.0)
-            emitToast("📍 موقعك الحالي (دقة ${liveCar.acc} م)")
-            return
+        val mode = AppPrefs.mode.value
+        if (mode == AppMode.CAR) {
+            val liveCar = CarTrackingService.status.value.pos
+            if (liveCar != null && System.currentTimeMillis() - liveCar.t < 20_000L && liveCar.acc <= 40) {
+                mapController.goTo(liveCar.lat, liveCar.lng, 16.0)
+                emitToast("📍 موقعك الحالي (دقة ${liveCar.acc} م)")
+                return
+            }
+        } else {
+            // In Phone Mode, snap immediately to user's own live GPS if recent, then refine in background
+            val u = _userPos.value
+            if (u != null && System.currentTimeMillis() - u.t < 30_000L) {
+                mapController.updateUserLocation(u.lat, u.lng)
+                mapController.goTo(u.lat, u.lng, 16.0)
+                emitToast("📍 موقعك الحالي (دقة ${u.acc} م)")
+                requestFreshUserLocation(animate = false, showToast = false)
+                return
+            }
         }
-        emitToast("🛰️ جاري تحديد موقعك بدقة عالية…")
+        emitToast("🛰️ جاري تحديد موقعك…")
         requestFreshUserLocation(animate = true, showToast = true)
     }
 

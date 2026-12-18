@@ -18,9 +18,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,7 +35,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Bluetooth
@@ -51,6 +55,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Palette
@@ -83,10 +88,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sayarati.data.AppPrefs
@@ -157,6 +164,7 @@ fun MainMapScreen(
     val tripStart by vm.tripStart.collectAsState()
     val carStatus by CarTrackingService.status.collectAsState()
     val phoneState by vm.phone.collectAsState()
+    val userPos by vm.userPos.collectAsState()
     val previewTrip by vm.previewTrip.collectAsState()
     val phoneRecording by vm.phoneRecording.collectAsState()
     val awakeAlways by AppPrefs.awakeAlways.collectAsState()
@@ -281,7 +289,12 @@ fun MainMapScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(SayBg)) {
+    var isCompactScreen by remember { mutableStateOf(true) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(SayBg)) {
+        val isCompact = maxWidth < 600.dp
+        isCompactScreen = isCompact
+
         // 1. Full-screen MapLibre Map
         SayMapView(
             controller = vm.mapController,
@@ -305,15 +318,21 @@ fun MainMapScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(
+                    horizontal = if (isCompact) 10.dp else 12.dp,
+                    vertical = if (isCompact) 6.dp else 10.dp
+                ),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp)
         ) {
             // Top Status Card, Trip Preview Banner, or Nav Banner
             Box(modifier = Modifier.weight(1f)) {
                 val activePreview = previewTrip
                 if (activePreview != null) {
-                    GlassCard(modifier = Modifier.fillMaxWidth().testTag("trip_preview_banner")) {
+                    GlassCard(
+                        modifier = Modifier.fillMaxWidth().testTag("trip_preview_banner"),
+                        padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -321,21 +340,26 @@ fun MainMapScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "معاينة مسار الرحلة (${GeoMath.fmtDist(activePreview.distanceMeters)})",
+                                    "معاينة المسار (${GeoMath.fmtDist(activePreview.distanceMeters)})",
                                     color = SayGreen,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Black
+                                    fontSize = if (isCompact) 13.sp else 14.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    "🟢 نقطة البداية ← 🔴 نقطة النهاية • ${activePreview.pts.size} نقطة",
+                                    "🟢 البداية ← 🔴 النهاية • ${activePreview.pts.size} نقطة",
                                     color = SayTextSecondary,
-                                    fontSize = 11.sp
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             OutlinedButton(
                                 onClick = { vm.clearTripPreview() },
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
                                 shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Filled.Close, contentDescription = "إغلاق المعاينة", tint = Color.White, modifier = Modifier.size(16.dp))
@@ -357,12 +381,16 @@ fun MainMapScreen(
                         pos = carStatus.pos,
                         backMode = backMode,
                         tripStart = tripStart,
+                        compact = isCompact,
                         expanded = statusExpanded,
                         onToggleExpand = { statusExpanded = !statusExpanded },
                         onOpenMesh = { sheet = ActiveSheet.MESH }
                     )
                 } else {
                     PhoneStatusHeader(
+                        userPos = userPos,
+                        backMode = backMode,
+                        tripStart = tripStart,
                         paired = phoneState.paired,
                         carName = phoneState.carName,
                         car = phoneState.car,
@@ -374,6 +402,11 @@ fun MainMapScreen(
                         btScanning = phoneState.btScanning,
                         btAutoListening = phoneState.btAutoListening,
                         phoneRecording = phoneRecording,
+                        compact = isCompact,
+                        expanded = statusExpanded,
+                        onToggleExpand = { statusExpanded = !statusExpanded },
+                        onLocateMe = { vm.locateMe() },
+                        onFindCar = { vm.findCar() },
                         onOpenQrScanner = onOpenQrScanner,
                         onOpenMesh = { sheet = ActiveSheet.MESH },
                         onSendSms = { launchEmergencySms() },
@@ -384,33 +417,49 @@ fun MainMapScreen(
 
             CompassButton(
                 bearing = camera.bearing,
+                compact = isCompact,
                 onResetNorth = { vm.mapController.resetNorth() }
             )
         }
 
-        // 3. Right Side Map Controls
+        // 3. Right Side Map Controls (In RTL, Start is right edge)
         Column(
             modifier = Modifier
-                .align(Alignment.CenterStart) // In RTL, Start is right edge!
-                .padding(start = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .align(Alignment.CenterStart)
+                .padding(start = if (isCompact) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             ZoomButtons(
                 is3d = camera.tilt > 5.0,
+                compact = isCompact,
                 onZoomIn = { vm.mapController.zoomIn() },
                 onZoomOut = { vm.mapController.zoomOut() },
                 onToggle3d = { vm.mapController.toggle3d() }
             )
-            SideBtn(Icons.Filled.Search, "بحث", { sheet = ActiveSheet.SEARCH }, tag = "side_search_btn")
+            // Always provide 1-tap My Location / Follow Mode on BOTH Phone and Car!
             SideBtn(
-                icon = if (isPhone) Icons.Filled.DirectionsCar else follow.icon,
-                contentDescription = if (isPhone) "وين سيارتي" else follow.label,
-                active = !isPhone && follow != FollowMode.FREE,
-                onClick = { if (isPhone) vm.findCar() else vm.cycleFollow() },
+                icon = follow.icon,
+                contentDescription = if (follow == FollowMode.FREE) "موقعي" else follow.label,
+                active = follow != FollowMode.FREE,
+                compact = isCompact,
+                onClick = { vm.cycleFollow() },
                 tag = "side_follow_btn"
             )
-            SideBtn(Icons.Filled.Layers, "الطبقات", { sheet = ActiveSheet.LAYERS }, tag = "side_layers_btn")
+            // Optional quick jump to linked Car only when a car location exists in Phone Mode
+            if (isPhone && phoneState.car != null) {
+                SideBtn(
+                    icon = Icons.Filled.DirectionsCar,
+                    contentDescription = "وين سيارتي",
+                    compact = isCompact,
+                    onClick = { vm.findCar() },
+                    tag = "side_find_car_btn"
+                )
+            }
+            if (!isCompact) {
+                SideBtn(Icons.Filled.Search, "بحث", { sheet = ActiveSheet.SEARCH }, compact = false, tag = "side_search_btn")
+            }
+            SideBtn(Icons.Filled.Layers, "الطبقات", { sheet = ActiveSheet.LAYERS }, compact = isCompact, tag = "side_layers_btn")
         }
 
         // 4. Bottom Overlay Stack (Identify Bubble, Speed & Coords, Bottom NavBar)
@@ -418,9 +467,12 @@ fun MainMapScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(
+                    horizontal = if (isCompact) 10.dp else 12.dp,
+                    vertical = if (isCompact) 6.dp else 10.dp
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp)
         ) {
             if (identify.visible) {
                 IdentifyBubbleCard(
@@ -445,16 +497,17 @@ fun MainMapScreen(
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val badgePos = if (!isPhone) carStatus.pos else phoneState.car
+                val badgePos = if (!isPhone) carStatus.pos else userPos
                 CoordsBadge(
                     lat = badgePos?.lat ?: camera.lat,
                     lng = badgePos?.lng ?: camera.lng,
+                    compact = isCompact,
                     onCopy = { copyText(it, "تم نسخ الإحداثية ✅") }
                 )
-                SpeedBadge(state = speed, onClick = { showSpeedDialog = true })
+                SpeedBadge(state = speed, compact = isCompact, onClick = { showSpeedDialog = true })
             }
 
-            SayNavBar(items = navTabs)
+            SayNavBar(items = navTabs, compact = isCompact)
         }
     }
 
@@ -468,6 +521,7 @@ fun MainMapScreen(
             when (sheet) {
                 ActiveSheet.TRIP -> TripMenuSheet(
                     isPhone = isPhone,
+                    isCompact = isCompactScreen,
                     phoneRecording = phoneRecording,
                     backMode = backMode,
                     onNewTrip = { vm.startNewTrip(); sheet = ActiveSheet.NONE },
@@ -490,6 +544,7 @@ fun MainMapScreen(
                     }
                 )
                 ActiveSheet.WILD -> WildMenuSheet(
+                    isCompact = isCompactScreen,
                     onNearestTower = { vm.findNearestTower(); sheet = ActiveSheet.NONE },
                     onGnss = { sheet = ActiveSheet.GNSS },
                     onOffline = { sheet = ActiveSheet.OFFLINE },
@@ -498,10 +553,16 @@ fun MainMapScreen(
                 )
                 ActiveSheet.MORE -> MoreMenuSheet(
                     isPhone = isPhone,
+                    isCompact = isCompactScreen,
+                    paired = phoneState.paired,
                     awakeAlways = awakeAlways,
                     onPair = {
                         sheet = ActiveSheet.NONE
                         if (isPhone) onOpenQrScanner() else showQrDialog = true
+                    },
+                    onUnpair = {
+                        vm.unpairCar()
+                        sheet = ActiveSheet.NONE
                     },
                     onMesh = { sheet = ActiveSheet.MESH },
                     onSync = { vm.syncNow(showSuccess = true); sheet = ActiveSheet.NONE },
@@ -627,6 +688,7 @@ private fun CarStatusHeader(
     pos: com.example.sayarati.model.Pt?,
     backMode: Boolean,
     tripStart: com.example.sayarati.model.Pt?,
+    compact: Boolean,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     onOpenMesh: () -> Unit
@@ -635,23 +697,24 @@ private fun CarStatusHeader(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onToggleExpand)
-            .testTag("car_status_card")
+            .testTag("car_status_card"),
+        padding = PaddingValues(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 8.dp else 10.dp)
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val gpsOk = gps.startsWith("متصل")
-            StatusChip(if (gpsOk) "🛰️ GPS" else "🛰️ …", if (gpsOk) SayGreen else SayAccent)
+            StatusChip(if (gpsOk) "🛰️ GPS" else "🛰️ …", if (gpsOk) SayGreen else SayAccent, compact = compact)
             val chanColor = when {
                 netOk && btOk -> SayGreen
                 netOk -> SayBlue
                 btOk -> Color(0xFF8B5CF6)
                 else -> null
             }
-            StatusChip(channelLabel, chanColor)
+            StatusChip(channelLabel, chanColor, compact = compact)
             if (pos != null && pos.spd > 0) {
-                StatusChip("${pos.spd} كم/س", SayAccent)
+                StatusChip("${pos.spd} كم/س", SayAccent, compact = compact)
             }
         }
         if (backMode && pos != null && tripStart != null) {
@@ -683,6 +746,9 @@ private fun CarStatusHeader(
 
 @Composable
 private fun PhoneStatusHeader(
+    userPos: com.example.sayarati.model.Pt?,
+    backMode: Boolean,
+    tripStart: com.example.sayarati.model.Pt?,
     paired: Boolean,
     carName: String,
     car: com.example.sayarati.model.Pt?,
@@ -694,6 +760,11 @@ private fun PhoneStatusHeader(
     btScanning: Boolean,
     btAutoListening: Boolean,
     phoneRecording: Boolean,
+    compact: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onLocateMe: () -> Unit,
+    onFindCar: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onOpenMesh: () -> Unit,
     onSendSms: () -> Unit,
@@ -702,118 +773,225 @@ private fun PhoneStatusHeader(
     GlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenMesh)
-            .testTag("phone_status_card")
+            .clickable(onClick = onToggleExpand)
+            .testTag("phone_status_card"),
+        padding = PaddingValues(horizontal = if (compact) 10.dp else 14.dp, vertical = if (compact) 7.dp else 10.dp)
     ) {
-        if (!paired) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        StatusChip(
-                            if (phoneRecording) "🔴 يسجّل مسارك" else "📱 وضع مستقل",
-                            if (phoneRecording) SayRed else SayGreen
-                        )
-                        if (btAutoListening) {
-                            StatusChip("🌐 شبكة سيارتي", Color(0xFF8B5CF6))
-                        }
-                    }
-                    Text(
-                        "التطبيق شغال كامل على جوالك • اضغط لشبكة الأمان و SMS",
-                        color = SayTextSecondary,
-                        fontSize = 11.sp
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                OutlinedButton(
-                    onClick = onOpenQrScanner,
-                    border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.7f)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("phone_scan_qr_btn")
-                ) {
-                    Icon(Icons.Filled.QrCodeScanner, contentDescription = "ربط سيارة", tint = SayAccent, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("ربط", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
+        // Primary compact row: Always shows Phone's own GPS status + optional Car jump / Pair action
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val gpsLocked = userPos != null
+            StatusChip(
+                text = if (gpsLocked) "📍 موقعي (${userPos!!.acc}م)" else "📍 جاري تحديد موقعي…",
+                color = if (gpsLocked) SayGreen else SayAccent,
+                compact = compact
+            )
+            if (phoneRecording) {
+                StatusChip("🔴 مسار", SayRed, compact = compact)
             }
-        } else {
-            val mins = if (up > 0) ((System.currentTimeMillis() - up) / 60_000L).coerceAtLeast(0) else -1
-            val ago = when {
-                mins < 0 -> "ننتظر التحديث…"
-                mins == 0L -> "الآن"
-                mins < 60 -> "قبل $mins د"
-                else -> "قبل ${mins / 60} س"
-            }
-            val badgeColor = when {
-                source == "mesh" -> Color(0xFF8B5CF6)
-                source == "bt" || source == "both" -> SayBlue
-                mins in 0..3 -> SayGreen
-                else -> null
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("🚗 $carName", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
-                StatusChip(
-                    text = channelBadge,
-                    color = badgeColor
-                )
-            }
-            if (car != null) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "${if (car.spd > 3) "تتحرك ${car.spd} كم/س" else "واقفة"} • $ago • ${if (guardActive) "🛡️ الحراسة شغالة" else "اضغط للأمان و SMS"}",
-                    color = SayTextSecondary,
-                    fontSize = 12.sp
-                )
-            }
-            if (btScanning) {
-                Spacer(Modifier.height(4.dp))
-                Text("📶 بحث سريع عن بلوتوث السيارة وشبكة سيارتي…", color = Color(0xFF93C5FD), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-            if (alarm) {
-                Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.weight(1f))
+            if (paired && car != null) {
                 Surface(
-                    onClick = onDismissAlarm,
-                    color = SayRed,
+                    onClick = onFindCar,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        "🚨 تنبيه! سيارتك تحركت أكثر من 100 متر — اضغط لإيقاف الإنذار",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Black,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Button(
-                    onClick = onSendSms,
-                    colors = ButtonDefaults.buttonColors(containerColor = SayAccent, contentColor = Color(0xFF0A0F16)),
-                    shape = RoundedCornerShape(12.dp),
+                    color = SayBlue.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, SayBlue.copy(alpha = 0.7f)),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("alarm_send_sms_btn")
+                        .widthIn(max = if (compact) 115.dp else 160.dp)
+                        .testTag("header_find_car_btn")
                 ) {
-                    Icon(Icons.Filled.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("أرسل موقع السيارة فوراً عبر SMS (بدون نت)", fontSize = 12.sp, fontWeight = FontWeight.Black)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Icon(Icons.Filled.DirectionsCar, contentDescription = "موقع السيارة", tint = Color(0xFF93C5FD), modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            carName,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
+            } else {
+                Surface(
+                    onClick = onOpenQrScanner,
+                    shape = RoundedCornerShape(12.dp),
+                    color = SayAccent.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.6f)),
+                    modifier = Modifier.testTag("phone_scan_qr_btn")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Icon(Icons.Filled.QrCodeScanner, contentDescription = "ربط سيارة", tint = SayAccent, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("ربط سيارة", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        if (backMode && userPos != null && tripStart != null) {
+            Spacer(Modifier.height(6.dp))
+            BackGuide(from = userPos, to = tripStart)
+        }
+
+        if (btScanning) {
+            Spacer(Modifier.height(4.dp))
+            Text("📶 بحث سريع عن بلوتوث السيارة وشبكة سيارتي…", color = Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+
+        if (expanded) {
+            Spacer(Modifier.height(8.dp))
+            if (paired && car != null) {
+                val mins = if (up > 0) ((System.currentTimeMillis() - up) / 60_000L).coerceAtLeast(0) else -1
+                val ago = when {
+                    mins < 0 -> "ننتظر التحديث…"
+                    mins == 0L -> "الآن"
+                    mins < 60 -> "قبل $mins د"
+                    else -> "قبل ${mins / 60} س"
+                }
+                StatusLine("🚗", "$carName • ${if (car.spd > 3) "تتحرك ${car.spd} كم/س" else "واقفة"} • $ago ($channelBadge)")
+                if (guardActive) StatusLine("🛡️", "تنبيه حركة السيارة مفعّل")
+            } else {
+                StatusLine("📱", "يعمل مستقل تماماً على جوالك — الربط بشاشة السيارة اختياري")
+            }
+            if (btAutoListening) {
+                StatusLine("🌐", "شبكة سيارتي المجانية (BLE) نشطة في الخلفية")
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onLocateMe,
+                    border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Filled.MyLocation, contentDescription = null, tint = SayGreen, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("موقعي الآن", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onOpenMesh,
+                    border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Filled.Hub, contentDescription = null, tint = Color(0xFF8B5CF6), modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("الأمان و SMS", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (alarm) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                onClick = onDismissAlarm,
+                color = SayRed,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "🚨 تنبيه! سيارتك تحركت أكثر من 100 متر — اضغط لإيقاف الإنذار",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = onSendSms,
+                colors = ButtonDefaults.buttonColors(containerColor = SayAccent, contentColor = Color(0xFF0A0F16)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("alarm_send_sms_btn")
+            ) {
+                Icon(Icons.Filled.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("أرسل موقع السيارة فوراً عبر SMS (بدون نت)", fontSize = 12.sp, fontWeight = FontWeight.Black)
             }
         }
     }
 }
 
+private data class MenuTileSpec(
+    val icon: ImageVector,
+    val label: String,
+    val sub: String,
+    val active: Boolean = false,
+    val activeColor: Color = SayAccent,
+    val onClick: () -> Unit
+)
+
 @OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ResponsiveMenuGrid(
+    isCompact: Boolean,
+    tiles: List<MenuTileSpec>
+) {
+    if (isCompact) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            tiles.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    pair.forEach { t ->
+                        ActionTile(
+                            icon = t.icon,
+                            label = t.label,
+                            sub = t.sub,
+                            active = t.active,
+                            activeColor = t.activeColor,
+                            modifier = Modifier.weight(1f),
+                            onClick = t.onClick
+                        )
+                    }
+                    if (pair.size == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    } else {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            tiles.forEach { t ->
+                ActionTile(
+                    icon = t.icon,
+                    label = t.label,
+                    sub = t.sub,
+                    active = t.active,
+                    activeColor = t.activeColor,
+                    onClick = t.onClick
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun TripMenuSheet(
     isPhone: Boolean,
+    isCompact: Boolean,
     phoneRecording: Boolean,
     backMode: Boolean,
     onNewTrip: () -> Unit,
@@ -824,18 +1002,12 @@ private fun TripMenuSheet(
     onSavePin: () -> Unit,
     onOpenPins: () -> Unit
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text("الرحلة والكشتة", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionTile(Icons.Filled.History, "سجل الرحلات", "وين راحت ووين جت", activeColor = SayBlue, onClick = onOpenHistory)
-            ActionTile(Icons.Filled.Hub, "شبكة الأمان / SMS", "مثل AirTag بدون نت", activeColor = Color(0xFF8B5CF6), onClick = onOpenMesh)
-            ActionTile(Icons.Filled.PlayArrow, "طلعة جديدة", "تصفير وتسجيل مسار", onClick = onNewTrip)
-            if (isPhone) {
-                ActionTile(
+    val tiles = buildList {
+        add(MenuTileSpec(Icons.Filled.History, "سجل الرحلات", "وين راحت ووين جت", activeColor = SayBlue, onClick = onOpenHistory))
+        add(MenuTileSpec(Icons.Filled.PlayArrow, "طلعة جديدة", "تصفير وتسجيل مسار", onClick = onNewTrip))
+        if (isPhone) {
+            add(
+                MenuTileSpec(
                     Icons.Filled.FiberManualRecord,
                     if (phoneRecording) "إيقاف التسجيل" else "تسجيل مساري",
                     if (phoneRecording) "جاري التسجيل الآن" else "سجّل مسار جوالك",
@@ -843,45 +1015,65 @@ private fun TripMenuSheet(
                     activeColor = SayRed,
                     onClick = onTogglePhoneRecord
                 )
-            }
-            ActionTile(Icons.AutoMirrored.Filled.Undo, "رجّعني للبداية", if (backMode) "شغال الآن" else "سهم لنقطة البداية", active = backMode, activeColor = SayGreen, onClick = onToggleBack)
-            ActionTile(Icons.Filled.AddLocationAlt, "ثبّت موقعي", "احفظ كشتة هنا", onClick = onSavePin)
-            ActionTile(Icons.Filled.Bookmark, "كشتاتي", "مواقعي المتزامنة", onClick = onOpenPins)
+            )
         }
+        add(MenuTileSpec(Icons.AutoMirrored.Filled.Undo, "رجّعني للبداية", if (backMode) "شغال الآن" else "سهم لنقطة البداية", active = backMode, activeColor = SayGreen, onClick = onToggleBack))
+        add(MenuTileSpec(Icons.Filled.AddLocationAlt, "ثبّت موقعي", "احفظ كشتة هنا", onClick = onSavePin))
+        add(MenuTileSpec(Icons.Filled.Bookmark, "كشتاتي", "مواقعي المتزامنة", onClick = onOpenPins))
+        add(MenuTileSpec(Icons.Filled.Hub, "شبكة الأمان / SMS", "مثل AirTag بدون نت", activeColor = Color(0xFF8B5CF6), onClick = onOpenMesh))
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("الرحلة والكشتة", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        ResponsiveMenuGrid(isCompact = isCompact, tiles = tiles)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WildMenuSheet(
+    isCompact: Boolean,
     onNearestTower: () -> Unit,
     onGnss: () -> Unit,
     onOffline: () -> Unit,
     onPins: () -> Unit,
     onLayers: () -> Unit
 ) {
+    val tiles = listOf(
+        MenuTileSpec(Icons.Filled.Layers, "خرائط البر", "الصحراء، رحال، رادار المطر", onClick = onLayers),
+        MenuTileSpec(Icons.Filled.CloudDownload, "خرائط بدون نت", "تنزيل منطقة للبر", onClick = onOffline),
+        MenuTileSpec(Icons.Filled.CellTower, "أقرب برج شبكة", "اتجاه ومسافة البرج", onClick = onNearestTower),
+        MenuTileSpec(Icons.Filled.SatelliteAlt, "الأقمار الصناعية", "دقة وإشارة GNSS", onClick = onGnss),
+        MenuTileSpec(Icons.Filled.Bookmark, "كشتاتي", "مواقعي المحفوظة", onClick = onPins)
+    )
     Column(
-        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("أدوات البر والكشتات", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionTile(Icons.Filled.CellTower, "أقرب برج شبكة", "اتجاه ومسافة البرج", onClick = onNearestTower)
-            ActionTile(Icons.Filled.SatelliteAlt, "الأقمار الصناعية", "دقة وإشارة GNSS", onClick = onGnss)
-            ActionTile(Icons.Filled.CloudDownload, "خرائط بدون نت", "تنزيل منطقة للبر", onClick = onOffline)
-            ActionTile(Icons.Filled.Bookmark, "كشتاتي", "مواقعي المحفوظة", onClick = onPins)
-            ActionTile(Icons.Filled.Layers, "طبقات البر", "أودية، فياض، ردميات", onClick = onLayers)
-        }
+        Text("أدوات البر والكشتات", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        ResponsiveMenuGrid(isCompact = isCompact, tiles = tiles)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MoreMenuSheet(
     isPhone: Boolean,
+    isCompact: Boolean,
+    paired: Boolean,
     awakeAlways: Boolean,
     onPair: () -> Unit,
+    onUnpair: () -> Unit,
     onMesh: () -> Unit,
     onSync: () -> Unit,
     onLook: () -> Unit,
@@ -891,14 +1083,9 @@ private fun MoreMenuSheet(
     onSettings: () -> Unit,
     onAbout: () -> Unit
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text("المزيد والإعدادات", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionTile(
+    val tiles = buildList {
+        add(
+            MenuTileSpec(
                 Icons.Filled.Hub,
                 "شبكة الأمان / SMS",
                 "AirTag مجاني + طوارئ SMS",
@@ -906,17 +1093,31 @@ private fun MoreMenuSheet(
                 activeColor = Color(0xFF8B5CF6),
                 onClick = onMesh
             )
-            ActionTile(
+        )
+        add(
+            MenuTileSpec(
                 if (isPhone) Icons.Filled.QrCodeScanner else Icons.Filled.QrCode2,
                 if (isPhone) "ربط سيارة" else "ربط جوالك",
-                if (isPhone) "امسح رمز QR" else "اعرض رمز QR",
+                if (isPhone) "امسح رمز QR (اختياري)" else "اعرض رمز QR",
                 onClick = onPair
             )
-            ActionTile(Icons.Filled.Sync, "مزامنة الآن", "الأماكن والرحلات بين الجهازين", onClick = onSync)
-            ActionTile(Icons.Filled.Palette, "شكل السيارة", "الموديل واللون والشفافية", onClick = onLook)
-            ActionTile(Icons.Filled.Tune, "تخصيص الشريط", "ترتيب الأزرار السفلية", onClick = onTabs)
-            ActionTile(Icons.Filled.GpsFixed, "مصدر GPS", "أقمار فقط أو مدمج", onClick = onGpsSource)
-            ActionTile(
+        )
+        if (isPhone && paired) {
+            add(
+                MenuTileSpec(
+                    Icons.Filled.LinkOff,
+                    "فك ربط السيارة",
+                    "استخدام مستقل للجوال فقط",
+                    onClick = onUnpair
+                )
+            )
+        }
+        add(MenuTileSpec(Icons.Filled.Sync, "مزامنة الآن", "الأماكن والرحلات بين الجهازين", onClick = onSync))
+        add(MenuTileSpec(Icons.Filled.Palette, "شكل السيارة", "الموديل واللون والشفافية", onClick = onLook))
+        add(MenuTileSpec(Icons.Filled.Tune, "تخصيص الشريط", "ترتيب الأزرار السفلية", onClick = onTabs))
+        add(MenuTileSpec(Icons.Filled.GpsFixed, "مصدر GPS", "أقمار فقط أو مدمج", onClick = onGpsSource))
+        add(
+            MenuTileSpec(
                 Icons.Filled.LightMode,
                 "إبقاء الشاشة",
                 if (awakeAlways) "شغالة دائماً" else "أثناء الملاحة فقط",
@@ -924,8 +1125,20 @@ private fun MoreMenuSheet(
                 activeColor = SayBlue,
                 onClick = onToggleAwake
             )
-            ActionTile(Icons.Filled.Key, "المفاتيح والوضع", "Firebase / خرائط / تبديل", onClick = onSettings)
-            ActionTile(Icons.Filled.Info, "عن التطبيق", "سيارتي 1.0", onClick = onAbout)
-        }
+        )
+        add(MenuTileSpec(Icons.Filled.Key, "المفاتيح والوضع", "تبديل وضع السيارة/الجوال", onClick = onSettings))
+        add(MenuTileSpec(Icons.Filled.Info, "عن التطبيق", "سيارتي 1.0", onClick = onAbout))
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("المزيد والإعدادات", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        ResponsiveMenuGrid(isCompact = isCompact, tiles = tiles)
     }
 }
