@@ -117,6 +117,7 @@ object GeoAndRouting {
                 lng = n.lng,
                 icon = when (n.kind) {
                     "jabal", "laba" -> "⛰️"
+                    "dahl" -> "🕳️"
                     "wadi" -> "🏜️"
                     "fayad", "rawda" -> "🌿"
                     "reserve" -> "🌳"
@@ -491,26 +492,43 @@ object TowersRepo {
     }
 }
 
-/** Desert place names (built-in Saudi gazetteer + live Overpass cache for wadis, fayads, dunes, mountains, reserves, hijras) */
+/** Desert place names (10,600+ offline Saudi gazetteer from GeoNames SA + curated desert landmarks + live Overpass cache) */
 object OsmNamesRepo {
     private const val FILE = "names_cache3.jsonl"
     private const val CELL = 0.5
-    private const val RE = "^(ال)?(وادي|شعيب|شعبان|شعيبات|تلعة|تلاع|فياض|فيضة|روضة|رباض|رياض|رديفة|ردايف|خبرا|خبراء|خبة|طعس|طعوس|نفود|عرق|عريق|عريقات|نقا|نقيان|نازية|نوازي|جبل|جبال|قويرة|قارة|أبرق|برقاء|ضلع|شعفة|لابة|قاع|جو|بطن|قري|قدير|غدير|دحل|كهف|ثنية|هضبة|حرة|خشم|بئر|قليب|عين|محمية|منتزه|متنزه|هجرة|قرية|مركز)"
+    private const val RE = "^(ال)?(وادي|شعيب|شعبان|شعيبات|تلعة|تلاع|فياض|فيضة|روضة|رباض|رياض|رديفة|ردايف|خبرا|خبراء|خبة|طعس|طعوس|نفود|عرق|عريق|عريقات|نقا|نقيان|نازية|نوازي|جبل|جبال|قويرة|قارة|أبرق|برقاء|ضلع|شعفة|لابة|قاع|جو|بطن|قري|قدير|غدير|دحل|غار|كهف|ثنية|هضبة|حرة|خشم|بئر|بير|قليب|قلبان|عين|قلتة|محمية|منتزه|متنزه|هجرة|قرية|مركز)"
 
     private val seen = mutableSetOf<String>()
     private var allCache: MutableList<NamedPlace>? = null
+    private val grid = HashMap<Long, MutableList<NamedPlace>>(1024)
+    private val majorList = mutableListOf<NamedPlace>()
+
+    private fun cellKey(lat: Double, lng: Double): Long {
+        val i = floor(lat / CELL).toInt()
+        val j = floor(lng / CELL).toInt()
+        return (i.toLong() shl 32) or (j.toLong() and 0xFFFFFFFFL)
+    }
+
+    private fun indexPlace(p: NamedPlace) {
+        val k = cellKey(p.lat, p.lng)
+        grid.getOrPut(k) { mutableListOf() }.add(p)
+        if (p.rank <= 2) majorList.add(p)
+    }
+
+    fun totalCount(): Int = load().size
 
     fun kindLabelAr(kind: String): String = when (kind) {
         "wadi" -> "وادي / شعيب"
         "fayad" -> "فيضة / قاع / خبرا"
-        "rawda" -> "روضة"
+        "rawda" -> "روضة / رياض"
         "ta3s" -> "طعس / نقا / نازية"
         "nafud" -> "نفود / عرق"
-        "jabal" -> "جبل / قمة / هضبة"
+        "jabal" -> "جبل / قارة / خشم"
+        "dahl" -> "دحل / غار / كهف"
         "laba" -> "حرة / لابة"
         "reserve" -> "محمية / متنزه بري"
         "hijra" -> "هجرة / قرية / مركز"
-        "water" -> "غدير / بئر / عين"
+        "water" -> "غدير / بئر / قلتة"
         else -> "معلم بري"
     }
 
@@ -518,29 +536,31 @@ object OsmNamesRepo {
         val s = n.removePrefix("ال")
         if (tags.optString("boundary") == "protected_area" || tags.optString("leisure") == "nature_reserve") return "reserve"
         if (s.startsWith("محمية") || s.startsWith("منتزه") || s.startsWith("متنزه")) return "reserve"
+        if (s.startsWith("دحل") || s.startsWith("غار") || s.startsWith("كهف") || tags.optString("natural") == "cave_entrance") return "dahl"
         if (s.startsWith("هجرة") || s.startsWith("قرية") || s.startsWith("مركز")) return "hijra"
         val pl = tags.optString("place")
         if (pl in setOf("village", "hamlet", "isolated_dwelling")) return "hijra"
-        if (s.startsWith("بئر") || s.startsWith("قليب") || s.startsWith("عين") || s.startsWith("غدير") || s.startsWith("بحيرة") || s.startsWith("شلال")) return "water"
+        if (s.startsWith("بئر") || s.startsWith("بير") || s.startsWith("قليب") || s.startsWith("قلبان") ||
+            s.startsWith("عين") || s.startsWith("غدير") || s.startsWith("قلتة") || s.startsWith("بحيرة") || s.startsWith("شلال")
+        ) return "water"
         if (tags.optString("man_made") == "water_well" || tags.optString("natural") == "spring") return "water"
-        if (s.startsWith("وادي") || s.startsWith("شعيب") || s.startsWith("شعبان") || s.startsWith("تلعة") || s.startsWith("تلاع")) return "wadi"
+        if (s.startsWith("وادي") || s.startsWith("شعيب") || s.startsWith("شعبان") || s.startsWith("تلعة") || s.startsWith("تلاع") || s.startsWith("دعب")) return "wadi"
         if (s.startsWith("فياض") || s.startsWith("فيضة") || s.startsWith("قاع") || s.startsWith("قدير") ||
             s.startsWith("رديفة") || s.startsWith("ردايف") || s.startsWith("خبرا") || s.startsWith("خبراء") ||
-            s.startsWith("جو ") || s.startsWith("قري ") || s.startsWith("بطن ")
+            s.startsWith("جو ") || s.startsWith("قري ") || s.startsWith("بطن ") || s.startsWith("سبخة")
         ) return "fayad"
         if (s.startsWith("روضة") || s.startsWith("رباض") || s.startsWith("رياض")) return "rawda"
         if (s.startsWith("لابة") || s.startsWith("حرة")) return "laba"
         if (s.startsWith("جبل") || s.startsWith("جبال") || s.startsWith("هضبة") || s.startsWith("خشم") ||
-            s.startsWith("ثنية") || s.startsWith("كهف") || s.startsWith("دحل") || s.startsWith("قويرة") ||
-            s.startsWith("قارة") || s.startsWith("أبرق") || s.startsWith("برقاء") || s.startsWith("ضلع") ||
-            s.startsWith("شعفة")
+            s.startsWith("ثنية") || s.startsWith("قويرة") || s.startsWith("قارة") || s.startsWith("أبرق") ||
+            s.startsWith("برقاء") || s.startsWith("ضلع") || s.startsWith("جال") || s.startsWith("شعفة")
         ) return "jabal"
         val nat = tags.optString("natural")
-        if (nat in setOf("peak", "ridge", "cave_entrance", "saddle", "plateau", "escarpment")) return "jabal"
+        if (nat in setOf("peak", "ridge", "saddle", "plateau", "escarpment")) return "jabal"
         if (s.startsWith("طعس") || s.startsWith("طعوس") || s.startsWith("نقا") || s.startsWith("نقيان") ||
-            s.startsWith("نازية") || s.startsWith("نوازي") || s.startsWith("خبة")
+            s.startsWith("نازية") || s.startsWith("نوازي") || s.startsWith("خبة") || s.startsWith("زبارة")
         ) return "ta3s"
-        if (s.startsWith("نفود") || s.startsWith("عرق") || s.startsWith("عريق")) return "nafud"
+        if (s.startsWith("نفود") || s.startsWith("عرق") || s.startsWith("عريق") || s.startsWith("عروق")) return "nafud"
         if (tags.optString("waterway") == "wadi" || nat == "valley") return "wadi"
         if (nat == "sand" || nat == "dune_field" || nat == "dune") return "nafud"
         return "other"
@@ -548,8 +568,8 @@ object OsmNamesRepo {
 
     private fun rankForOsm(kind: String, tags: JSONObject): Int = when (kind) {
         "reserve" -> 2
-        "hijra" -> if (tags.optString("place") == "village") 2 else 3
-        "jabal", "nafud" -> 3
+        "hijra" -> if (tags.optString("place") == "village") 3 else 4
+        "jabal", "nafud", "dahl" -> 3
         else -> 4
     }
 
@@ -564,15 +584,43 @@ object OsmNamesRepo {
     private fun load(): MutableList<NamedPlace> {
         allCache?.let { return it }
         val list = mutableListOf<NamedPlace>()
-        // 1. Load bundled offline Saudi desert gazetteer first (high priority ranks 1..3)
+        grid.clear()
+        majorList.clear()
+        // 1. Load compressed offline Saudi Arabic gazetteer (10,600+ GeoNames SA + curated desert places)
         FileStore.appContext?.let { ctx ->
+            var loadedGz = false
             runCatching {
-                val raw = ctx.assets.open("saudi_desert_names.json").bufferedReader().use { it.readText() }
-                val arr = JSONArray(raw)
-                for (i in 0 until arr.length()) {
-                    val p = NamedPlace.fromJson(arr.getJSONObject(i))
-                    val k = "${p.name}|${"%.2f".format(Locale.US, p.lat)}|${"%.2f".format(Locale.US, p.lng)}"
-                    if (seen.add(k)) list.add(p)
+                GZIPInputStream(ctx.assets.open("saudi_gazetteer.tsv.gz")).bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    lines.forEach { line ->
+                        val c = line.split('\t')
+                        if (c.size >= 5) {
+                            val la = c[2].toDoubleOrNull() ?: return@forEach
+                            val lo = c[3].toDoubleOrNull() ?: return@forEach
+                            val r = c[4].toIntOrNull() ?: 4
+                            val p = NamedPlace(c[0], c[1], la, lo, r)
+                            val k = "${p.name}|${"%.1f".format(Locale.US, p.lat)}|${"%.1f".format(Locale.US, p.lng)}"
+                            if (seen.add(k)) {
+                                list.add(p)
+                                indexPlace(p)
+                            }
+                        }
+                    }
+                }
+                loadedGz = list.isNotEmpty()
+            }
+            // Fallback to JSON if gzipped asset unavailable
+            if (!loadedGz) {
+                runCatching {
+                    val raw = ctx.assets.open("saudi_desert_names.json").bufferedReader().use { it.readText() }
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val p = NamedPlace.fromJson(arr.getJSONObject(i))
+                        val k = "${p.name}|${"%.1f".format(Locale.US, p.lat)}|${"%.1f".format(Locale.US, p.lng)}"
+                        if (seen.add(k)) {
+                            list.add(p)
+                            indexPlace(p)
+                        }
+                    }
                 }
             }
         }
@@ -580,8 +628,11 @@ object OsmNamesRepo {
         for (r in FileStore.readAll(FILE)) {
             runCatching {
                 val p = NamedPlace.fromJson(r)
-                val k = "${p.name}|${"%.2f".format(Locale.US, p.lat)}|${"%.2f".format(Locale.US, p.lng)}"
-                if (seen.add(k)) list.add(p)
+                val k = "${p.name}|${"%.1f".format(Locale.US, p.lat)}|${"%.1f".format(Locale.US, p.lng)}"
+                if (seen.add(k)) {
+                    list.add(p)
+                    indexPlace(p)
+                }
             }
         }
         allCache = list
@@ -593,8 +644,8 @@ object OsmNamesRepo {
         if (q.length < 2) return emptyList()
         return load()
             .filter { it.name.contains(q, ignoreCase = true) }
-            .sortedWith(compareBy<NamedPlace> { !it.name.startsWith(q) }.thenBy { it.rank })
-            .take(10)
+            .sortedWith(compareBy<NamedPlace> { !it.name.startsWith(q) }.thenBy { it.rank }.thenBy { it.name.length })
+            .take(15)
     }
 
     private fun fetchCell(i: Int, j: Int): Int? {
@@ -631,9 +682,12 @@ object OsmNamesRepo {
             val kind = kindOf(name, tags)
             if (kind == "other") continue
             val p = NamedPlace(name, kind, la, lo, rank = rankForOsm(kind, tags))
-            val k = "${p.name}|${"%.2f".format(Locale.US, la)}|${"%.2f".format(Locale.US, lo)}"
+            val k = "${p.name}|${"%.1f".format(Locale.US, la)}|${"%.1f".format(Locale.US, lo)}"
             if (!seen.add(k)) continue
-            list.add(p)
+            synchronized(this) {
+                list.add(p)
+                indexPlace(p)
+            }
             out.append("${p.toJson()}\n")
             added++
         }
@@ -673,18 +727,46 @@ object OsmNamesRepo {
         zoom: Double = 12.0,
         limit: Int = 500
     ): List<NamedPlace> = withContext(Dispatchers.IO) {
+        load()
         val maxRank = when {
             zoom < 6.0 -> 1
-            zoom < 7.8 -> 2
-            zoom < 9.5 -> 3
-            else -> 4
+            zoom < 7.6 -> 2
+            zoom < 9.2 -> 3
+            zoom < 10.8 -> 4
+            else -> 5
         }
         val cy = (s + n) / 2.0
         val cx = (w + e) / 2.0
-        val res = load().filter {
-            it.kind != "other" && it.rank <= maxRank && it.lat in s..n && it.lng in w..e
+        val candidates: List<NamedPlace> = synchronized(this@OsmNamesRepo) {
+            if (maxRank <= 2) {
+                majorList.filter { it.rank <= maxRank && it.lat in s..n && it.lng in w..e }
+            } else {
+                val i0 = floor(s / CELL).toInt()
+                val i1 = floor(n / CELL).toInt()
+                val j0 = floor(w / CELL).toInt()
+                val j1 = floor(e / CELL).toInt()
+                val totalCells = (i1 - i0 + 1) * (j1 - j0 + 1)
+                if (totalCells > 225) {
+                    // Wide regional view — scan majorList + rank 3 directly
+                    allCache?.filter { it.rank <= maxRank && it.lat in s..n && it.lng in w..e }.orEmpty()
+                } else {
+                    val out = ArrayList<NamedPlace>(256)
+                    for (i in i0..i1) {
+                        for (j in j0..j1) {
+                            val cellKey = (i.toLong() shl 32) or (j.toLong() and 0xFFFFFFFFL)
+                            val bucket = grid[cellKey] ?: continue
+                            for (p in bucket) {
+                                if (p.kind != "other" && p.rank <= maxRank && p.lat in s..n && p.lng in w..e) {
+                                    out.add(p)
+                                }
+                            }
+                        }
+                    }
+                    out
+                }
+            }
         }
-        res.sortedWith(
+        candidates.sortedWith(
             compareBy<NamedPlace> { it.rank }
                 .thenBy { (it.lat - cy).pow(2) + (it.lng - cx).pow(2) }
         ).take(limit)

@@ -243,10 +243,37 @@ data class NamedPlace(
     val displayName: String
         get() = name
 
+    /** Theme-aware cartographic label color matching Saudi desert maps (Sahara & Rahal themes + Satellite) */
+    fun colorForTheme(themeId: String, darkBase: Boolean): String {
+        if (darkBase) return satelliteColorHex
+        return when (themeId) {
+            "rahal" -> when (kind) {
+                "nafud", "ta3s" -> "#0E7490"   // عروق وطعوس ونفود ونقا — تركوازي رحال
+                "water", "wadi" -> "#1D4ED8"   // غدران وقلات وآبار وأودية — أزرق ملكي
+                "reserve" -> "#3F7D20"         // محميات ملكية — أخضر زيتوني هادئ
+                "hijra" -> "#991B1B"           // قرى وهجر — أحمر داكن
+                "rawda" -> "#166534"           // روضات — أخضر غامق
+                "dahl", "jabal", "fayad", "laba" -> "#1E293B" // دحول وغيران وجبال وقارات وفياض — حبري داكن
+                else -> "#1E293B"
+            }
+            "sahara" -> when (kind) {
+                "hijra" -> "#B91C1C"           // هجر وقرى ومراكز — أحمر الصحراء
+                "reserve" -> "#15803D"         // محميات ملكية — أخضر واضح
+                "jabal" -> "#14532D"           // جبال وقمم — أخضر جبلي داكن
+                "rawda" -> "#166534"           // روضات ورياض — أخضر زمردي
+                "water" -> "#0369A1"           // غدران وآبار وعيون — أزرق مائي
+                "nafud" -> "#7C2D12"           // نفود وعروق — بني صحراوي
+                "laba" -> "#334155"            // حرّات ولابة — رمادي بركاني
+                else -> "#111827"              // شعبان وفياض وطعوس ونقا ودحول — أسود صريح بهالة بيضاء
+            }
+            else -> colorHex
+        }
+    }
+
     /** High-contrast colors for light desert topographic themes (matching Saudi kashta maps) */
     val colorHex: String
         get() = when (kind) {
-            "hijra" -> "#991B1B"    // هجر وقرى ومراكز — أحمر عنابي واضح
+            "hijra" -> "#B91C1C"    // هجر وقرى ومراكز — أحمر عنابي واضح
             "reserve" -> "#15803D"  // محميات ملكية ومتنزهات — أخضر غامق
             "wadi" -> "#0F172A"     // أودية وشعبان وتلاع — أسود غامق واضح
             "fayad" -> "#111827"    // فياض وقيعان وخبرا — أسود غامق
@@ -254,6 +281,7 @@ data class NamedPlace(
             "ta3s" -> "#7C2D12"     // طعوس ونقا ونازيات — بني رملي غامق
             "nafud" -> "#9A3412"    // نفود وعروق وصحاري — برتقالي بني داكن
             "jabal" -> "#14532D"    // جبال وقمم وهضاب — أخضر جبلي داكن
+            "dahl" -> "#3B0764"     // دحول وغيران وكهوف — بنفسجي صخري داكن
             "laba" -> "#334155"     // حرّات ولابة — رمادي بركاني داكن
             "water" -> "#0369A1"    // آبار وغدران وعيون — أزرق مائي
             else -> "#1E293B"
@@ -270,6 +298,7 @@ data class NamedPlace(
             "ta3s" -> "#FCD34D"
             "nafud" -> "#FDBA74"
             "jabal" -> "#FDE047"
+            "dahl" -> "#E9D5FF"
             "laba" -> "#CBD5E1"
             "water" -> "#38BDF8"
             else -> "#FFFFFF"
@@ -283,9 +312,10 @@ data class NamedPlace(
             "wadi" -> "#0284C7"
             "fayad" -> "#06B6D4"
             "rawda" -> "#22C55E"
-            "ta3s" -> "#D97706"
+            "ta3s" -> "#0891B2"
             "nafud" -> "#EA580C"
             "jabal" -> "#475569"
+            "dahl" -> "#7E22CE"
             "laba" -> "#64748B"
             "water" -> "#0EA5E9"
             else -> "#64748B"

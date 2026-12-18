@@ -1041,7 +1041,7 @@ class SayaratiViewModel(
             mapController.updateTracks(cfg.has("tracks"))
             lastFreshUserLoc?.let { mapController.updateUserLocation(it.latitude, it.longitude) }
             if (cfg.has("towers")) refreshTowers() else mapController.updateTowers(emptyList())
-            if (cfg.has("names")) refreshNames(fetch = false) else mapController.updateNames(emptyList(), cfg.isDarkBase)
+            if (cfg.has("names")) refreshNames(fetch = false) else mapController.updateNames(emptyList(), cfg.isDarkBase, cfg.themeId)
             if (cfg.has("nolabels")) mapController.updateMajorPois(emptyList()) else refreshMajor(fetch = false)
         }
     }
@@ -1072,17 +1072,18 @@ class SayaratiViewModel(
     suspend fun refreshNames(fetch: Boolean): String? {
         val bounds = mapController.visibleBounds() ?: return null
         val zoom = mapController.camera.value.zoom
-        val dark = MapStyleEngine.config.value.isDarkBase
+        val cfg = MapStyleEngine.config.value
+        val dark = cfg.isDarkBase
         val s = bounds.latitudeSouth; val w = bounds.longitudeWest
         val n = bounds.latitudeNorth; val e = bounds.longitudeEast
-        // Always draw bundled + cached Saudi desert names immediately across all zooms
-        val preList = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = if (zoom < 8.5) 260 else 500)
-        mapController.updateNames(preList, darkBase = dark)
+        // Always draw bundled 10,600+ offline Saudi desert names immediately across all zooms
+        val preList = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = if (zoom < 8.5) 300 else 550)
+        mapController.updateNames(preList, darkBase = dark, themeId = cfg.themeId)
         if (!fetch || zoom < 8.5) return null
         val msg = OsmNamesRepo.ensure(s, w, n, e)
         if (msg != null) {
-            val updated = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = 500)
-            mapController.updateNames(updated, darkBase = dark)
+            val updated = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = 550)
+            mapController.updateNames(updated, darkBase = dark, themeId = cfg.themeId)
         }
         return msg
     }

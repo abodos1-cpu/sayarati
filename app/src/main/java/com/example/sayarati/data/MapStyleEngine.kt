@@ -54,7 +54,7 @@ data class MapConfigState(
     val customMaps: List<BaseMapDef> = emptyList()
 ) {
     fun has(overlay: String): Boolean = overlay in overlays
-    val styleOpts: Set<String> get() = overlays.intersect(setOf("relief", "contours", "borders", "nolabels"))
+    val styleOpts: Set<String> get() = overlays.intersect(setOf("relief", "contours", "borders", "nolabels", "rain"))
     val styleKey: String get() = "$baseId/$themeId/${styleOpts.sorted().joinToString(",")}"
     val offlineOk: Boolean get() = baseId == "theme"
     val offlineUrl: String get() = MapStyleEngine.BASE_URL
@@ -67,7 +67,20 @@ object MapStyleEngine {
     const val BASE_URL = "https://tiles.openfreemap.org/styles/liberty"
     private const val GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf"
 
+    @Volatile private var cachedRadarPath: String? = null
+    @Volatile private var cachedRadarAt: Long = 0L
+
     val themes = listOf(
+        SayTheme(
+            "sahara", "ثيم الصحراء (البر)",
+            Palette("#F2E5C9", "#72B4D4", "#A9CF92", "#B9DAA4", "#E4C796", "#D9C8AC", "#FFFDF6", "#EAB354", "#B59564", "#111827", "#FFFFFF"),
+            relief = true, wadi = "#1E88E5", peaks = true
+        ),
+        SayTheme(
+            "rahal", "ثيم رحال للبر",
+            Palette("#FBF6EC", "#7CC3E6", "#C2E2AD", "#D4EBC3", "#F2D2B0", "#E5D8C3", "#FFFFFF", "#F4C266", "#CBB38D", "#1E293B", "#FFFFFF"),
+            relief = true, wadi = "#0EA5E9", peaks = true
+        ),
         SayTheme(
             "kashta", "البر الشامل",
             Palette("#F3E8D2", "#79B8D1", "#B8D5A3", "#C7E2B8", "#E5C99B", "#D9C9AF", "#FFFDF8", "#EAB354", "#B89A6A", "#1E1B18", "#FFFFFF"),
@@ -193,7 +206,7 @@ object MapStyleEngine {
     fun setTheme(id: String) {
         val cur = _config.value
         val nextOverlays = when (id) {
-            "kashta" -> cur.overlays + setOf("names", "tracks", "relief")
+            "sahara", "rahal", "kashta" -> cur.overlays + setOf("names", "tracks", "relief")
             "bar" -> cur.overlays + "names"
             else -> cur.overlays
         }
@@ -238,7 +251,14 @@ object MapStyleEngine {
         if (cfg.baseId == "theme") {
             buildThemeStyle(cfg.themeId, cfg.styleOpts)
         } else {
-            buildBaseStyle(cfg.baseId, labels = !cfg.has("nolabels"))
+            val base = buildBaseStyle(cfg.baseId, labels = !cfg.has("nolabels"))
+            if ("rain" in cfg.styleOpts && base.trimStart().startsWith("{")) {
+                runCatching {
+                    val st = JSONObject(base)
+                    addRainRadar(st)
+                    st.toString()
+                }.getOrDefault(base)
+            } else base
         }
     }
 
@@ -269,9 +289,18 @@ object MapStyleEngine {
 
         val raw = loadLibertyRaw()
         if (raw != null) {
-            val styled = applyPalette(raw, t.p, borders = "borders" in opts || t.id == "kashta", wadi = t.wadi, peaks = t.peaks)
+            val isDesertFlagship = t.id in setOf("sahara", "rahal", "kashta")
+            val styled = applyPalette(raw, t.p, borders = "borders" in opts || isDesertFlagship, wadi = t.wadi, peaks = t.peaks)
             if (t.relief || "relief" in opts) addRelief(styled)
-            if ("contours" in opts || t.id == "kashta") addContours(styled, opacity = if ("contours" in opts) 0.55 else 0.28)
+            if ("contours" in opts || isDesertFlagship) {
+                val op = when {
+                    "contours" in opts -> 0.52
+                    t.id == "rahal" -> 0.22
+                    else -> 0.30
+                }
+                addContours(styled, opacity = op)
+            }
+            if ("rain" in opts) addRainRadar(styled)
             val out = styled.toString()
             runCatching { cache.writeText(out) }
             return out
@@ -372,6 +401,45 @@ object MapStyleEngine {
             })
         }
         insertLayerBefore(style, layers, hillshade) { it == "line" || it == "symbol" }
+    }
+
+    private fun latestRainRadarPath(): String? {
+        val now = System.currentTimeMillis()
+        if (cachedRadarPath != null && now - cachedRadarAt < 5 * 60_000L) return cachedRadarPath
+        val body = httpGetString("https://api.rainviewer.com/public/weather-maps.json") ?: return cachedRadarPath
+        return runCatching {
+            val obj = JSONObject(body)
+            val host = obj.optString("host", "https://tilecache.rainviewer.com")
+            val past = obj.optJSONObject("radar")?.optJSONArray("past") ?: return@runCatching cachedRadarPath
+            if (past.length() == 0) return@runCatching cachedRadarPath
+            val path = past.getJSONObject(past.length() - 1).optString("path")
+            if (path.isNotBlank()) {
+                val url = "$host$path/256/{z}/{x}/{y}/2/1_1.png"
+                cachedRadarPath = url
+                cachedRadarAt = now
+                url
+            } else cachedRadarPath
+        }.getOrDefault(cachedRadarPath)
+    }
+
+    private fun addRainRadar(style: JSONObject) = runCatching {
+        val tileUrl = latestRainRadarPath() ?: return@runCatching
+        val sources = style.optJSONObject("sources") ?: return@runCatching
+        sources.put("say-rain", JSONObject().apply {
+            put("type", "raster")
+            put("tiles", JSONArray().put(tileUrl))
+            put("tileSize", 256)
+            put("maxzoom", 12)
+            put("attribution", "RainViewer Live Radar")
+        })
+        val layers = style.optJSONArray("layers") ?: return@runCatching
+        val radar = JSONObject().apply {
+            put("id", "say-rain-layer")
+            put("type", "raster")
+            put("source", "say-rain")
+            put("paint", JSONObject().put("raster-opacity", 0.62))
+        }
+        insertLayerBefore(style, layers, radar) { it == "symbol" }
     }
 
     private fun addContours(style: JSONObject, opacity: Double = 0.55) = runCatching {

@@ -160,7 +160,7 @@ class SayMapController {
                     PropertyFactory.circleStrokeWidth(1.3f)
                 )
             )
-            // Tier A: Major regions, reserves, deserts, prominent mountains & towns (rank <= 2)
+            // Tier A: Major deserts, reserves, plateaus, iconic peaks & cities (rank <= 2)
             s.addLayer(
                 SymbolLayer("say-names-major-txt", "say-names-src").apply {
                     setFilter(Expression.lte(Expression.get("rank"), Expression.literal(2)))
@@ -170,18 +170,18 @@ class SayMapController {
                         PropertyFactory.textSize(
                             Expression.interpolate(
                                 Expression.linear(), Expression.zoom(),
-                                Expression.stop(5, 13.0f),
-                                Expression.stop(8, 15.5f),
-                                Expression.stop(11, 18.0f),
-                                Expression.stop(14, 20.5f),
-                                Expression.stop(17, 23.0f)
+                                Expression.stop(4.5, 11.5f),
+                                Expression.stop(7, 14.5f),
+                                Expression.stop(10, 17.5f),
+                                Expression.stop(13, 20.0f),
+                                Expression.stop(16, 22.5f)
                             )
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.8f),
-                        PropertyFactory.textHaloBlur(0.3f),
-                        PropertyFactory.textOffset(arrayOf(0f, 0.75f)),
+                        PropertyFactory.textHaloWidth(3.0f),
+                        PropertyFactory.textHaloBlur(0.25f),
+                        PropertyFactory.textOffset(arrayOf(0f, 0.7f)),
                         PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
                         PropertyFactory.textMaxWidth(12f),
                         PropertyFactory.textPadding(4f),
@@ -191,31 +191,62 @@ class SayMapController {
                     )
                 }
             )
-            // Tier B: Detailed wadis, fayads, dunes, naziyah, hijras (rank > 2)
+            // Tier B: Prominent wadis, 3rooq, rawdas, dahls, hijras & famous fayads (rank == 3)
             s.addLayer(
-                SymbolLayer("say-names-txt", "say-names-src").apply {
-                    setFilter(Expression.gt(Expression.get("rank"), Expression.literal(2)))
+                SymbolLayer("say-names-mid-txt", "say-names-src").apply {
+                    setFilter(Expression.eq(Expression.get("rank"), Expression.literal(3)))
                     setProperties(
                         PropertyFactory.textField(Expression.get("name")),
                         PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
                         PropertyFactory.textSize(
                             Expression.interpolate(
                                 Expression.linear(), Expression.zoom(),
-                                Expression.stop(6, 10.5f),
-                                Expression.stop(9, 12.5f),
-                                Expression.stop(12, 14.8f),
-                                Expression.stop(15, 17.2f),
-                                Expression.stop(18, 19.8f)
+                                Expression.stop(7, 10.5f),
+                                Expression.stop(9.5, 13.0f),
+                                Expression.stop(12, 15.5f),
+                                Expression.stop(15, 18.0f),
+                                Expression.stop(18, 20.0f)
+                            )
+                        ),
+                        PropertyFactory.textColor(Expression.get("color")),
+                        PropertyFactory.textHaloColor(Expression.get("halo")),
+                        PropertyFactory.textHaloWidth(2.8f),
+                        PropertyFactory.textHaloBlur(0.25f),
+                        PropertyFactory.textOffset(arrayOf(0f, 0.7f)),
+                        PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                        PropertyFactory.textMaxWidth(11f),
+                        PropertyFactory.textPadding(3.5f),
+                        PropertyFactory.textAllowOverlap(false),
+                        PropertyFactory.textIgnorePlacement(false),
+                        PropertyFactory.textOptional(true)
+                    )
+                }
+            )
+            // Tier C: Fine desert micro-landmarks — sha'ibs, small dunes, wells, qaras, fayads (rank >= 4)
+            s.addLayer(
+                SymbolLayer("say-names-txt", "say-names-src").apply {
+                    setFilter(Expression.gte(Expression.get("rank"), Expression.literal(4)))
+                    setProperties(
+                        PropertyFactory.textField(Expression.get("name")),
+                        PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                        PropertyFactory.textSize(
+                            Expression.interpolate(
+                                Expression.linear(), Expression.zoom(),
+                                Expression.stop(9, 9.8f),
+                                Expression.stop(11, 11.8f),
+                                Expression.stop(13.5, 14.0f),
+                                Expression.stop(16, 16.5f),
+                                Expression.stop(18.5, 18.5f)
                             )
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
                         PropertyFactory.textHaloWidth(2.5f),
-                        PropertyFactory.textHaloBlur(0.3f),
-                        PropertyFactory.textOffset(arrayOf(0f, 0.75f)),
+                        PropertyFactory.textHaloBlur(0.25f),
+                        PropertyFactory.textOffset(arrayOf(0f, 0.65f)),
                         PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
-                        PropertyFactory.textMaxWidth(12f),
-                        PropertyFactory.textPadding(4f),
+                        PropertyFactory.textMaxWidth(10f),
+                        PropertyFactory.textPadding(3f),
                         PropertyFactory.textAllowOverlap(false),
                         PropertyFactory.textIgnorePlacement(false),
                         PropertyFactory.textOptional(true)
@@ -499,11 +530,11 @@ class SayMapController {
         setGeoJson("say-towers-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
     }
 
-    fun updateNames(list: List<NamedPlace>, darkBase: Boolean = false) {
+    fun updateNames(list: List<NamedPlace>, darkBase: Boolean = false, themeId: String = "sahara") {
         val halo = if (darkBase) "#0B1220" else "#FFFFFF"
         val feats = JSONArray()
         list.forEach { p ->
-            val txtColor = if (darkBase) p.satelliteColorHex else p.colorHex
+            val txtColor = p.colorForTheme(themeId, darkBase)
             feats.put(
                 pointFeature(
                     p.lat,

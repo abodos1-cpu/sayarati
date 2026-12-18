@@ -61,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sayarati.data.GeoAndRouting
 import com.example.sayarati.data.MapStyleEngine
+import com.example.sayarati.data.OsmNamesRepo
 import com.example.sayarati.data.SayTheme
 import com.example.sayarati.data.TowersRepo
 import com.example.sayarati.model.GeoMath
@@ -93,8 +95,10 @@ import com.example.sayarati.ui.theme.SayMuted
 import com.example.sayarati.ui.theme.SayTextSecondary
 import com.example.sayarati.ui.theme.SayTileBg
 import com.example.sayarati.ui.viewmodel.SayaratiViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import java.util.Locale
@@ -119,6 +123,10 @@ fun LayersSheetContent(
 ) {
     val cfg by vm.mapConfig.collectAsState()
     var showAddCustom by remember { mutableStateOf(false) }
+    var gazetteerCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        gazetteerCount = withContext(Dispatchers.IO) { OsmNamesRepo.totalCount() }
+    }
 
     Column(
         modifier = Modifier
@@ -130,7 +138,7 @@ fun LayersSheetContent(
     ) {
         Text("الخرائط والطبقات", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
 
-        // Map Themes (including new البر الشامل theme)
+        // Map Themes (Sahara, Rahal, Kashta, Classic, Night...)
         Text("ثيمات البر والخرائط (تعمل بدون نت مع مسميات المناطق)", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Row(
             modifier = Modifier
@@ -140,11 +148,34 @@ fun LayersSheetContent(
         ) {
             MapStyleEngine.themes.forEach { t ->
                 val selected = cfg.baseId == "theme" && cfg.themeId == t.id
+                val badge = when (t.id) {
+                    "sahara" -> "الصحراء"
+                    "rahal" -> "رحال"
+                    "kashta" -> "شامل"
+                    else -> null
+                }
                 ThemePreviewCard(
                     theme = t,
                     selected = selected,
-                    badge = if (t.id == "kashta") "شامل" else null,
+                    badge = badge,
                     onClick = { MapStyleEngine.setTheme(t.id) }
+                )
+            }
+        }
+
+        if (gazetteerCount > 0) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SayGreen.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "📚 ${String.format(Locale.US, "%,d", gazetteerCount)} معلم بري سعودي محفوظ بدون نت — شعبان، فياض، عروق، نقا، جبال، دحول ومحميات",
+                    color = Color(0xFFD1FAE5),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
         }
@@ -213,8 +244,9 @@ fun LayersSheetContent(
         val overlays = listOf(
             Triple("trail", "مسار الرحلة", "الخط البرتقالي لمسار سيارتك"),
             Triple("pins", "كشتاتي ومواقعي", "الدبابيس المحفوظة على الخريطة"),
-            Triple("names", "مسميات البر والأودية", "الفياض، الرياض، النفود، الجبال والشعبان"),
+            Triple("names", "مسميات البر والأودية (بدون نت)", "الفياض، الرياض، العروق، النقا، الجبال، الدحول والشعبان"),
             Triple("tracks", "الطرق البرية والمدقات", "خطوط ردميات البر والدروب الترابية"),
+            Triple("rain", "رادار الأمطار المباشر", "تغطية السحب والأمطار الحية فوق الخريطة (RainViewer)"),
             Triple("towers", "أبراج الاتصالات (STC / موبايلي / زين)", if (TowersRepo.isDownloaded()) "OpenCelliD + OpenStreetMap (بدون نت)" else "تعمل مجاناً عبر OpenStreetMap"),
             Triple("relief", "ظل التضاريس والجبال", "تظليل المرتفعات والأودية (للثيمات)"),
             Triple("contours", "خطوط الكنتور والارتفاعات", "طبقة OpenTopoMap فوق الثيم"),
@@ -231,7 +263,8 @@ fun LayersSheetContent(
                     .clickable {
                         MapStyleEngine.setOverlay(id, !checked)
                     }
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                    .testTag("overlay_toggle_$id"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -248,23 +281,48 @@ fun LayersSheetContent(
             }
         }
 
-        // Desert Legend
+        // Theme-adaptive Desert Legend
+        val isRahal = cfg.baseId == "theme" && cfg.themeId == "rahal"
+        val isSahara = cfg.baseId == "theme" && cfg.themeId == "sahara"
+        val legendTitle = when {
+            isRahal -> "دليل ألوان ثيم رحال للبر (تتكيف تلقائياً مع الزوم)"
+            isSahara -> "دليل ألوان ثيم الصحراء (تتكيف تلقائياً مع الزوم)"
+            else -> "دليل ألوان مسميات البر والمناطق (تتكيف تلقائياً مع الزوم)"
+        }
+        val legendItems = when {
+            isRahal -> listOf(
+                "عرق/طعس/نفود/نقا" to "#0E7490",
+                "غدير/بئر/قلتة/وادي" to "#1D4ED8",
+                "دحل/غار/جبل/قارة" to "#1E293B",
+                "روضة/فيضة" to "#166534",
+                "محمية ملكية" to "#3F7D20",
+                "هجرة/قرية" to "#991B1B"
+            )
+            isSahara -> listOf(
+                "هجرة/قرية/مركز" to "#B91C1C",
+                "محمية ملكية" to "#2E6F20",
+                "جبل/قمة ▲" to "#166534",
+                "فيضة/شعيب/طعس/دحل" to "#111827",
+                "نفود/عرق" to "#7C2D12",
+                "غدير/بئر/وادي 💧" to "#0369A1"
+            )
+            else -> listOf(
+                "هجرة/قرية" to "#DC2626",
+                "محمية ملكية" to "#16A34A",
+                "جبل/قمة ▲" to "#14532D",
+                "وادي/شعيب" to "#0284C7",
+                "فيضة/قاع" to "#06B6D4",
+                "روضة" to "#22C55E",
+                "نفود/عرق" to "#EA580C",
+                "طعس/نقا/دحل" to "#D97706",
+                "بئر/غدير 💧" to "#0EA5E9"
+            )
+        }
         Surface(shape = RoundedCornerShape(14.dp), color = SayTileBg) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("دليل ألوان مسميات البر والمناطق (تتكيف تلقائياً مع الزوم)", color = SayTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(legendTitle, color = SayTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        "هجرة/قرية" to "#DC2626",
-                        "محمية ملكية" to "#16A34A",
-                        "جبل/قمة ▲" to "#14532D",
-                        "وادي/شعيب" to "#0284C7",
-                        "فيضة/قاع" to "#06B6D4",
-                        "روضة" to "#22C55E",
-                        "نفود/عرق" to "#EA580C",
-                        "طعس/نقا/نازية" to "#D97706",
-                        "حرة/لابة" to "#64748B",
-                        "بئر/غدير 💧" to "#0EA5E9"
-                    ).forEach { (name, hex) ->
+                    legendItems.forEach { (name, hex) ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(10.dp).background(parseColorSafe(hex), CircleShape))
                             Spacer(Modifier.width(5.dp))
@@ -319,7 +377,7 @@ private fun ThemePreviewCard(theme: SayTheme, selected: Boolean, badge: String? 
         shape = RoundedCornerShape(16.dp),
         color = SayTileBg,
         border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.12f)),
-        modifier = Modifier.width(108.dp)
+        modifier = Modifier.width(108.dp).testTag("theme_card_${theme.id}")
     ) {
         Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(

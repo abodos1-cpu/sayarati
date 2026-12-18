@@ -247,7 +247,7 @@ object AppPrefs {
         set(value) = prefs.edit().putInt("speed_fallback", value.coerceIn(40, 220)).apply()
 
     var mapTheme: String
-        get() = prefs.getString("map_theme", "kashta") ?: "kashta"
+        get() = prefs.getString("map_theme", "sahara") ?: "sahara"
         set(value) = prefs.edit().putString("map_theme", value).apply()
 
     var mapBase: String
