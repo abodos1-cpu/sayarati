@@ -220,3 +220,76 @@ test("Cross-user isolation: Bob cannot read or write Alice's car, pins, settings
     })
   );
 });
+
+test("Crowd-sourced BLE Mesh (/mesh_sightings): allows anonymous helper relay and exact-hash get, blocks list/delete/spoofing", async () => {
+  const validTag = "a1b2c3d4e5f60718293a";
+  const now = new Date(Date.now() - 1000);
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+
+  // Unauthenticated cannot read or write mesh sightings
+  await assertFails(unauthDb.collection("mesh_sightings").doc(validTag).get());
+  await assertFails(
+    unauthDb.collection("mesh_sightings").doc(validTag).set({
+      tagId: validTag,
+      lat: 24.7136,
+      lng: 46.6753,
+      spd: 0,
+      rssi: -68,
+      reportedAt: Date.now(),
+      reporterUid: BOB,
+      updatedAt: now,
+    })
+  );
+
+  // Bob (passing Sayarati helper) relays anonymous sighting for Alice's car tag
+  await assertSucceeds(
+    bobDb.collection("mesh_sightings").doc(validTag).set({
+      tagId: validTag,
+      lat: 24.7136,
+      lng: 46.6753,
+      spd: 45,
+      rssi: -68,
+      reportedAt: Date.now(),
+      reporterUid: BOB,
+      updatedAt: now,
+    })
+  );
+
+  // Alice (owner who knows validTag) reads the sighting directly
+  await assertSucceeds(aliceDb.collection("mesh_sightings").doc(validTag).get());
+
+  // Enumeration / list is strictly forbidden for everyone
+  await assertFails(bobDb.collection("mesh_sightings").get());
+  await assertFails(aliceDb.collection("mesh_sightings").get());
+
+  // Delete is forbidden (prevents griefing)
+  await assertFails(bobDb.collection("mesh_sightings").doc(validTag).delete());
+
+  // Spoofed reporterUid or malformed tagId or ghost field fails
+  await assertFails(
+    bobDb.collection("mesh_sightings").doc(validTag).set({
+      tagId: validTag,
+      lat: 24.7136,
+      lng: 46.6753,
+      spd: 0,
+      rssi: -68,
+      reportedAt: Date.now(),
+      reporterUid: ALICE, // Spoofed!
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("mesh_sightings").doc("short_bad_tag").set({
+      tagId: "short_bad_tag",
+      lat: 24.7136,
+      lng: 46.6753,
+      spd: 0,
+      rssi: -68,
+      reportedAt: Date.now(),
+      reporterUid: BOB,
+      updatedAt: now,
+    })
+  );
+});

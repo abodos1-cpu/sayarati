@@ -71,6 +71,21 @@ service cloud.firestore {
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    function isValidTagId(id) {
+      return id is string && id.size() == 20 && id.matches('^[a-f0-9]{20}$');
+    }
+
+    function isValidMeshSighting(data, tagId) {
+      return data.tagId is string && data.tagId == tagId &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.spd is int && data.spd >= 0 && data.spd <= 400 &&
+        data.rssi is int && data.rssi >= -130 && data.rssi <= 20 &&
+        data.reportedAt is int && data.reportedAt >= 0 &&
+        data.reporterUid is string && data.reporterUid == request.auth.uid && data.reporterUid.size() <= 128 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /users/{userId}/cars/{carId} {
       allow get: if isOwner(userId) && isValidId(carId);
       allow list: if isOwner(userId);
@@ -125,6 +140,17 @@ service cloud.firestore {
         isValidTrailPoint(incoming(), userId);
       allow update: if false;
       allow delete: if isOwner(userId) && isValidId(pointId);
+    }
+
+    match /mesh_sightings/{tagId} {
+      // Zero enumeration: nobody can list all beacons; lookup requires knowing the exact 80-bit SHA-256 tagId
+      allow list: if false;
+      allow get: if isSignedIn() && isValidTagId(tagId);
+      allow create, update: if isSignedIn() && isValidTagId(tagId) &&
+        incoming().keys().hasAll(['tagId', 'lat', 'lng', 'spd', 'rssi', 'reportedAt', 'reporterUid', 'updatedAt']) &&
+        incoming().keys().hasOnly(['tagId', 'lat', 'lng', 'spd', 'rssi', 'reportedAt', 'reporterUid', 'updatedAt']) &&
+        isValidMeshSighting(incoming(), tagId);
+      allow delete: if false;
     }
   }
 }

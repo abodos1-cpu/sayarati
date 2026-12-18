@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 data class TrackingStatus(
@@ -53,9 +54,9 @@ data class TrackingStatus(
     val btOk: Boolean get() = bt == "يبث"
     val channelLabel: String
         get() = when {
-            netOk && btOk -> "☁️ نت + 📶 بلوتوث"
+            netOk && btOk -> "☁️ نت + 🌐 شبكة سيارتي"
             netOk -> "☁️ عبر الإنترنت"
-            btOk -> "📶 بلوتوث مباشر"
+            btOk -> "🌐 بث شبكة سيارتي"
             else -> "💾 حفظ محلي"
         }
 }
@@ -65,6 +66,7 @@ class CarTrackingService : Service() {
     companion object {
         const val TRAIL_FILE = "trail.jsonl"
         const val QUEUE_FILE = "queue.jsonl"
+        const val MESH_QUEUE_FILE = "mesh_queue.jsonl"
         private const val CHANNEL_ID = "sayarati_tracking"
         private const val NOTIF_ID = 888
 
@@ -89,6 +91,9 @@ class CarTrackingService : Service() {
     private var uploadJob: Job? = null
     private var watchdogJob: Job? = null
 
+    private val fsRepo by lazy { SayaratiFirestoreRepository(this) }
+    private val meshRelayedAt = ConcurrentHashMap<String, Long>()
+
     @Volatile private var latest: Pt? = null
     @Volatile private var lastTrail: Pt? = null
     @Volatile private var latestSent = true
@@ -112,12 +117,92 @@ class CarTrackingService : Service() {
         }
     }
 
+    private fun ownBeaconKey(): String =
+        Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: AppPrefs.ensureCarId()
+
+    private fun ownMeshTags(): Set<String> = listOfNotNull(
+        Firebase.auth.currentUser?.uid,
+        AppPrefs.carId
+    ).map { BeaconCodec.meshTagOf(it) }.filter { it.isNotBlank() }.toSet()
+
+    private fun ensureMeshScanner() {
+        val helper = ble ?: return
+        if (!AppPrefs.meshEnabled.value) {
+            if (helper.isScanning) helper.stopScan()
+            return
+        }
+        if (helper.isScanning || !helper.isBluetoothReady()) return
+        helper.startMeshScan(ownKeys = emptyList(), lowLatency = false) { hit ->
+            if (hit.isLegacy) return@startMeshScan
+            if (hit.tagId in ownMeshTags()) return@startMeshScan
+            onForeignMeshBeacon(hit)
+        }
+    }
+
+    private fun onForeignMeshBeacon(hit: MeshBeaconHit) {
+        val now = System.currentTimeMillis()
+        val last = meshRelayedAt[hit.tagId] ?: 0L
+        if (now - last < 180_000L) return
+        val hasCarCoords = hit.lat != 0.0 || hit.lng != 0.0
+        val lat = if (hasCarCoords) hit.lat else latest?.lat ?: return
+        val lng = if (hasCarCoords) hit.lng else latest?.lng ?: return
+        meshRelayedAt[hit.tagId] = now
+        scope.launch {
+            val uid = Firebase.auth.currentUser?.uid
+            val sent = if (!uid.isNullOrBlank()) {
+                fsRepo.reportMeshSighting(hit.tagId, lat, lng, hit.speedKmh, hit.rssi, now).isSuccess
+            } else {
+                false
+            }
+            if (!sent) {
+                val row = JSONObject().apply {
+                    put("tagId", hit.tagId)
+                    put("lat", lat)
+                    put("lng", lng)
+                    put("spd", hit.speedKmh)
+                    put("rssi", hit.rssi)
+                    put("reportedAt", now)
+                }
+                FileStore.append(MESH_QUEUE_FILE, row)
+            }
+            AppPrefs.incrementMeshHelped()
+        }
+    }
+
+    private suspend fun flushMeshQueue() {
+        if (Firebase.auth.currentUser?.uid.isNullOrBlank()) return
+        val rows = FileStore.readAll(MESH_QUEUE_FILE)
+        if (rows.isEmpty()) return
+        var uploaded = 0
+        for (row in rows.take(20)) {
+            val tagId = row.optString("tagId", "")
+            if (tagId.length != 20) {
+                uploaded++
+                continue
+            }
+            val r = fsRepo.reportMeshSighting(
+                tagId = tagId,
+                lat = row.optDouble("lat", 0.0),
+                lng = row.optDouble("lng", 0.0),
+                spd = row.optInt("spd", 0),
+                rssi = row.optInt("rssi", -75),
+                reportedAt = row.optLong("reportedAt", System.currentTimeMillis())
+            )
+            if (r.isSuccess) uploaded++ else break
+        }
+        if (uploaded > 0) FileStore.writeAll(MESH_QUEUE_FILE, rows.drop(uploaded))
+    }
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        startForeground(NOTIF_ID, buildNotification("التتبع شغال"))
+        startForeground(NOTIF_ID, buildNotification("التتبع وشبكة سيارتي شغالين"))
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         ble = BleBeaconHelper(this)
+        // Broadcast immediately even before GPS lock (so underground/basement cars are still found via passing Sayarati users)
+        btState = ble?.broadcast(ownBeaconKey(), 0.0, 0.0, 0) ?: "—"
+        lastBleAt = System.currentTimeMillis()
+        ensureMeshScanner()
         startListening()
         scope.launch {
             var first = true
@@ -127,6 +212,11 @@ class CarTrackingService : Service() {
                 } else {
                     launch(Dispatchers.Main) { startListening() }
                 }
+            }
+        }
+        scope.launch {
+            AppPrefs.meshEnabled.collect {
+                ensureMeshScanner()
             }
         }
         startUploadLoop()
@@ -141,6 +231,7 @@ class CarTrackingService : Service() {
     override fun onDestroy() {
         stopListening()
         ble?.stopBroadcast()
+        ble?.stopScan()
         uploadJob?.cancel()
         watchdogJob?.cancel()
         scope.cancel()
@@ -335,18 +426,21 @@ class CarTrackingService : Service() {
     }
 
     private fun startUploadLoop() {
-        val fsRepo = SayaratiFirestoreRepository(this)
         uploadJob = scope.launch {
             while (isActive) {
                 delay(Keys.MOVING_UPLOAD_SECONDS * 1000L)
-                val cur = latest ?: continue
                 val now = System.currentTimeMillis()
-                // Keep Bluetooth beacon alive automatically (recovers immediately if BT was turned on later)
+                ensureMeshScanner()
+                flushMeshQueue()
+
+                val cur = latest
+                // Keep Bluetooth v2 community beacon alive automatically (even before GPS fix)
                 if (now - lastBleAt >= 10_000L || btState != "يبث") {
                     lastBleAt = now
-                    val beaconKey = Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: AppPrefs.ensureCarId()
-                    btState = ble?.broadcast(beaconKey, cur.lat, cur.lng, cur.spd) ?: "—"
+                    btState = ble?.broadcast(ownBeaconKey(), cur?.lat ?: 0.0, cur?.lng ?: 0.0, cur?.spd ?: 0) ?: "—"
+                    emitStatus()
                 }
+                if (cur == null) continue
                 val due = !latestSent || now - lastSentAt >= Keys.PARKED_HEARTBEAT_SECONDS * 1000L
 
                 val uid = Firebase.auth.currentUser?.uid

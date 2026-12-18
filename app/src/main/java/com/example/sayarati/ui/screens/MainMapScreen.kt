@@ -5,7 +5,10 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,10 +46,12 @@ import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -110,6 +115,7 @@ import com.example.sayarati.ui.sheets.GnssSheetContent
 import com.example.sayarati.ui.sheets.GpsSourceDialog
 import com.example.sayarati.ui.sheets.LayersSheetContent
 import com.example.sayarati.ui.sheets.LookSheetContent
+import com.example.sayarati.ui.sheets.MeshSecuritySheetContent
 import com.example.sayarati.ui.sheets.OfflinePickerSheetContent
 import com.example.sayarati.ui.sheets.PinsListSheetContent
 import com.example.sayarati.ui.sheets.PlaceSheetContent
@@ -129,7 +135,7 @@ import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import java.util.Locale
 
 private enum class ActiveSheet {
-    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS
+    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -173,21 +179,56 @@ fun MainMapScreen(
         vm.emitToast(toast)
     }
 
+    fun launchEmergencySms(phoneOverride: String = AppPrefs.emergencyPhone.value) {
+        val body = vm.buildEmergencySmsBody(isPhone)
+        val cleanPhone = phoneOverride.trim()
+        val uri = Uri.parse(if (cleanPhone.isNotEmpty()) "smsto:${Uri.encode(cleanPhone)}" else "smsto:")
+        val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
+            putExtra("sms_body", body)
+        }
+        val launched = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            copyText(body, "تعذّر فتح الرسائل — تم نسخ موقع السيارة لإرساله يدوياً ✅")
+        }
+    }
+
     val locationPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         vm.onMapScreenEntered(isPhone)
     }
 
-    // Acquire accurate live GPS (and start car foreground tracking in Car mode) on entry
+    // Acquire accurate live GPS + BLE community mesh permissions on entry
     LaunchedEffect(isPhone) {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.ACCESS_FINE_LOCATION)
+                add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.BLUETOOTH_SCAN)
+                }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.BLUETOOTH_ADVERTISE)
+                }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                    add(Manifest.permission.BLUETOOTH_CONNECT)
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (needed.isEmpty()) {
             vm.onMapScreenEntered(isPhone)
         } else {
-            locationPermLauncher.launch(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-            )
+            locationPermLauncher.launch(needed.toTypedArray())
         }
     }
 
@@ -218,6 +259,7 @@ fun MainMapScreen(
             "pin" -> openPinAtCurrent()
             "tower" -> vm.findNearestTower()
             "gnss" -> sheet = ActiveSheet.GNSS
+            "mesh" -> sheet = ActiveSheet.MESH
             "more" -> sheet = ActiveSheet.MORE
             "gocar" -> {
                 val c = phoneState.car
@@ -316,7 +358,8 @@ fun MainMapScreen(
                         backMode = backMode,
                         tripStart = tripStart,
                         expanded = statusExpanded,
-                        onToggleExpand = { statusExpanded = !statusExpanded }
+                        onToggleExpand = { statusExpanded = !statusExpanded },
+                        onOpenMesh = { sheet = ActiveSheet.MESH }
                     )
                 } else {
                     PhoneStatusHeader(
@@ -332,6 +375,8 @@ fun MainMapScreen(
                         btAutoListening = phoneState.btAutoListening,
                         phoneRecording = phoneRecording,
                         onOpenQrScanner = onOpenQrScanner,
+                        onOpenMesh = { sheet = ActiveSheet.MESH },
+                        onSendSms = { launchEmergencySms() },
                         onDismissAlarm = { vm.togglePhoneGuard() }
                     )
                 }
@@ -428,6 +473,7 @@ fun MainMapScreen(
                     onNewTrip = { vm.startNewTrip(); sheet = ActiveSheet.NONE },
                     onTogglePhoneRecord = { vm.togglePhoneRecording(); sheet = ActiveSheet.NONE },
                     onOpenHistory = { sheet = ActiveSheet.HISTORY },
+                    onOpenMesh = { sheet = ActiveSheet.MESH },
                     onToggleBack = { vm.toggleBackMode(); sheet = ActiveSheet.NONE },
                     onSavePin = { sheet = ActiveSheet.NONE; openPinAtCurrent() },
                     onOpenPins = { sheet = ActiveSheet.PINS }
@@ -457,6 +503,7 @@ fun MainMapScreen(
                         sheet = ActiveSheet.NONE
                         if (isPhone) onOpenQrScanner() else showQrDialog = true
                     },
+                    onMesh = { sheet = ActiveSheet.MESH },
                     onSync = { vm.syncNow(showSuccess = true); sheet = ActiveSheet.NONE },
                     onLook = { sheet = ActiveSheet.LOOK },
                     onTabs = { sheet = ActiveSheet.TABS },
@@ -517,6 +564,14 @@ fun MainMapScreen(
                         vm.startNavigation(pin.lat, pin.lng, pin.name)
                     }
                 )
+                ActiveSheet.MESH -> MeshSecuritySheetContent(
+                    vm = vm,
+                    isPhone = isPhone,
+                    onSendEmergencySms = { target ->
+                        sheet = ActiveSheet.NONE
+                        launchEmergencySms(target)
+                    }
+                )
                 ActiveSheet.NONE -> Unit
             }
         }
@@ -573,7 +628,8 @@ private fun CarStatusHeader(
     backMode: Boolean,
     tripStart: com.example.sayarati.model.Pt?,
     expanded: Boolean,
-    onToggleExpand: () -> Unit
+    onToggleExpand: () -> Unit,
+    onOpenMesh: () -> Unit
 ) {
     GlassCard(
         modifier = Modifier
@@ -590,7 +646,7 @@ private fun CarStatusHeader(
             val chanColor = when {
                 netOk && btOk -> SayGreen
                 netOk -> SayBlue
-                btOk -> SayBlue
+                btOk -> Color(0xFF8B5CF6)
                 else -> null
             }
             StatusChip(channelLabel, chanColor)
@@ -606,7 +662,21 @@ private fun CarStatusHeader(
             Spacer(Modifier.height(8.dp))
             StatusLine("🛰️", gps)
             StatusLine("☁️", "الإنترنت: $net")
-            StatusLine("📶", "البلوتوث: $bt")
+            StatusLine("🌐", "شبكة سيارتي (BLE): $bt")
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onOpenMesh,
+                border = BorderStroke(1.dp, Color(0xFF8B5CF6).copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("car_open_mesh_btn")
+            ) {
+                Icon(Icons.Filled.Hub, contentDescription = null, tint = Color(0xFF8B5CF6), modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("شبكة سيارتي وإرسال طوارئ SMS", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -625,9 +695,16 @@ private fun PhoneStatusHeader(
     btAutoListening: Boolean,
     phoneRecording: Boolean,
     onOpenQrScanner: () -> Unit,
+    onOpenMesh: () -> Unit,
+    onSendSms: () -> Unit,
     onDismissAlarm: () -> Unit
 ) {
-    GlassCard(modifier = Modifier.fillMaxWidth().testTag("phone_status_card")) {
+    GlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenMesh)
+            .testTag("phone_status_card")
+    ) {
         if (!paired) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -641,11 +718,11 @@ private fun PhoneStatusHeader(
                             if (phoneRecording) SayRed else SayGreen
                         )
                         if (btAutoListening) {
-                            StatusChip("📶 بلوتوث جاهز", SayBlue)
+                            StatusChip("🌐 شبكة سيارتي", Color(0xFF8B5CF6))
                         }
                     }
                     Text(
-                        "التطبيق شغال كامل على جوالك — والربط بالسيارة اختياري",
+                        "التطبيق شغال كامل على جوالك • اضغط لشبكة الأمان و SMS",
                         color = SayTextSecondary,
                         fontSize = 11.sp
                     )
@@ -672,24 +749,30 @@ private fun PhoneStatusHeader(
                 mins < 60 -> "قبل $mins د"
                 else -> "قبل ${mins / 60} س"
             }
+            val badgeColor = when {
+                source == "mesh" -> Color(0xFF8B5CF6)
+                source == "bt" || source == "both" -> SayBlue
+                mins in 0..3 -> SayGreen
+                else -> null
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("🚗 $carName", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
                 StatusChip(
                     text = channelBadge,
-                    color = if (source == "bt" || source == "both") SayBlue else if (mins in 0..3) SayGreen else null
+                    color = badgeColor
                 )
             }
             if (car != null) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${if (car.spd > 3) "تتحرك ${car.spd} كم/س" else "واقفة"} • $ago • ${if (guardActive) "🛡️ الحراسة شغالة" else "تتبع حي"}",
+                    "${if (car.spd > 3) "تتحرك ${car.spd} كم/س" else "واقفة"} • $ago • ${if (guardActive) "🛡️ الحراسة شغالة" else "اضغط للأمان و SMS"}",
                     color = SayTextSecondary,
                     fontSize = 12.sp
                 )
             }
             if (btScanning) {
                 Spacer(Modifier.height(4.dp))
-                Text("📶 بحث سريع عن إشارة بلوتوث السيارة…", color = Color(0xFF93C5FD), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("📶 بحث سريع عن بلوتوث السيارة وشبكة سيارتي…", color = Color(0xFF93C5FD), fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
             if (alarm) {
                 Spacer(Modifier.height(8.dp))
@@ -708,6 +791,20 @@ private fun PhoneStatusHeader(
                         modifier = Modifier.padding(10.dp)
                     )
                 }
+                Spacer(Modifier.height(6.dp))
+                Button(
+                    onClick = onSendSms,
+                    colors = ButtonDefaults.buttonColors(containerColor = SayAccent, contentColor = Color(0xFF0A0F16)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("alarm_send_sms_btn")
+                ) {
+                    Icon(Icons.Filled.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("أرسل موقع السيارة فوراً عبر SMS (بدون نت)", fontSize = 12.sp, fontWeight = FontWeight.Black)
+                }
             }
         }
     }
@@ -722,6 +819,7 @@ private fun TripMenuSheet(
     onNewTrip: () -> Unit,
     onTogglePhoneRecord: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenMesh: () -> Unit,
     onToggleBack: () -> Unit,
     onSavePin: () -> Unit,
     onOpenPins: () -> Unit
@@ -734,6 +832,7 @@ private fun TripMenuSheet(
         Text("الرحلة والكشتة", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             ActionTile(Icons.Filled.History, "سجل الرحلات", "وين راحت ووين جت", activeColor = SayBlue, onClick = onOpenHistory)
+            ActionTile(Icons.Filled.Hub, "شبكة الأمان / SMS", "مثل AirTag بدون نت", activeColor = Color(0xFF8B5CF6), onClick = onOpenMesh)
             ActionTile(Icons.Filled.PlayArrow, "طلعة جديدة", "تصفير وتسجيل مسار", onClick = onNewTrip)
             if (isPhone) {
                 ActionTile(
@@ -783,6 +882,7 @@ private fun MoreMenuSheet(
     isPhone: Boolean,
     awakeAlways: Boolean,
     onPair: () -> Unit,
+    onMesh: () -> Unit,
     onSync: () -> Unit,
     onLook: () -> Unit,
     onTabs: () -> Unit,
@@ -798,6 +898,14 @@ private fun MoreMenuSheet(
     ) {
         Text("المزيد والإعدادات", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ActionTile(
+                Icons.Filled.Hub,
+                "شبكة الأمان / SMS",
+                "AirTag مجاني + طوارئ SMS",
+                active = true,
+                activeColor = Color(0xFF8B5CF6),
+                onClick = onMesh
+            )
             ActionTile(
                 if (isPhone) Icons.Filled.QrCodeScanner else Icons.Filled.QrCode2,
                 if (isPhone) "ربط سيارة" else "ربط جوالك",

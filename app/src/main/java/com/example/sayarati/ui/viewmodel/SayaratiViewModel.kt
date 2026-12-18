@@ -42,12 +42,16 @@ import com.example.sayarati.model.TripRecord
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
+import com.example.sayarati.service.BeaconCodec
 import com.example.sayarati.service.BleBeaconHelper
 import com.example.sayarati.service.CarTrackingService
 import com.example.sayarati.service.GnssMonitor
 import com.example.sayarati.service.GnssState
+import com.example.sayarati.service.MeshBeaconHit
 import com.example.sayarati.service.VoiceEngine
 import com.example.sayarati.ui.map.SayMapController
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -104,9 +108,10 @@ data class PhoneUiState(
     val carName: String = "سيارتي",
     val car: Pt? = null,
     val up: Long = 0L,
-    val source: String = "net", // "net", "bt", "both"
+    val source: String = "net", // "net", "bt", "both", "mesh"
     val lastNetAt: Long = 0L,
     val lastBtAt: Long = 0L,
+    val lastMeshAt: Long = 0L,
     val btRssi: Int? = null,
     val guard: Pt? = null,
     val alarm: Boolean = false,
@@ -117,6 +122,7 @@ data class PhoneUiState(
         get() = when (source) {
             "both" -> "☁️ نت + 📶 بلوتوث"
             "bt" -> if (btRssi != null) "📶 بلوتوث (${btRssi}dB)" else "📶 بلوتوث مباشر"
+            "mesh" -> "🌐 شبكة سيارتي"
             else -> "☁️ عبر الإنترنت"
         }
 }
@@ -167,7 +173,7 @@ class SayaratiViewModel(
     private val _previewTrip = MutableStateFlow<TripRecord?>(null)
     val previewTrip: StateFlow<TripRecord?> = _previewTrip.asStateFlow()
 
-    private val _phoneRecording = MutableStateFlow(false)
+    private val _phoneRecording = MutableStateFlow(true)
     val phoneRecording: StateFlow<Boolean> = _phoneRecording.asStateFlow()
 
     val gnssState: StateFlow<GnssState> = gnssMonitor.state
@@ -204,6 +210,9 @@ class SayaratiViewModel(
     private var lastPhoneSelfPt: Pt? = null
     private var phoneSelfListener: LocationListener? = null
     private var syncedLocalPinsOnce = false
+    private val meshRelayedAt = ConcurrentHashMap<String, Long>()
+    private val meshObserverJobs = mutableListOf<Job>()
+    private var lastMeshNotifiedAt = 0L
 
     init {
         // Observe style changes
@@ -359,6 +368,58 @@ class SayaratiViewModel(
                         }
                     }
                 }
+        }
+        // 5. Subscribe to anonymous Sayarati Community Mesh sightings for own car(s)
+        startMeshSightingObservers()
+    }
+
+    fun myPrimaryMeshTag(): String {
+        val primaryKey = currentUid.takeIf { it.isNotBlank() }
+            ?: _phone.value.pairedUid.takeIf { it.isNotBlank() }
+            ?: _phone.value.carId.takeIf { it.isNotBlank() }
+            ?: AppPrefs.ensureCarId()
+        return BeaconCodec.meshTagOf(primaryKey)
+    }
+
+    private fun myMeshTags(): Set<String> =
+        acceptedBleKeys().map { BeaconCodec.meshTagOf(it) }.filter { it.length == 20 }.toSet()
+
+    private fun startMeshSightingObservers() {
+        meshObserverJobs.forEach { it.cancel() }
+        meshObserverJobs.clear()
+        if (currentUid.isBlank()) return
+        val tags = myMeshTags().take(3)
+        for (tag in tags) {
+            val job = viewModelScope.launch {
+                fsRepo.observeMeshSighting(tag)
+                    .catch { error ->
+                        val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                        if (fsErr == null && error is CancellationException) throw error
+                    }
+                    .collect { doc ->
+                        if (doc == null || AppPrefs.mode.value != AppMode.PHONE) return@collect
+                        if (doc.lat == 0.0 && doc.lng == 0.0) return@collect
+                        val now = System.currentTimeMillis()
+                        val cur = _phone.value
+                        val directRecent = (now - cur.lastNetAt) < 45_000L || (now - cur.lastBtAt) < 25_000L
+                        val isNewerThanCar = cur.car == null || doc.reportedAt > cur.car.t
+                        if (!directRecent || isNewerThanCar) {
+                            val p = Pt(doc.lat, doc.lng, doc.reportedAt, spd = doc.spd.toInt())
+                            val up = doc.updatedAt?.toDate()?.time ?: doc.reportedAt
+                            _phone.value = cur.copy(
+                                paired = true,
+                                lastMeshAt = now,
+                                btRssi = doc.rssi.toInt()
+                            )
+                            updatePhoneCar(p, up, "mesh")
+                            if (doc.reportedAt > lastMeshNotifiedAt) {
+                                lastMeshNotifiedAt = doc.reportedAt
+                                emitToast("🌐 تم رصد سيارتك عبر شبكة مستخدمي سيارتي!")
+                            }
+                        }
+                    }
+            }
+            meshObserverJobs.add(job)
         }
     }
 
@@ -521,7 +582,7 @@ class SayaratiViewModel(
         }
     }
 
-    // ---- Phone Mode Hybrid Tracking (Internet + Automatic Bluetooth BLE Failover) ----
+    // ---- Phone Mode 4-Channel Hybrid Tracking (Net + Direct BLE + Community Mesh + SMS) ----
     private fun acceptedBleKeys(): List<String> = listOf(
         currentUid,
         _phone.value.carId,
@@ -533,12 +594,14 @@ class SayaratiViewModel(
         startPhoneSelfGps()
         phoneHybridJob?.cancel()
         phoneHybridJob = viewModelScope.launch {
+            var tick = 0
             while (isActive && AppPrefs.mode.value == AppMode.PHONE) {
                 if (!_phone.value.btScanning) {
                     val keys = acceptedBleKeys()
-                    if (keys.isNotEmpty() && ble.isBluetoothReady() && !ble.isScanning) {
-                        val err = ble.startScan(keys, lowLatency = false) { fix ->
-                            onBleCarFix(fix, showSignalToast = false)
+                    val shouldScan = (keys.isNotEmpty() || AppPrefs.meshEnabled.value) && ble.isBluetoothReady()
+                    if (shouldScan && !ble.isScanning) {
+                        val err = ble.startMeshScan(keys, lowLatency = false) { hit ->
+                            onBleMeshHit(hit, showSignalToast = false)
                         }
                         _phone.value = _phone.value.copy(btAutoListening = err == null)
                     } else if (!ble.isBluetoothReady() && _phone.value.btAutoListening) {
@@ -546,6 +609,8 @@ class SayaratiViewModel(
                         _phone.value = _phone.value.copy(btAutoListening = false)
                     }
                 }
+                if (tick % 3 == 0) flushMeshQueue()
+                tick++
                 // Update source badge if BLE faded out while internet is still recent
                 val cur = _phone.value
                 val now = System.currentTimeMillis()
@@ -565,9 +630,21 @@ class SayaratiViewModel(
         _phone.value = _phone.value.copy(btAutoListening = false, btScanning = false)
     }
 
-    private fun onBleCarFix(fix: com.example.sayarati.service.BeaconFix, showSignalToast: Boolean) {
+    private fun onBleMeshHit(hit: MeshBeaconHit, showSignalToast: Boolean) {
+        if (hit.tagId in myMeshTags()) {
+            onOwnBleCarFix(hit, showSignalToast)
+        } else if (AppPrefs.meshEnabled.value && !hit.isLegacy) {
+            onCommunityMeshSighting(hit)
+        }
+    }
+
+    private fun onOwnBleCarFix(hit: MeshBeaconHit, showSignalToast: Boolean) {
         val now = System.currentTimeMillis()
-        val p = Pt(fix.lat, fix.lng, now, spd = fix.speedKmh)
+        val hasCarCoords = hit.lat != 0.0 || hit.lng != 0.0
+        val fallback = if (hasCarCoords) null else currentUserOrigin()
+        val lat = if (hasCarCoords) hit.lat else fallback?.first ?: return
+        val lng = if (hasCarCoords) hit.lng else fallback?.second ?: return
+        val p = Pt(lat, lng, now, spd = hit.speedKmh)
         viewModelScope.launch(Dispatchers.Main) {
             val cur = _phone.value
             val netRecent = (now - cur.lastNetAt) < 25_000L
@@ -575,7 +652,7 @@ class SayaratiViewModel(
             _phone.value = cur.copy(
                 paired = true,
                 lastBtAt = now,
-                btRssi = fix.rssi
+                btRssi = hit.rssi
             )
             updatePhoneCar(p, now, nextSrc)
             // Persist BLE-received car points locally so route history builds even without internet
@@ -589,9 +666,84 @@ class SayaratiViewModel(
                 loadLocalTrail()
             }
             if (showSignalToast) {
-                emitToast("📶 لقينا سيارتك عبر البلوتوث! قوة الإشارة ${fix.rssi} dBm")
+                emitToast("📶 لقينا سيارتك عبر البلوتوث! قوة الإشارة ${hit.rssi} dBm")
             }
         }
+    }
+
+    private fun onCommunityMeshSighting(hit: MeshBeaconHit) {
+        val now = System.currentTimeMillis()
+        val last = meshRelayedAt[hit.tagId] ?: 0L
+        if (now - last < 180_000L) return
+        val hasCarCoords = hit.lat != 0.0 || hit.lng != 0.0
+        val fallback = if (hasCarCoords) null else currentUserOrigin()
+        val lat = if (hasCarCoords) hit.lat else fallback?.first ?: return
+        val lng = if (hasCarCoords) hit.lng else fallback?.second ?: return
+        meshRelayedAt[hit.tagId] = now
+        viewModelScope.launch(Dispatchers.IO) {
+            val sent = if (currentUid.isNotBlank()) {
+                fsRepo.reportMeshSighting(hit.tagId, lat, lng, hit.speedKmh, hit.rssi, now).isSuccess
+            } else {
+                false
+            }
+            if (!sent) {
+                val row = JSONObject().apply {
+                    put("tagId", hit.tagId)
+                    put("lat", lat)
+                    put("lng", lng)
+                    put("spd", hit.speedKmh)
+                    put("rssi", hit.rssi)
+                    put("reportedAt", now)
+                }
+                FileStore.append(CarTrackingService.MESH_QUEUE_FILE, row)
+            }
+            AppPrefs.incrementMeshHelped()
+        }
+    }
+
+    private suspend fun flushMeshQueue() {
+        if (currentUid.isBlank()) return
+        val rows = withContext(Dispatchers.IO) { FileStore.readAll(CarTrackingService.MESH_QUEUE_FILE) }
+        if (rows.isEmpty()) return
+        var uploaded = 0
+        for (row in rows.take(25)) {
+            val tagId = row.optString("tagId", "")
+            if (tagId.length != 20) {
+                uploaded++
+                continue
+            }
+            val r = fsRepo.reportMeshSighting(
+                tagId = tagId,
+                lat = row.optDouble("lat", 0.0),
+                lng = row.optDouble("lng", 0.0),
+                spd = row.optInt("spd", 0),
+                rssi = row.optInt("rssi", -75),
+                reportedAt = row.optLong("reportedAt", System.currentTimeMillis())
+            )
+            if (r.isSuccess) uploaded++ else break
+        }
+        if (uploaded > 0) {
+            withContext(Dispatchers.IO) {
+                FileStore.writeAll(CarTrackingService.MESH_QUEUE_FILE, rows.drop(uploaded))
+            }
+        }
+    }
+
+    /** Zero-permission Play-compliant Emergency SMS body (works without internet over cellular network). */
+    fun buildEmergencySmsBody(isPhone: Boolean): String {
+        val carPos = if (isPhone) _phone.value.car else CarTrackingService.status.value.pos
+        val fallback = currentUserOrigin()
+        val lat = carPos?.lat ?: fallback?.first ?: mapController.camera.value.lat
+        val lng = carPos?.lng ?: fallback?.second ?: mapController.camera.value.lng
+        val spd = carPos?.spd ?: _speed.value.speed
+        val name = if (isPhone) _phone.value.carName else AppPrefs.carName
+        val latStr = String.format(Locale.US, "%.6f", lat)
+        val lngStr = String.format(Locale.US, "%.6f", lng)
+        val channel = if (isPhone) _phone.value.channelBadge else CarTrackingService.status.value.channelLabel
+        return "🚨 موقع $name (تطبيق سيارتي)\n" +
+            "الإحداثيات: $latStr, $lngStr\n" +
+            "السرعة: $spd كم/س • المصدر: $channel\n" +
+            "خرائط قوقل: https://maps.google.com/?q=$latStr,$lngStr"
     }
 
     @android.annotation.SuppressLint("MissingPermission")
@@ -662,9 +814,10 @@ class SayaratiViewModel(
             phoneCloud = if (Keys.isSet(db)) CloudClient(db, id) else null
             _phone.value = _phone.value.copy(paired = true, carId = id, pairedUid = uid, carName = name)
             phoneFirstCentered = false
+            startMeshSightingObservers()
             startPhonePolling()
             if (AppPrefs.mode.value == AppMode.PHONE) startPhoneHybridTracking()
-            if (!silent) emitToast("تم الربط بـ «$name» (نت + بلوتوث) ✅")
+            if (!silent) emitToast("تم الربط بـ «$name» (نت + بلوتوث + شبكة سيارتي) ✅")
             true
         }.getOrElse {
             if (!silent) emitToast("الرمز غير صحيح")
@@ -710,6 +863,7 @@ class SayaratiViewModel(
         val fresh = System.currentTimeMillis() - st.up < 3 * 60 * 1000L
         val moving = fresh && car.spd > 3
         val color = when {
+            st.source == "mesh" -> "#8B5CF6"
             st.source == "bt" || st.source == "both" -> "#3B82F6"
             moving -> "#22C55E"
             fresh -> "#F59E0B"
@@ -736,15 +890,15 @@ class SayaratiViewModel(
             if (AppPrefs.mode.value == AppMode.PHONE) startPhoneHybridTracking()
             return
         }
-        val err = ble.startScan(acceptedBleKeys(), lowLatency = true) { fix ->
-            onBleCarFix(fix, showSignalToast = true)
+        val err = ble.startMeshScan(acceptedBleKeys(), lowLatency = true) { hit ->
+            onBleMeshHit(hit, showSignalToast = true)
         }
         if (err != null) {
             emitToast(err)
             return
         }
         _phone.value = cur.copy(btScanning = true, btAutoListening = true)
-        emitToast("📶 جاري البحث السريع عن بلوتوث السيارة…")
+        emitToast("📶 جاري البحث السريع عن بلوتوث السيارة وشبكة سيارتي…")
         btScanTimeoutJob?.cancel()
         btScanTimeoutJob = viewModelScope.launch {
             delay(30_000L)
@@ -788,7 +942,9 @@ class SayaratiViewModel(
                         FileStore.writeAll(CarTrackingService.QUEUE_FILE, queued.drop(uploadedPts))
                     }
                 }
-                // 3. Sync look settings
+                // 3. Flush any offline community mesh sightings collected while driving
+                flushMeshQueue()
+                // 4. Sync look settings
                 val res = fsRepo.upsertLookSettings(AppPrefs.carIcon.value, AppPrefs.ui.value)
                 if (res.isFailure) allOk = false
                 loadLocalTrail()

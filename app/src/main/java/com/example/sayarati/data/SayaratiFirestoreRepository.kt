@@ -130,6 +130,20 @@ data class TrailPointDoc(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class MeshSightingDoc(
+    @DocumentId val id: String = "",
+    val tagId: String = "",
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
+    val spd: Long = 0L,
+    val rssi: Long = -70L,
+    val reportedAt: Long = 0L,
+    val reporterUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -449,6 +463,69 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    private fun isValidTagId(tagId: String): Boolean =
+        tagId.length == 20 && tagId.all { it in '0'..'9' || it in 'a'..'f' }
+
+    fun observeMeshSighting(tagId: String): Flow<MeshSightingDoc?> = flow {
+        val uid = requireUserId()
+        if (!isValidTagId(tagId)) {
+            emit(null)
+            return@flow
+        }
+        val path = "mesh_sightings/$tagId"
+        emitAll(
+            db.collection("mesh_sightings").document(tagId)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) snap.toObject(MeshSightingDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    else null
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun reportMeshSighting(
+        tagId: String,
+        lat: Double,
+        lng: Double,
+        spd: Int,
+        rssi: Int,
+        reportedAt: Long
+    ): Result<Unit> {
+        if (!isValidTagId(tagId)) return Result.failure(IllegalArgumentException("Invalid mesh tagId"))
+        val docPath = "mesh_sightings/$tagId"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("mesh_sightings").document(tagId)
+            ref.set(
+                mapOf(
+                    "tagId" to tagId,
+                    "lat" to lat.coerceIn(-90.0, 90.0),
+                    "lng" to lng.coerceIn(-180.0, 180.0),
+                    "spd" to spd.coerceIn(0, 400).toLong(),
+                    "rssi" to rssi.coerceIn(-130, 20).toLong(),
+                    "reportedAt" to reportedAt.coerceAtLeast(0L),
+                    "reporterUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }

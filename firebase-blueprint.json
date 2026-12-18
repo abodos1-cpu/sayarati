@@ -65,6 +65,22 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["userId", "lat", "lng", "spd", "recordedAt", "createdAt"]
+    },
+    "MeshSighting": {
+      "title": "MeshSighting",
+      "description": "Anonymous crowd-sourced BLE sighting relayed by any passing Sayarati user (AirTag/Moto Tag style, keyed by 80-bit SHA-256 hash)",
+      "type": "object",
+      "properties": {
+        "tagId": { "type": "string", "description": "20-char lowercase hex SHA-256 beacon hash" },
+        "lat": { "type": "number", "description": "Latitude (-90..90)" },
+        "lng": { "type": "number", "description": "Longitude (-180..180)" },
+        "spd": { "type": "integer", "description": "Speed in km/h (0..400)" },
+        "rssi": { "type": "integer", "description": "BLE signal strength in dBm (-130..20)" },
+        "reportedAt": { "type": "integer", "description": "Client epoch ms of sighting" },
+        "reporterUid": { "type": "string", "description": "Firebase Auth UID of the anonymous helper device" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["tagId", "lat", "lng", "spd", "rssi", "reportedAt", "reporterUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -83,6 +99,10 @@
     "/users/{userId}/trail/{pointId}": {
       "schema": { "$ref": "#/entities/TrailPoint" },
       "description": "Recent vehicle GPS trail breadcrumbs"
+    },
+    "/mesh_sightings/{tagId}": {
+      "schema": { "$ref": "#/entities/MeshSighting" },
+      "description": "Privacy-preserving crowd-sourced BLE beacon sighting indexed by unguessable 80-bit hash (list disabled)"
     }
   }
 }

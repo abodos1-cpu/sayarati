@@ -161,7 +161,7 @@ fun ModePickerScreen(
                 icon = Icons.Filled.DirectionsCar,
                 accent = SayAccent,
                 title = "وضع السيارة (شاشة أو جوال مستقل)",
-                subtitle = "يسجّل مسار الرحلات، يرسل موقعه تلقائياً عبر الإنترنت أو البلوتوث (أيهما توفر)، مع خرائط البر والملاحة وتنبيه السرعة",
+                subtitle = "يسجّل مسار الرحلات ويبث إشارة شبكة سيارتي المجانية (مثل AirTag) + إرسال تلقائي عبر الإنترنت أو البلوتوث أو طوارئ SMS، مع خرائط البر وعداد السرعة",
                 tag = "pick_car_mode_btn",
                 onClick = { showCarNameDialog = true }
             )
@@ -170,7 +170,7 @@ fun ModePickerScreen(
                 icon = Icons.Filled.PhoneAndroid,
                 accent = SayBlue,
                 title = "وضع الجوال (مستقل + متابعة السيارة)",
-                subtitle = "يعمل كامل كملاحة وخرائط بر ومسار مستقل، ويستقبل موقع سيارتك ومساراتها تلقائياً عبر النت أو البلوتوث متى ما ربطتها",
+                subtitle = "يعمل كامل بخرائط البر وتسجيل المسار وعداد السرعة، ويستقبل موقع سيارتك تلقائياً عبر النت أو البلوتوث أو شبكة مستخدمي سيارتي + طوارئ SMS",
                 tag = "pick_phone_mode_btn",
                 onClick = {
                     pendingMode = AppMode.PHONE

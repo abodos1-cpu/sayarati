@@ -15,50 +15,77 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import kotlin.math.roundToInt
 
-data class BeaconFix(
-    val lat: Double,
+data class MeshBeaconHit(
+    val tagId: String,       // 20-char lowercase hex 80-bit cryptographic tag (empty for legacy v1)
+    val lat: Double,         // 0.0 if car has no GPS lock yet (helper supplies its own GPS)
     val lng: Double,
     val speedKmh: Int,
-    val rssi: Int
+    val rssi: Int,
+    val isLegacy: Boolean = false
 )
 
 /**
- * 16-byte Sayarati BLE Beacon protocol (backwards-compatible with 14-byte v1):
- * [0..1]   "SY"
- * [2..5]   first 4 bytes of SHA-256(key)
- * [6..9]   lat * 1,000,000 (big-endian Int32)
- * [10..13] lng * 1,000,000 (big-endian Int32)
- * [14..15] optional speed in km/h (big-endian UInt16)
+ * 22-byte Sayarati Community Find-My Mesh BLE Protocol v2 ("AirTag / Moto Tag" style):
+ * Fits inside a standard 31-byte BLE 4.0+ legacy advertisement packet (works on all Android phones & car screens).
+ * [0..1]   "S2" (0x53, 0x32)
+ * [2..11]  10-byte (80-bit) SHA-256("sayarati_mesh_v2:" + key) — anonymous, unguessable, zero PII
+ * [12..15] lat * 1,000,000 (big-endian Int32; 0 if car GPS unavailable)
+ * [16..19] lng * 1,000,000 (big-endian Int32; 0 if car GPS unavailable)
+ * [20..21] speed in km/h (big-endian UInt16)
  */
 object BeaconCodec {
-    private fun tagOf(key: String): ByteArray =
+    private fun meshBytes(key: String): ByteArray =
+        MessageDigest.getInstance("SHA-256")
+            .digest("sayarati_mesh_v2:$key".toByteArray(Charsets.UTF_8))
+            .copyOfRange(0, 10)
+
+    fun meshTagOf(key: String): String {
+        if (key.isBlank()) return ""
+        return meshBytes(key).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun legacyTagOf(key: String): ByteArray =
         MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8)).copyOfRange(0, 4)
 
     fun encode(key: String, lat: Double, lng: Double, speedKmh: Int = 0): ByteArray {
-        val buf = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN)
+        val buf = ByteBuffer.allocate(22).order(ByteOrder.BIG_ENDIAN)
         buf.put(0x53.toByte()) // S
-        buf.put(0x59.toByte()) // Y
-        buf.put(tagOf(key))
+        buf.put(0x32.toByte()) // 2
+        buf.put(meshBytes(key))
         buf.putInt((lat * 1e6).roundToInt())
         buf.putInt((lng * 1e6).roundToInt())
         buf.putShort(speedKmh.coerceIn(0, 400).toShort())
         return buf.array()
     }
 
-    fun decode(data: ByteArray, acceptedKeys: List<String>): Triple<Double, Double, Int>? {
-        if (data.size < 14 || data[0] != 0x53.toByte() || data[1] != 0x59.toByte()) return null
-        val matched = acceptedKeys.any { key ->
-            if (key.isBlank()) return@any false
-            val tag = tagOf(key)
-            (0 until 4).all { i -> data[2 + i] == tag[i] }
+    /** Decode ANY passing Sayarati v2 community mesh beacon (without needing to know who owns it). */
+    fun decodeAnyMesh(data: ByteArray, rssi: Int): MeshBeaconHit? {
+        if (data.size < 22 || data[0] != 0x53.toByte() || data[1] != 0x32.toByte()) return null
+        val tagHex = buildString(20) {
+            for (i in 2 until 12) append("%02x".format(data[i]))
         }
-        if (!matched) return null
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
+        val lat = buf.getInt(12) / 1e6
+        val lng = buf.getInt(16) / 1e6
+        if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+        val spd = (buf.getShort(20).toInt() and 0xFFFF).coerceIn(0, 400)
+        return MeshBeaconHit(tagId = tagHex, lat = lat, lng = lng, speedKmh = spd, rssi = rssi, isLegacy = false)
+    }
+
+    /** Backwards-compatible decoder for v1 "SY" packets owned by acceptedKeys. */
+    fun decodeLegacy(data: ByteArray, acceptedKeys: List<String>, rssi: Int): MeshBeaconHit? {
+        if (data.size < 14 || data[0] != 0x53.toByte() || data[1] != 0x59.toByte()) return null
+        val matchedKey = acceptedKeys.firstOrNull { key ->
+            if (key.isBlank()) return@firstOrNull false
+            val tag = legacyTagOf(key)
+            (0 until 4).all { i -> data[2 + i] == tag[i] }
+        } ?: return null
         val buf = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
         val lat = buf.getInt(6) / 1e6
         val lng = buf.getInt(10) / 1e6
         if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
         val spd = if (data.size >= 16) (buf.getShort(14).toInt() and 0xFFFF).coerceIn(0, 400) else 0
-        return Triple(lat, lng, spd)
+        return MeshBeaconHit(tagId = meshTagOf(matchedKey), lat = lat, lng = lng, speedKmh = spd, rssi = rssi, isLegacy = true)
     }
 }
 
@@ -80,7 +107,7 @@ class BleBeaconHelper(private val context: Context) {
     fun broadcast(key: String, lat: Double, lng: Double, speedKmh: Int = 0): String {
         val bt = adapter() ?: return "الجهاز ما يدعم البث"
         if (!runCatching { bt.isEnabled }.getOrDefault(false)) {
-            return "البلوتوث مقفل — شغّله للبث المباشر"
+            return "البلوتوث مقفل — شغّله لبث شبكة سيارتي"
         }
         val advertiser = runCatching { bt.bluetoothLeAdvertiser }.getOrNull()
             ?: return "الشاشة ما تدعم البث"
@@ -109,23 +136,28 @@ class BleBeaconHelper(private val context: Context) {
         advCallback = null
     }
 
+    /**
+     * Scans for BOTH the user's own car beacons AND anonymous Sayarati community mesh beacons
+     * (AirTag / Moto Tag style crowd-finding).
+     */
     @SuppressLint("MissingPermission")
-    fun startScan(
-        acceptedKeys: List<String>,
+    fun startMeshScan(
+        ownKeys: List<String>,
         lowLatency: Boolean = false,
-        onFound: (BeaconFix) -> Unit
+        onHit: (MeshBeaconHit) -> Unit
     ): String? {
-        val keys = acceptedKeys.filter { it.isNotBlank() }.distinct()
-        if (keys.isEmpty()) return "اربط سيارتك أو سجّل الدخول أولاً"
         val bt = adapter() ?: return "الجهاز ما يدعم البلوتوث"
-        if (!runCatching { bt.isEnabled }.getOrDefault(false)) return "شغّل البلوتوث في جوالك"
+        if (!runCatching { bt.isEnabled }.getOrDefault(false)) return "شغّل البلوتوث في جهازك"
         val scanner = runCatching { bt.bluetoothLeScanner }.getOrNull() ?: return "البلوتوث غير جاهز"
         stopScan()
+        val cleanKeys = ownKeys.filter { it.isNotBlank() }.distinct()
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val bytes = result.scanRecord?.getManufacturerSpecificData(Keys.BLE_MANUFACTURER_ID) ?: return
-                val decoded = BeaconCodec.decode(bytes, keys) ?: return
-                onFound(BeaconFix(decoded.first, decoded.second, decoded.third, result.rssi))
+                val hit = BeaconCodec.decodeAnyMesh(bytes, result.rssi)
+                    ?: BeaconCodec.decodeLegacy(bytes, cleanKeys, result.rssi)
+                    ?: return
+                onHit(hit)
             }
         }
         scanCallback = cb

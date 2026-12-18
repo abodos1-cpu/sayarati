@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Route
@@ -126,6 +127,15 @@ object AppPrefs {
     private val _pins = MutableStateFlow<List<Pin>>(emptyList())
     val pins: StateFlow<List<Pin>> = _pins.asStateFlow()
 
+    private val _meshEnabled = MutableStateFlow(true)
+    val meshEnabled: StateFlow<Boolean> = _meshEnabled.asStateFlow()
+
+    private val _meshHelpedCount = MutableStateFlow(0)
+    val meshHelpedCount: StateFlow<Int> = _meshHelpedCount.asStateFlow()
+
+    private val _emergencyPhone = MutableStateFlow("")
+    val emergencyPhone: StateFlow<String> = _emergencyPhone.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -136,6 +146,7 @@ object AppPrefs {
         TabDef("pin", "ثبّت كشتة", Icons.Filled.AddLocationAlt),
         TabDef("tower", "أقرب برج", Icons.Filled.CellTower),
         TabDef("gnss", "الأقمار", Icons.Filled.SatelliteAlt),
+        TabDef("mesh", "شبكة الأمان", Icons.Filled.Hub),
         TabDef("more", "المزيد", Icons.Filled.Apps)
     )
 
@@ -144,6 +155,7 @@ object AppPrefs {
         TabDef("history", "السجل", Icons.Filled.History),
         TabDef("wild", "البر", Icons.Filled.Terrain),
         TabDef("map", "الخرائط", Icons.Filled.Layers),
+        TabDef("mesh", "شبكة الأمان", Icons.Filled.Hub),
         TabDef("gocar", "ودّني لها", Icons.AutoMirrored.Filled.DirectionsWalk),
         TabDef("bt", "بلوتوث", Icons.Filled.Bluetooth),
         TabDef("guard", "تنبيه الحركة", Icons.Outlined.Shield),
@@ -180,6 +192,9 @@ object AppPrefs {
         _gpsRaw.value = prefs.getBoolean("gps_raw_v2", false)
         _awakeAlways.value = prefs.getBoolean("awake_always", false)
         _pins.value = loadPinsFromPrefs()
+        _meshEnabled.value = prefs.getBoolean("mesh_enabled", true)
+        _meshHelpedCount.value = prefs.getInt("mesh_helped_count", 0)
+        _emergencyPhone.value = prefs.getString("emergency_phone", "") ?: ""
     }
 
     fun setMode(m: AppMode) {
@@ -290,6 +305,23 @@ object AppPrefs {
     fun setAwakeAlways(always: Boolean) {
         _awakeAlways.value = always
         prefs.edit().putBoolean("awake_always", always).apply()
+    }
+
+    fun setMeshEnabled(enabled: Boolean) {
+        _meshEnabled.value = enabled
+        prefs.edit().putBoolean("mesh_enabled", enabled).apply()
+    }
+
+    fun incrementMeshHelped() {
+        val next = _meshHelpedCount.value + 1
+        _meshHelpedCount.value = next
+        prefs.edit().putInt("mesh_helped_count", next).apply()
+    }
+
+    fun setEmergencyPhone(phone: String) {
+        val clean = phone.trim().take(24)
+        _emergencyPhone.value = clean
+        prefs.edit().putString("emergency_phone", clean).apply()
     }
 
     // ---- Customizable Bottom Tabs ----
