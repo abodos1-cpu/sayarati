@@ -263,11 +263,36 @@ object MapBitmaps {
     }
 
     fun renderTower(colorHex: String, label: String, withLabel: Boolean): Bitmap {
-        val color = runCatching { Color.parseColor(colorHex) }.getOrDefault(0xFF7C3AED.toInt())
-        val w = 220; val h = 160
+        val color = runCatching { Color.parseColor(colorHex) }.getOrDefault(0xFFF97316.toInt())
+        val w = 240; val h = 176
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val cx = w / 2f; val apex = 16f; val baseY = 80f; val half = 16f
+        val cx = w / 2f
+        val cy = 60f
+
+        // 1. Dark outer contrast shadow halo (makes marker pop on bright sand & bright maps)
+        c.drawCircle(cx, cy + 2f, 45f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = 0xD9050911.toInt()
+        })
+        // 2. Crisp thick pure-white ring (makes marker pop unmistakably on Google Satellite & Night maps)
+        c.drawCircle(cx, cy, 40f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = Color.WHITE
+        })
+        // 3. Vivid operator-colored core circle
+        c.drawCircle(cx, cy, 34.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+        })
+        // Subtle glossy top highlight inside core
+        c.drawArc(
+            RectF(cx - 32f, cy - 32f, cx + 32f, cy + 32f),
+            200f, 140f, false,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = 0x55FFFFFF
+                style = Paint.Style.STROKE
+                strokeWidth = 3.5f
+                strokeCap = Paint.Cap.ROUND
+            }
+        )
 
         fun stroke(col: Int, wd: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = col
@@ -277,38 +302,50 @@ object MapBitmaps {
             strokeJoin = Paint.Join.ROUND
         }
 
+        // 4. Bold white lattice antenna mast centered inside the radar badge
+        val apex = cy - 17f
+        val baseY = cy + 20f
+        val half = 12.5f
         val mast = Path().apply {
             moveTo(cx, apex); lineTo(cx - half, baseY)
             moveTo(cx, apex); lineTo(cx + half, baseY)
-            moveTo(cx - half, baseY); lineTo(cx + half, baseY)
+            moveTo(cx - half * 0.58f, cy + 3f); lineTo(cx + half * 0.58f, cy + 3f)
+            moveTo(cx - half * 0.85f, cy + 13f); lineTo(cx + half * 0.85f, cy + 13f)
         }
-        c.drawPath(mast, stroke(Color.WHITE, 7f))
-        c.drawPath(mast, stroke(color, 4f))
+        c.drawPath(mast, stroke(0x99050911.toInt(), 6.5f))
+        c.drawPath(mast, stroke(Color.WHITE, 4.0f))
 
-        // Signal waves
-        for (r in listOf(12f, 20f)) {
-            val oval = RectF(cx - r, apex - r, cx + r, apex + r)
-            c.drawArc(oval, -35f, 70f, false, stroke(Color.WHITE, 5f))
-            c.drawArc(oval, -35f, 70f, false, stroke(color, 2.8f))
-            c.drawArc(oval, 145f, 70f, false, stroke(Color.WHITE, 5f))
-            c.drawArc(oval, 145f, 70f, false, stroke(color, 2.8f))
+        // 5. Glowing signal waves left & right
+        for (r in listOf(10f, 17.5f)) {
+            val oval = RectF(cx - r, apex - r + 2f, cx + r, apex + r + 2f)
+            c.drawArc(oval, -36f, 72f, false, stroke(Color.WHITE, 3.4f))
+            c.drawArc(oval, 144f, 72f, false, stroke(Color.WHITE, 3.4f))
         }
-        c.drawCircle(cx, apex, 5.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE })
-        c.drawCircle(cx, apex, 3.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+        // Bright apex beacon dot
+        c.drawCircle(cx, apex + 1f, 5.2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = 0xFFFEF08A.toInt() })
+        c.drawCircle(cx, apex + 1f, 2.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE })
 
+        // 6. High-contrast dark-backed pill label below badge (100% readable on Satellite & Desert)
         if (withLabel && label.isNotEmpty()) {
             val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.color = Color.WHITE
-                textSize = 22f
+                textSize = 23f
                 textAlign = Paint.Align.CENTER
                 typeface = Typeface.DEFAULT_BOLD
             }
-            val tw = tp.measureText(label) + 24f
-            val rect = RectF(cx - tw / 2f, baseY + 10f, cx + tw / 2f, baseY + 44f)
-            c.drawRoundRect(rect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE })
-            rect.inset(2.5f, 2.5f)
-            c.drawRoundRect(rect, 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
-            c.drawText(label, cx, baseY + 34f, tp)
+            val tw = (tp.measureText(label) + 30f).coerceAtMost(w - 12f)
+            val pillTop = cy + 45f
+            val pillBot = pillTop + 38f
+            val outerRect = RectF(cx - tw / 2f, pillTop, cx + tw / 2f, pillBot)
+            // White outer outline
+            c.drawRoundRect(outerRect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE })
+            // Operator-colored accent border
+            val midRect = RectF(outerRect).apply { inset(2.2f, 2.2f) }
+            c.drawRoundRect(midRect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+            // Deep navy-black interior so Arabic/English text has maximum contrast on every map
+            val innerRect = RectF(midRect).apply { inset(2.6f, 2.6f) }
+            c.drawRoundRect(innerRect, 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = 0xF2080E18.toInt() })
+            c.drawText(label, cx, pillTop + 26.5f, tp)
         }
         return bmp
     }

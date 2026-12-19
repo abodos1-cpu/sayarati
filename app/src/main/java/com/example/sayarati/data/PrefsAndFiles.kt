@@ -852,4 +852,16 @@ object AppPrefs {
             }
         }
     }
+
+    var towersLastSyncMs: Long
+        get() = prefs.getLong("towers_last_sync_ms", 0L)
+        set(v) = prefs.edit().putLong("towers_last_sync_ms", v).apply()
+
+    var towersOcidSyncMs: Long
+        get() = prefs.getLong("towers_ocid_sync_ms", 0L)
+        set(v) = prefs.edit().putLong("towers_ocid_sync_ms", v).apply()
+
+    var towersTileTimestampsJson: String
+        get() = prefs.getString("towers_tile_ts_v2", "") ?: ""
+        set(v) = prefs.edit().putString("towers_tile_ts_v2", v).apply()
 }

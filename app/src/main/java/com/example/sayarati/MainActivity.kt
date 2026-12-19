@@ -8,6 +8,13 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import com.google.android.play.core.appupdate.AppUpdateManager
+import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import com.google.android.play.core.appupdate.AppUpdateOptions
+import com.google.android.play.core.install.model.AppUpdateType
+import com.google.android.play.core.install.model.InstallStatus
+import com.google.android.play.core.install.model.UpdateAvailability
 import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -56,6 +63,12 @@ private enum class SubScreen { NONE, SETTINGS, QR_SCANNER }
 
 class MainActivity : ComponentActivity() {
     private val pendingIntentFlow = MutableStateFlow<Intent?>(null)
+    private var playUpdateManager: AppUpdateManager? = null
+    private var promptedPlayUpdateOnce = false
+
+    private val playUpdateLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { /* Google Play manages in-app update progress */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,6 +76,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        playUpdateManager = runCatching { AppUpdateManagerFactory.create(this) }.getOrNull()
         captureLocationIntent(intent)
         setContent {
             SayaratiTheme {
@@ -72,6 +86,50 @@ class MainActivity : ComponentActivity() {
                     onConsumeIntent = { pendingIntentFlow.value = null },
                     onStopCarService = { CarTrackingService.stop(this) }
                 )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkAndResumePlayInAppUpdate()
+    }
+
+    private fun checkAndResumePlayInAppUpdate() {
+        val mgr = playUpdateManager ?: return
+        runCatching {
+            mgr.appUpdateInfo.addOnSuccessListener { info ->
+                when {
+                    info.installStatus() == InstallStatus.DOWNLOADED -> {
+                        runCatching { mgr.completeUpdate() }
+                    }
+                    info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS -> {
+                        runCatching {
+                            mgr.startUpdateFlowForResult(
+                                info,
+                                playUpdateLauncher,
+                                AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build()
+                            )
+                        }
+                    }
+                    !promptedPlayUpdateOnce &&
+                        info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
+                        (info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE) || info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE)) -> {
+                        promptedPlayUpdateOnce = true
+                        val type = if (info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)) {
+                            AppUpdateType.IMMEDIATE
+                        } else {
+                            AppUpdateType.FLEXIBLE
+                        }
+                        runCatching {
+                            mgr.startUpdateFlowForResult(
+                                info,
+                                playUpdateLauncher,
+                                AppUpdateOptions.newBuilder(type).build()
+                            )
+                        }
+                    }
+                }
             }
         }
     }

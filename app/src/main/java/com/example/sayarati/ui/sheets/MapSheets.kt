@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -131,10 +133,18 @@ fun LayersSheetContent(
     val displayMode by AppPrefs.displayMode.collectAsState()
     val isNightUi by vm.isNightUi.collectAsState()
     val solarHint by vm.solarHint.collectAsState()
+    val towersSyncing by vm.towersSyncing.collectAsState()
+    val towersMetaRev by vm.towersMetaRev.collectAsState()
     var showAddCustom by remember { mutableStateOf(false) }
     var gazetteerCount by remember { mutableIntStateOf(0) }
+    var towersCount by remember { mutableIntStateOf(0) }
+    var towersSyncText by remember { mutableStateOf(TowersRepo.lastSyncLabel()) }
     LaunchedEffect(Unit) {
         gazetteerCount = withContext(Dispatchers.IO) { OsmNamesRepo.totalCount() }
+    }
+    LaunchedEffect(towersMetaRev) {
+        towersCount = withContext(Dispatchers.IO) { TowersRepo.totalCachedCount() }
+        towersSyncText = TowersRepo.lastSyncLabel()
     }
 
     Column(
@@ -326,7 +336,7 @@ fun LayersSheetContent(
             Triple("names", "مسميات البر والأودية (بدون نت)", "الفياض، الرياض، العروق، النقا، الجبال، الدحول والشعبان"),
             Triple("tracks", "الطرق البرية والمدقات", "خطوط ردميات البر والدروب الترابية"),
             Triple("rain", "رادار الأمطار المباشر", "تغطية السحب والأمطار الحية فوق الخريطة (RainViewer)"),
-            Triple("towers", "أبراج الاتصالات (STC / موبايلي / زين)", if (TowersRepo.isDownloaded()) "OpenCelliD + OpenStreetMap (بدون نت)" else "تعمل مجاناً عبر OpenStreetMap"),
+            Triple("towers", "أبراج الاتصالات (STC / موبايلي / زين)", "متعدد المصادر (OSM + Wikidata + OpenCelliD) • علامات واضحة على كل الخرائط والستلايت"),
             Triple("relief", "ظل التضاريس والجبال", "تظليل المرتفعات والأودية (للثيمات)"),
             Triple("contours", "خطوط الكنتور والارتفاعات", "طبقة OpenTopoMap فوق الثيم"),
             Triple("borders", "الحدود الإدارية والمناطق", "إبراز حدود المناطق والمحافظات"),
@@ -357,6 +367,85 @@ fun LayersSheetContent(
                     },
                     colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SayAccent)
                 )
+            }
+            if (id == "towers") {
+                Surface(
+                    color = Color.White.copy(alpha = 0.05f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.CellTower,
+                                contentDescription = null,
+                                tint = Color(0xFFA855F7),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                if (towersCount > 0) "أبراج مخزّنة: $towersCount • $towersSyncText" else towersSyncText,
+                                color = SayTextSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "STC" to "#A855F7",
+                                "موبايلي" to "#0EA5E9",
+                                "زين" to "#10B981",
+                                "برج عام" to "#F97316"
+                            ).forEach { (op, hex) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(parseColorSafe(hex))
+                                    )
+                                    Text(op, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { vm.refreshTowersNow() },
+                            enabled = !towersSyncing,
+                            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.7f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("refresh_towers_now_btn")
+                        ) {
+                            if (towersSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = SayAccent,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("جاري جلب أحدث الأبراج من جميع المصادر…", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("تحديث الأبراج الآن من جميع المصادر", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
             }
         }
 

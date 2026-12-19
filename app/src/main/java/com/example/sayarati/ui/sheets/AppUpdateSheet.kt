@@ -288,6 +288,20 @@ fun AppUpdateSheetContent() {
         }
     }
 
+    fun openGooglePlayListing() {
+        val pkg = context.packageName
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))
+        runCatching {
+            context.startActivity(marketIntent)
+        }.onFailure {
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg"))
+                )
+            }
+        }
+    }
+
     val normalizedRepo = remember(repoInput) { normalizeRepoInput(repoInput) }
 
     fun runCheck(slug: String) {
@@ -440,6 +454,44 @@ fun AppUpdateSheetContent() {
                     Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("اكتمل التحميل — اضغط لإعادة التشغيل والتثبيت الآن", fontSize = 13.sp, fontWeight = FontWeight.Black)
+                }
+            }
+            PlayUpdateState.Unavailable -> {
+                Surface(
+                    color = Color(0xFF101B29),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, SayBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "التحديث المباشر من داخل التطبيق (Google Play)",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "التنزيل والتثبيت المباشر داخل التطبيق بدون فتح المتصفح يعمل تلقائياً عند تثبيت التطبيق عبر Google Play (على الجوال أو شاشة السيارة)، لأن سياسة أندرويد ومتجر Play تمنع تثبيت ملفات APK مباشرة من خارج المتجر.",
+                            color = SayTextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                        OutlinedButton(
+                            onClick = { openGooglePlayListing() },
+                            border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.7f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_google_play_update_btn")
+                        ) {
+                            Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = SayGreen, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("فتح صفحة التطبيق في Google Play", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
             else -> Unit

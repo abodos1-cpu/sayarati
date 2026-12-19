@@ -227,9 +227,10 @@ data class Tower(
     val lng: Double,
     val net: Int,
     val radio: String,
-    val range: Int
+    val range: Int,
+    val source: String = ""
 ) {
-    val isOsm: Boolean get() = radio == "OSM"
+    val isOsm: Boolean get() = source == "OSM" || radio == "OSM"
     val operator: String
         get() = when (net) {
             1 -> "STC"
@@ -237,22 +238,27 @@ data class Tower(
             4 -> "زين"
             5 -> "فيرجن"
             6 -> "ليبارا"
-            else -> "أخرى"
+            else -> "برج اتصال"
         }
     val gen: String
-        get() = when (radio) {
-            "NR" -> "5G"
-            "LTE" -> "4G"
-            "UMTS" -> "3G"
-            "OSM" -> "OSM"
-            else -> "2G"
+        get() = when (radio.uppercase()) {
+            "NR", "5G" -> "5G"
+            "LTE", "4G" -> "4G"
+            "UMTS", "3G" -> "3G"
+            "GSM", "2G" -> "2G"
+            "OSM", "WIKI", "" -> ""
+            else -> radio
         }
+    val displayLabel: String
+        get() = if (gen.isNotEmpty()) "$operator $gen" else operator
     val colorHex: String
         get() = when (net) {
-            1 -> "#7C3AED"
-            3 -> "#0EA5E9"
-            4 -> "#22C55E"
-            else -> "#94A3B8"
+            1 -> "#A855F7" // STC vivid violet
+            3 -> "#0EA5E9" // Mobily vivid sky cyan
+            4 -> "#10B981" // Zain vivid emerald
+            5 -> "#EF4444" // Virgin vivid red
+            6 -> "#F59E0B" // Lebara vivid amber
+            else -> "#F97316" // High-contrast signal orange (visible on Satellite & Desert)
         }
 }
 

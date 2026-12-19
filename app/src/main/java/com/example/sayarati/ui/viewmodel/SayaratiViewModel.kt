@@ -236,6 +236,12 @@ class SayaratiViewModel(
     private val _quickStopsLoading = MutableStateFlow(false)
     val quickStopsLoading: StateFlow<Boolean> = _quickStopsLoading.asStateFlow()
 
+    private val _towersSyncing = MutableStateFlow(false)
+    val towersSyncing: StateFlow<Boolean> = _towersSyncing.asStateFlow()
+
+    private val _towersMetaRev = MutableStateFlow(0)
+    val towersMetaRev: StateFlow<Int> = _towersMetaRev.asStateFlow()
+
     val gnssState: StateFlow<GnssState> = gnssMonitor.state
     val mapConfig: StateFlow<MapConfigState> = MapStyleEngine.config
 
@@ -323,6 +329,26 @@ class SayaratiViewModel(
                 } else {
                     redrawOverlays()
                 }
+            }
+        }
+        // Periodic automatic background refresh for multi-source cell towers (every 30 min while app is active)
+        viewModelScope.launch {
+            delay(8_000L)
+            while (true) {
+                runCatching {
+                    val cam = mapController.camera.value
+                    val origin = currentUserOrigin()
+                    val lat = origin?.first ?: cam.lat
+                    val lng = origin?.second ?: cam.lng
+                    val updated = TowersRepo.periodicAutoRefresh(lat, lng)
+                    if (updated > 0) {
+                        _towersMetaRev.value++
+                        if (MapStyleEngine.config.value.has("towers")) {
+                            refreshTowers()
+                        }
+                    }
+                }
+                delay(30L * 60L * 1000L)
             }
         }
         // Observe CarIcon config changes
@@ -1675,8 +1701,36 @@ class SayaratiViewModel(
 
     private suspend fun refreshTowers() {
         val cam = mapController.camera.value
-        val list = TowersRepo.around(cam.lat, cam.lng, 25.0)
-        mapController.updateTowers(list)
+        val radiusKm = when {
+            cam.zoom < 8.5 -> 90.0
+            cam.zoom < 10.5 -> 50.0
+            else -> 28.0
+        }
+        // Draw cached towers instantly first so markers appear immediately on pan/zoom/style switch
+        val cached = TowersRepo.around(cam.lat, cam.lng, radiusKm, limit = 400, fetchRemote = false)
+        mapController.updateTowers(cached)
+        // Then fetch any stale/new multi-source tiles in background and re-draw seamlessly
+        val fresh = TowersRepo.around(cam.lat, cam.lng, radiusKm, limit = 400, fetchRemote = true)
+        mapController.updateTowers(fresh)
+        _towersMetaRev.value++
+    }
+
+    fun refreshTowersNow() {
+        if (_towersSyncing.value) return
+        viewModelScope.launch {
+            _towersSyncing.value = true
+            emitToast("📡 جاري جلب آخر تحديث لأبراج الاتصالات من جميع المصادر…")
+            try {
+                val cam = mapController.camera.value
+                val (_, msg) = TowersRepo.forceRefreshAround(cam.lat, cam.lng)
+                MapStyleEngine.setOverlay("towers", true)
+                refreshTowers()
+                _towersMetaRev.value++
+                emitToast(msg)
+            } finally {
+                _towersSyncing.value = false
+            }
+        }
     }
 
     suspend fun refreshNames(fetch: Boolean): String? {
@@ -1710,14 +1764,13 @@ class SayaratiViewModel(
 
     fun downloadTowers() {
         viewModelScope.launch {
-            emitToast("جاري تنزيل الأبراج… ممكن ياخذ دقيقة")
+            emitToast("جاري تنزيل قاعدة أبراج OpenCelliD الكاملة… ممكن ياخذ دقيقة")
             val r = TowersRepo.download()
             emitToast(r)
+            _towersMetaRev.value++
             if (TowersRepo.isDownloaded()) {
                 MapStyleEngine.setOverlay("towers", true)
                 refreshTowers()
-            } else {
-                MapStyleEngine.setOverlay("towers", false)
             }
         }
     }
@@ -1729,7 +1782,7 @@ class SayaratiViewModel(
                 emitToast("ننتظر إشارة الـ GPS")
                 return@launch
             }
-            emitToast("📡 جاري البحث عن أقرب برج اتصال…")
+            emitToast("📡 جاري البحث عن أقرب برج اتصال من جميع المصادر…")
             val t = TowersRepo.nearest(pos.first, pos.second)
             if (t == null) {
                 emitToast("ما فيه أبراج معروفة قريبة في هذي المنطقة")
@@ -1740,7 +1793,8 @@ class SayaratiViewModel(
             pauseFollow()
             MapStyleEngine.setOverlay("towers", true)
             mapController.goTo(t.lat, t.lng, 13.0)
-            emitToast("📡 أقرب برج: ${t.operator} ${t.gen} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}")
+            refreshTowers()
+            emitToast("📡 أقرب برج: ${t.displayLabel} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}")
         }
     }
 

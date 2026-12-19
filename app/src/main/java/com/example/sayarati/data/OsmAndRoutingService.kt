@@ -83,7 +83,8 @@ private fun httpGet(url: String): String? = runCatching {
 
 private fun httpPostOverpass(query: String, endpoints: List<String> = listOf(
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter"
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
 )): JSONObject? {
     for (ep in endpoints) {
         val body = FormBody.Builder().add("data", query).build()
@@ -451,26 +452,53 @@ object GeoAndRouting {
     }
 }
 
-/** Cell Towers (OpenCelliD + OpenStreetMap) */
+/** Multi-Source Cell Towers Engine (Expanded OSM Overpass + OpenCelliD Dump & Area API + Wikidata Telecom Towers) with Periodic Auto-Refresh */
 object TowersRepo {
     private const val FILE = "towers_sa.csv"
-    private const val OSM_FILE = "towers_osm.csv"
-    @Volatile private var cache: List<Tower>? = null
-    private val osmList = mutableListOf<Tower>()
-    private val osmKeys = mutableSetOf<String>()
-    private val osmCells = mutableMapOf<String, Long>()
-    private val osmOk = mutableSetOf<String>()
-    @Volatile private var osmLoaded = false
+    private const val LEGACY_OSM_FILE = "towers_osm.csv"
+    private const val MULTI_FILE = "towers_multi_v2.csv"
+    private const val OSM_TILE_DEG = 0.35
+    private const val OSM_TTL_MS = 24L * 3600L * 1000L       // Periodic refresh every 24 hours per map cell
+    private const val WIKI_TTL_MS = 7L * 24L * 3600L * 1000L // Periodic refresh every 7 days per wide region
+    private const val OCID_TTL_MS = 7L * 24L * 3600L * 1000L // Periodic refresh every 7 days for full SA MCC dump
+    private const val RETRY_BACKOFF_MS = 90_000L
+
+    @Volatile private var ocidCache: List<Tower>? = null
+    private val multiLock = Any()
+    private val multiList = mutableListOf<Tower>()
+    private val multiKeys = mutableMapOf<String, Int>() // key -> index in multiList
+    private val tileSuccessAt = mutableMapOf<String, Long>()
+    private val tileAttemptAt = mutableMapOf<String, Long>()
+    @Volatile private var multiLoaded = false
 
     fun isDownloaded(): Boolean = FileStore.file(FILE).exists()
 
+    fun totalCachedCount(): Int {
+        loadMulti()
+        val ocid = allOcid().size
+        val multi = synchronized(multiLock) { multiList.size }
+        return ocid + multi
+    }
+
+    fun lastSyncLabel(): String {
+        val ts = AppPrefs.towersLastSyncMs
+        if (ts <= 0L) return "تحديث تلقائي دوري كل 24 ساعة"
+        val diffMin = ((System.currentTimeMillis() - ts).coerceAtLeast(0L) / 60_000L)
+        return when {
+            diffMin < 1L -> "آخر تحديث: الآن"
+            diffMin < 60L -> "آخر تحديث: قبل $diffMin دقيقة"
+            diffMin < 24L * 60L -> "آخر تحديث: قبل ${diffMin / 60L} ساعة"
+            else -> "آخر تحديث: قبل ${diffMin / (24L * 60L)} يوم"
+        }
+    }
+
     suspend fun download(): String = withContext(Dispatchers.IO) {
         if (!Keys.isSet(Keys.openCellId)) {
-            return@withContext "أضف مفتاح OpenCelliD من «المزيد ← المفاتيح والإعدادات» أول"
+            return@withContext "أضف مفتاح OpenCelliD من «المزيد ← المفاتيح والإعدادات» لتفعيل قاعدة OpenCelliD الكاملة"
         }
         val url = "https://opencellid.org/ocid/downloads?token=${Keys.openCellId}&type=mcc&file=${Keys.SAUDI_MCC}.csv.gz"
         runCatching {
-            val req = Request.Builder().url(url).build()
+            val req = Request.Builder().url(url).header("User-Agent", HttpShared.USER_AGENT).build()
             HttpShared.client.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) return@withContext "فشل التنزيل (${r.code})"
                 val bytes = r.body?.bytes() ?: return@withContext "فشل التنزيل"
@@ -487,16 +515,19 @@ object TowersRepo {
                     }
                 }
                 FileStore.file(FILE).writeText(out.toString())
-                cache = null
-                "تم تنزيل $n برج ✅"
+                ocidCache = null
+                val now = System.currentTimeMillis()
+                AppPrefs.towersOcidSyncMs = now
+                AppPrefs.towersLastSyncMs = now
+                "تم تنزيل وتحديث $n برج من OpenCelliD ✅"
             }
         }.getOrElse { "فشل التنزيل — تأكد من النت" }
     }
 
-    private fun all(): List<Tower> {
-        cache?.let { return it }
+    private fun allOcid(): List<Tower> {
+        ocidCache?.let { return it }
         val f = FileStore.file(FILE)
-        if (!f.exists()) return emptyList<Tower>().also { cache = it }
+        if (!f.exists()) return emptyList<Tower>().also { ocidCache = it }
         val list = mutableListOf<Tower>()
         runCatching {
             f.forEachLine { line ->
@@ -505,104 +536,419 @@ object TowersRepo {
                     val lat = c[0].toDoubleOrNull()
                     val lng = c[1].toDoubleOrNull()
                     if (lat != null && lng != null) {
-                        list.add(Tower(lat, lng, c[2].toIntOrNull() ?: 0, c[3], c[4].toIntOrNull() ?: 0))
+                        list.add(Tower(lat, lng, c[2].toIntOrNull() ?: 0, c[3], c[4].toIntOrNull() ?: 0, "OCID"))
                     }
                 }
             }
         }
-        cache = list
+        ocidCache = list
         return list
     }
 
     private fun opNet(s: String): Int {
         val l = s.lowercase(Locale.US)
         return when {
-            "stc" in l || "الاتصالات السعودية" in l || "saudi telecom" in l -> 1
-            "mobily" in l || "موبايلي" in l -> 3
+            "stc" in l || "الاتصالات السعودية" in l || "saudi telecom" in l || "الجوال" in l || "al jawal" in l -> 1
+            "mobily" in l || "موبايلي" in l || "etihad etisalat" in l || "اتحاد اتصالات" in l -> 3
             "zain" in l || "زين" in l -> 4
+            "virgin" in l || "فيرجن" in l -> 5
+            "lebara" in l || "ليبارا" in l -> 6
             else -> 0
         }
     }
 
-    private fun loadOsm() {
-        if (osmLoaded) return
-        osmLoaded = true
-        val f = FileStore.file(OSM_FILE)
-        if (!f.exists()) return
-        runCatching {
-            f.forEachLine { line ->
-                val c = line.split(",")
-                if (c.size >= 3) {
-                    val lat = c[0].toDoubleOrNull()
-                    val lng = c[1].toDoubleOrNull()
-                    if (lat != null && lng != null) {
-                        val k = "${"%.5f".format(Locale.US, lat)},${"%.5f".format(Locale.US, lng)}"
-                        if (osmKeys.add(k)) osmList.add(Tower(lat, lng, c[2].toIntOrNull() ?: 0, "OSM", 0))
+    private fun parseRadioFromTags(tags: JSONObject): String {
+        val allText = buildString {
+            append(tags.optString("communication:mobile_phone")).append(' ')
+            append(tags.optString("radio")).append(' ')
+            append(tags.optString("technology")).append(' ')
+            append(tags.optString("name")).append(' ')
+            append(tags.optString("description"))
+        }.lowercase(Locale.US)
+        return when {
+            tags.optString("communication:5g").equals("yes", true) ||
+                tags.optString("communication:nr").equals("yes", true) ||
+                "5g" in allText -> "NR"
+            tags.optString("communication:lte").equals("yes", true) ||
+                tags.optString("communication:4g").equals("yes", true) ||
+                "lte" in allText || "4g" in allText -> "LTE"
+            tags.optString("communication:umts").equals("yes", true) ||
+                tags.optString("communication:3g").equals("yes", true) ||
+                "umts" in allText || "3g" in allText -> "UMTS"
+            tags.optString("communication:gsm").equals("yes", true) ||
+                tags.optString("communication:2g").equals("yes", true) ||
+                "gsm" in allText || "2g" in allText -> "GSM"
+            else -> "OSM"
+        }
+    }
+
+    private fun towerKey(lat: Double, lng: Double): String =
+        "${"%.4f".format(Locale.US, lat)},${"%.4f".format(Locale.US, lng)}"
+
+    private fun towerRichness(t: Tower): Int {
+        var score = 0
+        if (t.net != 0) score += 2
+        if (t.gen.isNotEmpty()) score += 2
+        if (t.source == "OCID" || t.source == "OCID_LIVE") score += 1
+        return score
+    }
+
+    private fun upsertMultiLocked(t: Tower): Boolean {
+        val k = towerKey(t.lat, t.lng)
+        val existingIdx = multiKeys[k]
+        if (existingIdx == null) {
+            multiKeys[k] = multiList.size
+            multiList.add(t)
+            return true
+        }
+        val old = multiList[existingIdx]
+        if (towerRichness(t) > towerRichness(old)) {
+            multiList[existingIdx] = t
+            return true
+        }
+        return false
+    }
+
+    private fun loadMulti() {
+        if (multiLoaded) return
+        synchronized(multiLock) {
+            if (multiLoaded) return
+            multiLoaded = true
+            // Restore persisted tile timestamps
+            val tsJson = AppPrefs.towersTileTimestampsJson
+            if (tsJson.isNotBlank()) {
+                runCatching {
+                    val obj = JSONObject(tsJson)
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        tileSuccessAt[k] = obj.optLong(k, 0L)
+                    }
+                }
+            }
+            // Load v2 multi-source cache
+            val f = FileStore.file(MULTI_FILE)
+            if (f.exists()) {
+                runCatching {
+                    f.forEachLine { line ->
+                        val c = line.split(",")
+                        if (c.size >= 4) {
+                            val lat = c[0].toDoubleOrNull()
+                            val lng = c[1].toDoubleOrNull()
+                            if (lat != null && lng != null) {
+                                upsertMultiLocked(
+                                    Tower(
+                                        lat = lat,
+                                        lng = lng,
+                                        net = c[2].toIntOrNull() ?: 0,
+                                        radio = c[3],
+                                        range = c.getOrNull(4)?.toIntOrNull() ?: 0,
+                                        source = c.getOrNull(5) ?: "OSM"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            // Migrate legacy OSM cache if present
+            val legacy = FileStore.file(LEGACY_OSM_FILE)
+            if (legacy.exists()) {
+                runCatching {
+                    legacy.forEachLine { line ->
+                        val c = line.split(",")
+                        if (c.size >= 3) {
+                            val lat = c[0].toDoubleOrNull()
+                            val lng = c[1].toDoubleOrNull()
+                            if (lat != null && lng != null) {
+                                upsertMultiLocked(Tower(lat, lng, c[2].toIntOrNull() ?: 0, "OSM", 0, "OSM"))
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun fetchOsmCell(lat: Double, lng: Double) {
-        val cs = 0.2
-        val i = floor(lat / cs).toInt()
-        val j = floor(lng / cs).toInt()
-        val key = "$i,$j"
-        val prev = osmCells[key]
-        val now = System.currentTimeMillis()
-        if (prev != null && (key in osmOk || now - prev < 120_000L)) return
-        osmCells[key] = now
-        val s = i * cs; val w = j * cs; val n = s + cs; val e = w + cs
-        val bb = "$s,$w,$n,$e"
-        val q = "[out:json][timeout:25];(" +
-            """node["man_made"~"^(mast|tower|communications_tower)$"]["tower:type"="communication"]($bb);""" +
-            """node["man_made"="communications_tower"]($bb);""" +
-            """node["man_made"~"^(mast|tower)$"]["communication:mobile_phone"="yes"]($bb);""" +
-            ");out;"
-        val data = httpPostOverpass(q) ?: return
-        val els = data.optJSONArray("elements") ?: return
-        val add = StringBuilder()
-        for (idx in 0 until els.length()) {
-            val el = els.getJSONObject(idx)
-            if (!el.has("lat")) continue
-            val la = el.getDouble("lat")
-            val lo = el.getDouble("lon")
-            val tags = el.optJSONObject("tags") ?: JSONObject()
-            val net = opNet(tags.optString("operator").ifEmpty { tags.optString("brand").ifEmpty { tags.optString("network") } })
-            val k = "${"%.5f".format(Locale.US, la)},${"%.5f".format(Locale.US, lo)}"
-            if (osmKeys.add(k)) {
-                osmList.add(Tower(la, lo, net, "OSM", 0))
-                add.append("$la,$lo,$net\n")
+    private fun saveMultiSnapshot() {
+        val snap = synchronized(multiLock) { multiList.toList() }
+        runCatching {
+            val sb = StringBuilder(snap.size * 38)
+            for (t in snap) {
+                sb.append(t.lat).append(',')
+                    .append(t.lng).append(',')
+                    .append(t.net).append(',')
+                    .append(t.radio).append(',')
+                    .append(t.range).append(',')
+                    .append(t.source).append('\n')
             }
+            FileStore.file(MULTI_FILE).writeText(sb.toString())
         }
-        if (add.isNotEmpty()) runCatching { FileStore.file(OSM_FILE).appendText(add.toString()) }
-        osmOk.add(key)
     }
 
-    suspend fun around(lat: Double, lng: Double, km: Double, limit: Int = 300): List<Tower> = withContext(Dispatchers.IO) {
+    private fun saveTileTimestamps() {
+        val snap = synchronized(multiLock) { tileSuccessAt.toMap() }
+        runCatching {
+            val obj = JSONObject()
+            snap.entries.sortedByDescending { it.value }.take(180).forEach { (k, v) -> obj.put(k, v) }
+            AppPrefs.towersTileTimestampsJson = obj.toString()
+        }
+    }
+
+    /** Source 1: Expanded OpenStreetMap Overpass query (nodes + ways + relations) across 3 mirrors */
+    private fun fetchOsmTile(lat: Double, lng: Double, force: Boolean = false): Int {
+        val i = floor(lat / OSM_TILE_DEG).toInt()
+        val j = floor(lng / OSM_TILE_DEG).toInt()
+        val key = "osm:$i,$j"
+        val now = System.currentTimeMillis()
+        synchronized(multiLock) {
+            val lastOk = tileSuccessAt[key] ?: 0L
+            val lastTry = tileAttemptAt[key] ?: 0L
+            if (!force && (now - lastOk < OSM_TTL_MS || now - lastTry < RETRY_BACKOFF_MS)) return 0
+            tileAttemptAt[key] = now
+        }
+        val s = i * OSM_TILE_DEG; val w = j * OSM_TILE_DEG
+        val n = s + OSM_TILE_DEG; val e = w + OSM_TILE_DEG
+        val bb = "${"%.4f".format(Locale.US, s)},${"%.4f".format(Locale.US, w)},${"%.4f".format(Locale.US, n)},${"%.4f".format(Locale.US, e)}"
+        val q = "[out:json][timeout:28];(" +
+            """nwr["man_made"~"^(mast|tower|communications_tower)$"]["tower:type"~"^(communication|cellular|radio|telecommunication)$"]($bb);""" +
+            """nwr["man_made"="communications_tower"]($bb);""" +
+            """nwr["man_made"~"^(mast|tower)$"]["communication:mobile_phone"="yes"]($bb);""" +
+            """nwr["telecom"~"^(antenna|base_station|mast|tower)$"]($bb);""" +
+            """nwr["communication:mobile_phone"="yes"]($bb);""" +
+            ");out center;"
+        val data = httpPostOverpass(q) ?: return 0
+        val els = data.optJSONArray("elements") ?: return 0
+        var addedOrUpdated = 0
+        synchronized(multiLock) {
+            for (idx in 0 until els.length()) {
+                val el = els.optJSONObject(idx) ?: continue
+                val center = el.optJSONObject("center")
+                val la = when {
+                    el.has("lat") -> el.optDouble("lat", Double.NaN)
+                    center != null -> center.optDouble("lat", Double.NaN)
+                    else -> Double.NaN
+                }
+                val lo = when {
+                    el.has("lon") -> el.optDouble("lon", Double.NaN)
+                    center != null -> center.optDouble("lon", Double.NaN)
+                    else -> Double.NaN
+                }
+                if (la.isNaN() || lo.isNaN()) continue
+                val tags = el.optJSONObject("tags") ?: JSONObject()
+                val opHint = listOf(
+                    tags.optString("operator"),
+                    tags.optString("operator:ar"),
+                    tags.optString("operator:en"),
+                    tags.optString("brand"),
+                    tags.optString("network"),
+                    tags.optString("name")
+                ).joinToString(" ")
+                val net = opNet(opHint)
+                val radio = parseRadioFromTags(tags)
+                if (upsertMultiLocked(Tower(la, lo, net, radio, 0, "OSM"))) {
+                    addedOrUpdated++
+                }
+            }
+            tileSuccessAt[key] = now
+        }
+        AppPrefs.towersLastSyncMs = now
+        saveTileTimestamps()
+        if (addedOrUpdated > 0) saveMultiSnapshot()
+        return addedOrUpdated
+    }
+
+    /** Source 2: OpenCelliD Live Area API (fetches newest crowd-sourced cell towers in current bounding box when key is set) */
+    private fun fetchOpenCellIdArea(lat: Double, lng: Double, force: Boolean = false): Int {
+        if (!Keys.isSet(Keys.openCellId)) return 0
+        val cs = 0.25
+        val i = floor(lat / cs).toInt()
+        val j = floor(lng / cs).toInt()
+        val key = "ocid:$i,$j"
+        val now = System.currentTimeMillis()
+        synchronized(multiLock) {
+            val lastOk = tileSuccessAt[key] ?: 0L
+            val lastTry = tileAttemptAt[key] ?: 0L
+            if (!force && (now - lastOk < OSM_TTL_MS || now - lastTry < RETRY_BACKOFF_MS)) return 0
+            tileAttemptAt[key] = now
+        }
+        val latMin = i * cs; val lonMin = j * cs
+        val latMax = latMin + cs; val lonMax = lonMin + cs
+        val url = "https://opencellid.org/cell/getInArea?key=${Keys.openCellId}" +
+            "&BBOX=${"%.4f".format(Locale.US, latMin)},${"%.4f".format(Locale.US, lonMin)},${"%.4f".format(Locale.US, latMax)},${"%.4f".format(Locale.US, lonMax)}" +
+            "&mcc=${Keys.SAUDI_MCC}&format=json&limit=250"
+        val raw = httpGet(url) ?: return 0
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return 0
+        val cells = obj.optJSONArray("cells") ?: return 0
+        var addedOrUpdated = 0
+        synchronized(multiLock) {
+            for (idx in 0 until cells.length()) {
+                val c = cells.optJSONObject(idx) ?: continue
+                val la = c.optDouble("lat", Double.NaN)
+                val lo = c.optDouble("lon", Double.NaN)
+                if (la.isNaN() || lo.isNaN()) continue
+                val mnc = c.optInt("mnc", 0)
+                val radio = c.optString("radio", "LTE").uppercase(Locale.US)
+                val range = c.optInt("range", 1000)
+                if (upsertMultiLocked(Tower(la, lo, mnc, radio, range, "OCID_LIVE"))) {
+                    addedOrUpdated++
+                }
+            }
+            tileSuccessAt[key] = now
+        }
+        AppPrefs.towersLastSyncMs = now
+        saveTileTimestamps()
+        if (addedOrUpdated > 0) saveMultiSnapshot()
+        return addedOrUpdated
+    }
+
+    /** Source 3: Wikidata SPARQL Telecom & Communications Towers around current region (no API key needed) */
+    private fun fetchWikidataTowers(lat: Double, lng: Double, force: Boolean = false): Int {
+        val cs = 1.0
+        val i = floor(lat / cs).toInt()
+        val j = floor(lng / cs).toInt()
+        val key = "wiki:$i,$j"
+        val now = System.currentTimeMillis()
+        synchronized(multiLock) {
+            val lastOk = tileSuccessAt[key] ?: 0L
+            val lastTry = tileAttemptAt[key] ?: 0L
+            if (!force && (now - lastOk < WIKI_TTL_MS || now - lastTry < RETRY_BACKOFF_MS)) return 0
+            tileAttemptAt[key] = now
+        }
+        val cLat = (i + 0.5) * cs
+        val cLng = (j + 0.5) * cs
+        val sparql = """
+            SELECT ?item ?itemLabel ?coord WHERE {
+              SERVICE wikibase:around {
+                ?item wdt:P625 ?coord .
+                bd:serviceParam wikibase:center "Point(${"%.3f".format(Locale.US, cLng)} ${"%.3f".format(Locale.US, cLat)})"^^geo:wktLiteral .
+                bd:serviceParam wikibase:radius "85" .
+              }
+              { ?item wdt:P31/wdt:P279* wd:Q179700 . } UNION { ?item wdt:P31/wdt:P279* wd:Q1116368 . }
+              SERVICE wikibase:label { bd:serviceParam wikibase:language "ar,en" . }
+            } LIMIT 120
+        """.trimIndent()
+        val encoded = runCatching { URLEncoder.encode(sparql, "UTF-8") }.getOrNull() ?: return 0
+        val req = Request.Builder()
+            .url("https://query.wikidata.org/sparql?format=json&query=$encoded")
+            .header("Accept", "application/sparql-results+json")
+            .header("User-Agent", HttpShared.USER_AGENT)
+            .build()
+        val body = runCatching {
+            HttpShared.client.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
+        }.getOrNull() ?: return 0
+        val bindings = runCatching { JSONObject(body).getJSONObject("results").getJSONArray("bindings") }.getOrNull() ?: return 0
+        val ptRegex = Regex("""Point\(\s*([-0-9.]+)\s+([-0-9.]+)\s*\)""")
+        var addedOrUpdated = 0
+        synchronized(multiLock) {
+            for (idx in 0 until bindings.length()) {
+                val row = bindings.optJSONObject(idx) ?: continue
+                val coordVal = row.optJSONObject("coord")?.optString("value").orEmpty()
+                val m = ptRegex.find(coordVal) ?: continue
+                val lo = m.groupValues[1].toDoubleOrNull() ?: continue
+                val la = m.groupValues[2].toDoubleOrNull() ?: continue
+                val label = row.optJSONObject("itemLabel")?.optString("value").orEmpty()
+                val net = opNet(label)
+                if (upsertMultiLocked(Tower(la, lo, net, "WIKI", 0, "WIKI"))) {
+                    addedOrUpdated++
+                }
+            }
+            tileSuccessAt[key] = now
+        }
+        saveTileTimestamps()
+        if (addedOrUpdated > 0) saveMultiSnapshot()
+        return addedOrUpdated
+    }
+
+    /** Periodic automatic background refresh of stale tiles & OpenCelliD dataset */
+    suspend fun periodicAutoRefresh(lat: Double, lng: Double): Int = withContext(Dispatchers.IO) {
+        loadMulti()
+        var updates = 0
+        updates += fetchOsmTile(lat, lng, force = false)
+        updates += fetchOpenCellIdArea(lat, lng, force = false)
+        updates += fetchWikidataTowers(lat, lng, force = false)
+        // Auto-refresh full OpenCelliD dump every 7 days if key is configured
+        val now = System.currentTimeMillis()
+        if (Keys.isSet(Keys.openCellId) && now - AppPrefs.towersOcidSyncMs >= OCID_TTL_MS) {
+            download()
+        }
+        updates
+    }
+
+    /** Explicit 1-tap full refresh from ALL available sources around the given coordinates */
+    suspend fun forceRefreshAround(lat: Double, lng: Double): Pair<Int, String> = withContext(Dispatchers.IO) {
+        loadMulti()
+        val (osmNew, ocidAreaNew, wikiNew) = coroutineScope {
+            val a = async { runCatching { fetchOsmTile(lat, lng, force = true) }.getOrDefault(0) }
+            val b = async { runCatching { fetchOpenCellIdArea(lat, lng, force = true) }.getOrDefault(0) }
+            val c = async { runCatching { fetchWikidataTowers(lat, lng, force = true) }.getOrDefault(0) }
+            Triple(a.await(), b.await(), c.await())
+        }
+        var ocidMsg = ""
+        if (Keys.isSet(Keys.openCellId) && System.currentTimeMillis() - AppPrefs.towersOcidSyncMs >= 12L * 3600L * 1000L) {
+            ocidMsg = download()
+        }
+        val nearbyCount = around(lat, lng, 35.0, limit = 500, fetchRemote = false).size
+        val totalNew = osmNew + ocidAreaNew + wikiNew
+        AppPrefs.towersLastSyncMs = System.currentTimeMillis()
+        val msg = buildString {
+            append("📡 تم تحديث الأبراج من جميع المصادر — $nearbyCount برج في محيطك")
+            if (totalNew > 0) append(" (+$totalNew جديد)")
+            if (ocidMsg.contains("✅")) append(" • OpenCelliD محدّث")
+        }
+        nearbyCount to msg
+    }
+
+    suspend fun around(
+        lat: Double,
+        lng: Double,
+        km: Double,
+        limit: Int = 380,
+        fetchRemote: Boolean = true
+    ): List<Tower> = withContext(Dispatchers.IO) {
         val dLat = km / 111.0
         val dLng = km / (111.0 * abs(cos(Math.toRadians(lat))).coerceIn(0.1, 1.0))
         fun inBox(t: Tower) = abs(t.lat - lat) < dLat && abs(t.lng - lng) < dLng
-        val res = all().filter(::inBox).toMutableList()
-        loadOsm()
-        fetchOsmCell(lat, lng)
-        for (o in osmList.filter(::inBox)) {
-            if (res.any { !it.isOsm && abs(it.lat - o.lat) < 0.001 && abs(it.lng - o.lng) < 0.001 && GeoMath.meters(it.lat, it.lng, o.lat, o.lng) < 100.0 }) {
-                continue
+
+        loadMulti()
+        if (fetchRemote) {
+            coroutineScope {
+                val j1 = async { runCatching { fetchOsmTile(lat, lng, force = false) } }
+                val j2 = async { runCatching { fetchOpenCellIdArea(lat, lng, force = false) } }
+                val j3 = async { runCatching { fetchWikidataTowers(lat, lng, force = false) } }
+                j1.await(); j2.await(); j3.await()
             }
-            res.add(o)
+        }
+
+        val res = allOcid().filter(::inBox).toMutableList()
+        val multiSnap = synchronized(multiLock) { multiList.filter(::inBox) }
+        for (m in multiSnap) {
+            val dupIdx = res.indexOfFirst {
+                abs(it.lat - m.lat) < 0.0008 && abs(it.lng - m.lng) < 0.0008 &&
+                    GeoMath.meters(it.lat, it.lng, m.lat, m.lng) < 75.0
+            }
+            if (dupIdx < 0) {
+                res.add(m)
+            } else if (towerRichness(m) > towerRichness(res[dupIdx])) {
+                res[dupIdx] = m
+            }
         }
         res.sortBy { GeoMath.meters(lat, lng, it.lat, it.lng) }
         res.take(limit)
     }
 
     suspend fun nearest(lat: Double, lng: Double): Tower? = withContext(Dispatchers.IO) {
-        loadOsm()
-        fetchOsmCell(lat, lng)
+        loadMulti()
+        coroutineScope {
+            val j1 = async { runCatching { fetchOsmTile(lat, lng, force = false) } }
+            val j2 = async { runCatching { fetchOpenCellIdArea(lat, lng, force = false) } }
+            val j3 = async { runCatching { fetchWikidataTowers(lat, lng, force = false) } }
+            j1.await(); j2.await(); j3.await()
+        }
         var best: Tower? = null
         var bd = Double.POSITIVE_INFINITY
-        val combined = all() + osmList
+        val multiSnap = synchronized(multiLock) { multiList.toList() }
+        val combined = allOcid() + multiSnap
         for (t in combined) {
             if (abs(t.lat - lat) > 1.5 || abs(t.lng - lng) > 1.5) continue
             val d = GeoMath.meters(lat, lng, t.lat, t.lng)

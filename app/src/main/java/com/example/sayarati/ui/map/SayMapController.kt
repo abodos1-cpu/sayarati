@@ -383,15 +383,44 @@ class SayMapController {
                 }
             )
         }
-        // 5. Cell towers
+        // 5. Cell towers (glow halo + high-contrast tactical badge visible on Satellite, Night & Desert maps)
         if (s.getSource("say-towers-src") == null) {
             s.addSource(GeoJsonSource("say-towers-src", emptyFc()))
             s.addLayer(
+                CircleLayer("say-towers-glow-layer", "say-towers-src").withProperties(
+                    PropertyFactory.circleRadius(
+                        Expression.interpolate(
+                            Expression.linear(),
+                            Expression.zoom(),
+                            Expression.stop(6, 13f),
+                            Expression.stop(10, 19f),
+                            Expression.stop(13, 24f),
+                            Expression.stop(16, 30f)
+                        )
+                    ),
+                    PropertyFactory.circleColor(Expression.get("color")),
+                    PropertyFactory.circleOpacity(0.24f),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleStrokeWidth(1.5f),
+                    PropertyFactory.circleStrokeOpacity(0.65f)
+                )
+            )
+            s.addLayer(
                 SymbolLayer("say-towers-layer", "say-towers-src").withProperties(
                     PropertyFactory.iconImage(Expression.get("img")),
-                    PropertyFactory.iconSize(0.45f),
+                    PropertyFactory.iconSize(
+                        Expression.interpolate(
+                            Expression.linear(),
+                            Expression.zoom(),
+                            Expression.stop(6, 0.56f),
+                            Expression.stop(10, 0.72f),
+                            Expression.stop(13, 0.88f),
+                            Expression.stop(16, 1.05f)
+                        )
+                    ),
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
-                    PropertyFactory.iconAllowOverlap(true)
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true)
                 )
             )
         }
@@ -790,14 +819,22 @@ class SayMapController {
             setGeoJson("say-towers-src", emptyFc())
             return
         }
-        val withLabel = (map?.cameraPosition?.zoom ?: 0.0) >= 12.5
+        val withLabel = (map?.cameraPosition?.zoom ?: 0.0) >= 10.5
         val feats = JSONArray()
         for (t in towers) {
-            val imgKey = "tw-${t.net}-${t.gen}-${if (withLabel) 1 else 0}"
+            val imgKey = "tw2-${t.net}-${t.gen}-${if (withLabel) 1 else 0}"
             if (addedTowerImages.add(imgKey)) {
-                runCatching { s.addImage(imgKey, MapBitmaps.renderTower(t.colorHex, "${t.operator} ${t.gen}", withLabel)) }
+                runCatching { s.addImage(imgKey, MapBitmaps.renderTower(t.colorHex, t.displayLabel, withLabel)) }
             }
-            feats.put(pointFeature(t.lat, t.lng, JSONObject().put("img", imgKey)))
+            feats.put(
+                pointFeature(
+                    t.lat,
+                    t.lng,
+                    JSONObject()
+                        .put("img", imgKey)
+                        .put("color", t.colorHex)
+                )
+            )
         }
         setGeoJson("say-towers-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
     }
