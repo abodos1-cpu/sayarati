@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -100,6 +101,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.sayarati.BuildConfig
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.LocationLinkParser
 import com.example.sayarati.model.AppMode
@@ -123,6 +125,7 @@ import com.example.sayarati.ui.components.StatusLine
 import com.example.sayarati.ui.components.ZoomButtons
 import com.example.sayarati.ui.map.SayMapView
 import com.example.sayarati.ui.sheets.AboutDialog
+import com.example.sayarati.ui.sheets.AppUpdateSheetContent
 import com.example.sayarati.ui.sheets.ConvoySheetContent
 import com.example.sayarati.ui.sheets.DesertGuideSheetContent
 import com.example.sayarati.ui.sheets.GnssSheetContent
@@ -150,7 +153,7 @@ import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import java.util.Locale
 
 private enum class ActiveSheet {
-    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS
+    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -621,6 +624,7 @@ fun MainMapScreen(
                     isCompact = isCompactScreen,
                     paired = phoneState.paired,
                     awakeAlways = awakeAlways,
+                    onCheckUpdate = { sheet = ActiveSheet.APP_UPDATE },
                     onVoiceAlerts = { sheet = ActiveSheet.VOICE_ALERTS },
                     onShareLocation = { sheet = ActiveSheet.NONE; shareMyLocation() },
                     onPair = {
@@ -708,6 +712,7 @@ fun MainMapScreen(
                         showSpeedDialog = true
                     }
                 )
+                ActiveSheet.APP_UPDATE -> AppUpdateSheetContent()
                 ActiveSheet.LOOK -> LookSheetContent(vm = vm)
                 ActiveSheet.TABS -> TabsSheetContent(phone = isPhone, vm = vm)
                 ActiveSheet.GNSS -> GnssSheetContent(vm = vm)
@@ -1191,6 +1196,7 @@ private fun MoreMenuSheet(
     isCompact: Boolean,
     paired: Boolean,
     awakeAlways: Boolean,
+    onCheckUpdate: () -> Unit,
     onVoiceAlerts: () -> Unit,
     onShareLocation: () -> Unit,
     onPair: () -> Unit,
@@ -1205,6 +1211,16 @@ private fun MoreMenuSheet(
     onAbout: () -> Unit
 ) {
     val tiles = buildList {
+        add(
+            MenuTileSpec(
+                Icons.Filled.SystemUpdate,
+                "تحديث التطبيق",
+                "الإصدار ${BuildConfig.VERSION_NAME}",
+                active = true,
+                activeColor = SayGreen,
+                onClick = onCheckUpdate
+            )
+        )
         add(
             MenuTileSpec(
                 Icons.Filled.RecordVoiceOver,
@@ -1266,7 +1282,7 @@ private fun MoreMenuSheet(
             )
         )
         add(MenuTileSpec(Icons.Filled.Key, "المفاتيح والوضع", "تبديل وضع السيارة/الجوال", onClick = onSettings))
-        add(MenuTileSpec(Icons.Filled.Info, "عن التطبيق", "سيارتي 1.0", onClick = onAbout))
+        add(MenuTileSpec(Icons.Filled.Info, "عن التطبيق", "سيارتي ${BuildConfig.VERSION_NAME}", onClick = onAbout))
     }
     Column(
         modifier = Modifier

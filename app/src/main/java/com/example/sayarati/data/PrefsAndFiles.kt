@@ -239,6 +239,13 @@ object AppPrefs {
         get() = prefs.getString("convoy_display_name", "") ?: ""
         set(value) = prefs.edit().putString("convoy_display_name", value.take(40)).apply()
 
+    var updateRepo: String
+        get() {
+            val saved = prefs.getString("update_repo", null)?.trim().orEmpty()
+            return if (saved.isNotEmpty()) saved else com.example.sayarati.BuildConfig.UPDATE_REPO
+        }
+        set(value) = prefs.edit().putString("update_repo", value.trim().take(120)).apply()
+
     var tripStartMs: Long
         get() {
             val saved = prefs.getLong("trip_start", -1L)

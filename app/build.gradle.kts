@@ -12,8 +12,14 @@ android {
         applicationId = "com.aistudio.sayarati.krmvqx"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+
+        val rawRepo = (project.findProperty("GITHUB_REPO") as? String ?: "").trim()
+        val safeRepo = if (Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$").matches(rawRepo)) rawRepo else ""
+        val rawBuildNum = (project.findProperty("APP_BUILD_NUM") as? String ?: "0").trim().toIntOrNull() ?: 0
+        buildConfigField("String", "UPDATE_REPO", "\"$safeRepo\"")
+        buildConfigField("int", "BUILD_NUMBER", "$rawBuildNum")
 
         vectorDrawables {
             useSupportLibrary = true
