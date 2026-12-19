@@ -135,6 +135,8 @@ fun LayersSheetContent(
     val solarHint by vm.solarHint.collectAsState()
     val towersSyncing by vm.towersSyncing.collectAsState()
     val towersMetaRev by vm.towersMetaRev.collectAsState()
+    val towerOpFilter by vm.towerOperatorFilter.collectAsState()
+    val liveCell by vm.liveCellStatus.collectAsState()
     var showAddCustom by remember { mutableStateOf(false) }
     var gazetteerCount by remember { mutableIntStateOf(0) }
     var towersCount by remember { mutableIntStateOf(0) }
@@ -336,7 +338,7 @@ fun LayersSheetContent(
             Triple("names", "مسميات البر والأودية (بدون نت)", "الفياض، الرياض، العروق، النقا، الجبال، الدحول والشعبان"),
             Triple("tracks", "الطرق البرية والمدقات", "خطوط ردميات البر والدروب الترابية"),
             Triple("rain", "رادار الأمطار المباشر", "تغطية السحب والأمطار الحية فوق الخريطة (RainViewer)"),
-            Triple("towers", "أبراج الاتصالات (STC / موبايلي / زين)", "متعدد المصادر (OSM + Wikidata + OpenCelliD) • علامات واضحة على كل الخرائط والستلايت"),
+            Triple("towers", "أبراج الاتصالات (STC / موبايلي / زين)", "قاعدة OpenCelliD العالمية السحابية + رادار شريحة الجوال الحي + OSM • بدون مفتاح"),
             Triple("relief", "ظل التضاريس والجبال", "تظليل المرتفعات والأودية (للثيمات)"),
             Triple("contours", "خطوط الكنتور والارتفاعات", "طبقة OpenTopoMap فوق الثيم"),
             Triple("borders", "الحدود الإدارية والمناطق", "إبراز حدود المناطق والمحافظات"),
@@ -372,13 +374,29 @@ fun LayersSheetContent(
                 Surface(
                     color = Color.White.copy(alpha = 0.05f),
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.35f)),
+                    border = BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.38f)),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        if (liveCell.active) {
+                            Surface(
+                                color = SayGreen.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "📶 برجك المتصل الآن: ${liveCell.operator} ${liveCell.genDisplay} • إشارة ${liveCell.qualityArabic} (${liveCell.dbm} dBm) • ${liveCell.detectedCells} خلية مرصودة",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -390,34 +408,59 @@ fun LayersSheetContent(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                if (towersCount > 0) "أبراج مخزّنة: $towersCount • $towersSyncText" else towersSyncText,
+                                if (towersCount > 0) "أبراج محفوظة أوفلاين: $towersCount • $towersSyncText" else towersSyncText,
                                 color = SayTextSecondary,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
+                        // Operator filter chips (All / STC / Mobily / Zain / Other)
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(
-                                "STC" to "#A855F7",
-                                "موبايلي" to "#0EA5E9",
-                                "زين" to "#10B981",
-                                "برج عام" to "#F97316"
-                            ).forEach { (op, hex) ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(parseColorSafe(hex))
-                                    )
-                                    Text(op, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
+                                Triple(0, "الكل", "#FFFFFF"),
+                                Triple(1, "STC", "#A855F7"),
+                                Triple(3, "موبايلي", "#0EA5E9"),
+                                Triple(4, "زين", "#10B981"),
+                                Triple(-1, "أخرى", "#F97316")
+                            ).forEach { (opId, label, hex) ->
+                                val active = towerOpFilter == opId
+                                val chipColor = parseColorSafe(hex)
+                                FilterChip(
+                                    selected = active,
+                                    onClick = { vm.setTowerOperatorFilter(opId) },
+                                    label = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (opId != 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(chipColor)
+                                                )
+                                            }
+                                            Text(
+                                                label,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = chipColor.copy(alpha = 0.28f),
+                                        selectedLabelColor = Color.White,
+                                        containerColor = Color.White.copy(alpha = 0.06f),
+                                        labelColor = SayTextSecondary
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("tower_filter_$opId")
+                                )
                             }
                         }
                         OutlinedButton(

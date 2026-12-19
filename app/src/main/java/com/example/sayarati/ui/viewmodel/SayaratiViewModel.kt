@@ -242,6 +242,12 @@ class SayaratiViewModel(
     private val _towersMetaRev = MutableStateFlow(0)
     val towersMetaRev: StateFlow<Int> = _towersMetaRev.asStateFlow()
 
+    private val _towerOperatorFilter = MutableStateFlow(0) // 0=All, 1=STC, 3=Mobily, 4=Zain
+    val towerOperatorFilter: StateFlow<Int> = _towerOperatorFilter.asStateFlow()
+
+    val liveCellStatus: StateFlow<com.example.sayarati.data.LiveCellStatus> =
+        com.example.sayarati.data.LiveCellScanner.status
+
     val gnssState: StateFlow<GnssState> = gnssMonitor.state
     val mapConfig: StateFlow<MapConfigState> = MapStyleEngine.config
 
@@ -331,16 +337,16 @@ class SayaratiViewModel(
                 }
             }
         }
-        // Periodic automatic background refresh for multi-source cell towers (every 30 min while app is active)
+        // Periodic automatic background refresh for multi-source cell towers (PMTiles + Live Modem + OSM + OpenCelliD)
         viewModelScope.launch {
-            delay(8_000L)
+            delay(5_000L)
             while (true) {
                 runCatching {
                     val cam = mapController.camera.value
                     val origin = currentUserOrigin()
                     val lat = origin?.first ?: cam.lat
                     val lng = origin?.second ?: cam.lng
-                    val updated = TowersRepo.periodicAutoRefresh(lat, lng)
+                    val updated = TowersRepo.periodicAutoRefresh(lat, lng, getApplication())
                     if (updated > 0) {
                         _towersMetaRev.value++
                         if (MapStyleEngine.config.value.has("towers")) {
@@ -348,7 +354,23 @@ class SayaratiViewModel(
                         }
                     }
                 }
-                delay(30L * 60L * 1000L)
+                delay(20L * 60L * 1000L)
+            }
+        }
+        // Fast live cellular modem scan loop (reads real serving/neighboring tower signal & resolves via BeaconDB/Mylnikov)
+        viewModelScope.launch {
+            delay(3_000L)
+            while (true) {
+                runCatching {
+                    val added = TowersRepo.scanLiveModemTowers(getApplication())
+                    if (added > 0) {
+                        _towersMetaRev.value++
+                        if (MapStyleEngine.config.value.has("towers")) {
+                            refreshTowers()
+                        }
+                    }
+                }
+                delay(45_000L)
             }
         }
         // Observe CarIcon config changes
@@ -1699,19 +1721,43 @@ class SayaratiViewModel(
         }
     }
 
+    fun setTowerOperatorFilter(net: Int) {
+        if (_towerOperatorFilter.value == net) return
+        _towerOperatorFilter.value = net
+        viewModelScope.launch {
+            if (!MapStyleEngine.config.value.has("towers")) {
+                MapStyleEngine.setOverlay("towers", true)
+            }
+            refreshTowers()
+        }
+    }
+
     private suspend fun refreshTowers() {
         val cam = mapController.camera.value
-        val radiusKm = when {
-            cam.zoom < 8.5 -> 90.0
-            cam.zoom < 10.5 -> 50.0
-            else -> 28.0
+        val opFilter = _towerOperatorFilter.value
+        val bounds = mapController.visibleBounds()
+        if (bounds != null) {
+            val s = bounds.latitudeSouth
+            val w = bounds.longitudeWest
+            val n = bounds.latitudeNorth
+            val e = bounds.longitudeEast
+            // 1. Instant draw from local cache across full visible viewport
+            val cached = TowersRepo.inBounds(s, w, n, e, cam.lat, cam.lng, opFilter, limit = 550, fetchRemote = false)
+            mapController.updateTowers(cached)
+            // 2. Stream fresh PMTiles + multi-source towers for visible viewport & re-draw seamlessly
+            val fresh = TowersRepo.inBounds(s, w, n, e, cam.lat, cam.lng, opFilter, limit = 550, fetchRemote = true)
+            mapController.updateTowers(fresh)
+        } else {
+            val radiusKm = when {
+                cam.zoom < 8.5 -> 90.0
+                cam.zoom < 10.5 -> 50.0
+                else -> 30.0
+            }
+            val cached = TowersRepo.around(cam.lat, cam.lng, radiusKm, opFilter, limit = 500, fetchRemote = false)
+            mapController.updateTowers(cached)
+            val fresh = TowersRepo.around(cam.lat, cam.lng, radiusKm, opFilter, limit = 500, fetchRemote = true)
+            mapController.updateTowers(fresh)
         }
-        // Draw cached towers instantly first so markers appear immediately on pan/zoom/style switch
-        val cached = TowersRepo.around(cam.lat, cam.lng, radiusKm, limit = 400, fetchRemote = false)
-        mapController.updateTowers(cached)
-        // Then fetch any stale/new multi-source tiles in background and re-draw seamlessly
-        val fresh = TowersRepo.around(cam.lat, cam.lng, radiusKm, limit = 400, fetchRemote = true)
-        mapController.updateTowers(fresh)
         _towersMetaRev.value++
     }
 
@@ -1719,10 +1765,10 @@ class SayaratiViewModel(
         if (_towersSyncing.value) return
         viewModelScope.launch {
             _towersSyncing.value = true
-            emitToast("📡 جاري جلب آخر تحديث لأبراج الاتصالات من جميع المصادر…")
+            emitToast("📡 جاري جلب أحدث أبراج الاتصالات (STC / موبايلي / زين) من جميع المصادر…")
             try {
                 val cam = mapController.camera.value
-                val (_, msg) = TowersRepo.forceRefreshAround(cam.lat, cam.lng)
+                val (_, msg) = TowersRepo.forceRefreshAround(cam.lat, cam.lng, getApplication())
                 MapStyleEngine.setOverlay("towers", true)
                 refreshTowers()
                 _towersMetaRev.value++
@@ -1783,7 +1829,7 @@ class SayaratiViewModel(
                 return@launch
             }
             emitToast("📡 جاري البحث عن أقرب برج اتصال من جميع المصادر…")
-            val t = TowersRepo.nearest(pos.first, pos.second)
+            val t = TowersRepo.nearest(pos.first, pos.second, _towerOperatorFilter.value, getApplication())
             if (t == null) {
                 emitToast("ما فيه أبراج معروفة قريبة في هذي المنطقة")
                 return@launch
