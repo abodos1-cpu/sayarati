@@ -1,12 +1,14 @@
 package com.example.sayarati
 
 import android.app.Application
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -53,19 +55,38 @@ import com.google.firebase.auth.auth
 private enum class SubScreen { NONE, SETTINGS, QR_SCANNER }
 
 class MainActivity : ComponentActivity() {
+    private val pendingIntentFlow = MutableStateFlow<Intent?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        captureLocationIntent(intent)
         setContent {
             SayaratiTheme {
                 SayaratiAppGate(
                     application = application,
+                    pendingIntentFlow = pendingIntentFlow,
+                    onConsumeIntent = { pendingIntentFlow.value = null },
                     onStopCarService = { CarTrackingService.stop(this) }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureLocationIntent(intent)
+    }
+
+    private fun captureLocationIntent(intent: Intent?) {
+        if (intent == null) return
+        val act = intent.action
+        if (act == Intent.ACTION_VIEW || act == Intent.ACTION_SEND) {
+            pendingIntentFlow.value = Intent(intent)
         }
     }
 }
@@ -73,6 +94,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SayaratiAppGate(
     application: Application,
+    pendingIntentFlow: MutableStateFlow<Intent?>,
+    onConsumeIntent: () -> Unit,
     onStopCarService: () -> Unit
 ) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
@@ -102,7 +125,12 @@ private fun SayaratiAppGate(
                     }
                 }
             )
-            SayaratiRoot(vm = vm, onStopCarService = onStopCarService)
+            SayaratiRoot(
+                vm = vm,
+                pendingIntentFlow = pendingIntentFlow,
+                onConsumeIntent = onConsumeIntent,
+                onStopCarService = onStopCarService
+            )
         }
     }
 }
@@ -110,6 +138,8 @@ private fun SayaratiAppGate(
 @Composable
 private fun SayaratiRoot(
     vm: SayaratiViewModel,
+    pendingIntentFlow: MutableStateFlow<Intent?>,
+    onConsumeIntent: () -> Unit,
     onStopCarService: () -> Unit
 ) {
     val context = LocalContext.current
@@ -117,8 +147,19 @@ private fun SayaratiRoot(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val mode by AppPrefs.mode.collectAsState()
+    val pendingIntent by pendingIntentFlow.collectAsState()
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(pendingIntent) {
+        val inc = pendingIntent ?: return@LaunchedEffect
+        onConsumeIntent()
+        if (AppPrefs.mode.value == AppMode.PICKER) {
+            AppPrefs.setMode(AppMode.PHONE)
+        }
+        subScreen = SubScreen.NONE
+        vm.handleIncomingLocationIntent(inc)
+    }
 
     LaunchedEffect(Unit) {
         vm.toast.collect { msg ->

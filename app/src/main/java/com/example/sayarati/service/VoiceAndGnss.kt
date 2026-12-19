@@ -24,11 +24,23 @@ object VoiceEngine {
     private val _enabled = MutableStateFlow(true)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
+    private val _speedAlert = MutableStateFlow(true)
+    val speedAlert: StateFlow<Boolean> = _speedAlert.asStateFlow()
+
+    private val _offTrailAlert = MutableStateFlow(true)
+    val offTrailAlert: StateFlow<Boolean> = _offTrailAlert.asStateFlow()
+
+    private val _convoyAlert = MutableStateFlow(true)
+    val convoyAlert: StateFlow<Boolean> = _convoyAlert.asStateFlow()
+
     fun init(context: Context) {
         val app = context.applicationContext
         appContext = app
         prefs = app.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
         _enabled.value = prefs.getBoolean("voice_on", true)
+        _speedAlert.value = prefs.getBoolean("voice_speed", true)
+        _offTrailAlert.value = prefs.getBoolean("voice_offtrail", true)
+        _convoyAlert.value = prefs.getBoolean("voice_convoy", true)
     }
 
     private fun ensureTts() {
@@ -65,7 +77,34 @@ object VoiceEngine {
         }
     }
 
-    fun say(text: String) {
+    fun setSpeedAlert(on: Boolean) {
+        _speedAlert.value = on
+        if (::prefs.isInitialized) prefs.edit().putBoolean("voice_speed", on).apply()
+    }
+
+    fun setOffTrailAlert(on: Boolean) {
+        _offTrailAlert.value = on
+        if (::prefs.isInitialized) prefs.edit().putBoolean("voice_offtrail", on).apply()
+    }
+
+    fun setConvoyAlert(on: Boolean) {
+        _convoyAlert.value = on
+        if (::prefs.isInitialized) prefs.edit().putBoolean("voice_convoy", on).apply()
+    }
+
+    fun formatArabicDistance(meters: Double): String {
+        val m = meters.toInt().coerceAtLeast(0)
+        return when {
+            m < 100 -> "${((m + 9) / 10) * 10} متر"
+            m < 950 -> "${((m + 25) / 50) * 50} متر"
+            m < 1250 -> "كيلومتر واحد"
+            m < 1750 -> "كيلومتر ونصف"
+            m < 2250 -> "كيلومترين"
+            else -> "${(m / 1000.0 * 10).toInt() / 10.0} كيلومتر".replace(".0", "")
+        }
+    }
+
+    fun say(text: String, urgent: Boolean = false) {
         if (!_enabled.value) return
         if (!ready) {
             pendingText = text
@@ -73,7 +112,8 @@ object VoiceEngine {
             return
         }
         runCatching {
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "say_${System.currentTimeMillis()}")
+            val mode = if (urgent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            tts?.speak(text, mode, null, "say_${System.currentTimeMillis()}")
         }
     }
 }

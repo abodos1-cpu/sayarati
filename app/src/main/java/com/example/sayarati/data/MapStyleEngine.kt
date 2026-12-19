@@ -262,6 +262,20 @@ object MapStyleEngine {
         }
     }
 
+    /** Returns a MapLibre-compatible style URI for OfflineManager (vector theme or cached satellite file URI). */
+    fun prepareOfflineStyleUri(includeSatellite: Boolean): String {
+        if (!includeSatellite) return BASE_URL
+        val satJson = rasterStyle(
+            "google_hybrid",
+            "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}",
+            "Google Satellite Hybrid",
+            17
+        )
+        val file = FileStore.file("offline_sat_hybrid_style.json")
+        runCatching { file.writeText(satJson) }
+        return android.net.Uri.fromFile(file).toString()
+    }
+
     private fun httpGetString(url: String): String? = runCatching {
         val req = Request.Builder().url(url).header("User-Agent", HttpShared.USER_AGENT).build()
         HttpShared.client.newCall(req).execute().use { r ->

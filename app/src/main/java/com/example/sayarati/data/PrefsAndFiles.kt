@@ -231,6 +231,14 @@ object AppPrefs {
         get() = prefs.getString("pair", null)
         set(value) = prefs.edit().putString("pair", value).apply()
 
+    var activeConvoyCode: String?
+        get() = prefs.getString("active_convoy_code", null)
+        set(value) = prefs.edit().putString("active_convoy_code", value).apply()
+
+    var convoyDisplayName: String
+        get() = prefs.getString("convoy_display_name", "") ?: ""
+        set(value) = prefs.edit().putString("convoy_display_name", value.take(40)).apply()
+
     var tripStartMs: Long
         get() {
             val saved = prefs.getLong("trip_start", -1L)

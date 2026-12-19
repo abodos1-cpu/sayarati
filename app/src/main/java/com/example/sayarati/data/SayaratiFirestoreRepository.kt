@@ -144,6 +144,35 @@ data class MeshSightingDoc(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class ConvoyRoomDoc(
+    @DocumentId val id: String = "",
+    val code: String = "",
+    val name: String = "",
+    val creatorUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ConvoyMemberDoc(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val convoyCode: String = "",
+    val displayName: String = "",
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
+    val spd: Long = 0L,
+    val hdg: Long = -1L,
+    val status: String = "ok",
+    val statusNote: String = "",
+    val recordedAt: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -518,6 +547,203 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                     "rssi" to rssi.coerceIn(-130, 20).toLong(),
                     "reportedAt" to reportedAt.coerceAtLeast(0L),
                     "reporterUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // ---- Convoy / Kashta Group (ميزة القافلة ومجموعات الكشتة) ----
+    private fun isValidConvoyCode(code: String): Boolean =
+        code.length == 6 && code.all { it in 'A'..'Z' || it in '0'..'9' }
+
+    fun normalizeConvoyCode(raw: String): String =
+        raw.trim().uppercase(java.util.Locale.US).filter { it in 'A'..'Z' || it in '0'..'9' }.take(6)
+
+    suspend fun createConvoy(code: String, name: String): Result<ConvoyRoomDoc> {
+        val norm = normalizeConvoyCode(code)
+        if (!isValidConvoyCode(norm)) return Result.failure(IllegalArgumentException("رمز القافلة يجب أن يكون 6 أحرف أو أرقام"))
+        val docPath = "convoys/$norm"
+        return try {
+            val uid = requireUserId()
+            val safeName = name.trim().ifEmpty { "قافلة كشتة" }.take(60)
+            val ref = db.collection("convoys").document(norm)
+            val existing = ref.get().await()
+            if (existing.exists()) {
+                return Result.failure(IllegalStateException("الرمز مستخدم بالفعل — جرب رمزاً آخر"))
+            }
+            ref.set(
+                mapOf(
+                    "code" to norm,
+                    "name" to safeName,
+                    "creatorUid" to uid,
+                    "memberUids" to listOf(uid),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(ConvoyRoomDoc(id = norm, code = norm, name = safeName, creatorUid = uid, memberUids = listOf(uid)))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinConvoy(code: String): Result<ConvoyRoomDoc> {
+        val norm = normalizeConvoyCode(code)
+        if (!isValidConvoyCode(norm)) return Result.failure(IllegalArgumentException("أدخل رمز القافلة المكون من 6 أحرف وأرقام"))
+        val docPath = "convoys/$norm"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("convoys").document(norm)
+            val snap = ref.get().await()
+            if (!snap.exists()) {
+                return Result.failure(IllegalStateException("ما لقينا قافلة بهذا الرمز ($norm)"))
+            }
+            val room = snap.toObject(ConvoyRoomDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: return Result.failure(IllegalStateException("تعذّر قراءة بيانات القافلة"))
+            if (uid !in room.memberUids) {
+                if (room.memberUids.size >= 30) {
+                    return Result.failure(IllegalStateException("القافلة وصلت للحد الأقصى (30 عضو)"))
+                }
+                ref.update(
+                    mapOf(
+                        "memberUids" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(room.copy(memberUids = (room.memberUids + uid).distinct()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveConvoy(code: String): Result<Unit> {
+        val norm = normalizeConvoyCode(code)
+        if (!isValidConvoyCode(norm)) return Result.success(Unit)
+        val docPath = "convoys/$norm"
+        return try {
+            val uid = requireUserId()
+            val roomRef = db.collection("convoys").document(norm)
+            runCatching {
+                roomRef.collection("members").document(uid).delete().await()
+            }
+            runCatching {
+                roomRef.update(
+                    mapOf(
+                        "memberUids" to FieldValue.arrayRemove(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeConvoyRoom(code: String): Flow<ConvoyRoomDoc?> = flow {
+        val uid = requireUserId()
+        val norm = normalizeConvoyCode(code)
+        if (!isValidConvoyCode(norm)) {
+            emit(null)
+            return@flow
+        }
+        val path = "convoys/$norm"
+        emitAll(
+            db.collection("convoys").document(norm)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) snap.toObject(ConvoyRoomDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    else null
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeConvoyMembers(code: String): Flow<List<ConvoyMemberDoc>> = flow {
+        val uid = requireUserId()
+        val norm = normalizeConvoyCode(code)
+        if (!isValidConvoyCode(norm)) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "convoys/$norm/members"
+        emitAll(
+            db.collection("convoys").document(norm).collection("members")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ConvoyMemberDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.recordedAt }
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun upsertConvoyMember(
+        code: String,
+        displayName: String,
+        lat: Double,
+        lng: Double,
+        spd: Int,
+        hdg: Int,
+        status: String,
+        statusNote: String,
+        recordedAt: Long
+    ): Result<Unit> {
+        val norm = normalizeConvoyCode(code)
+        if (!isValidConvoyCode(norm)) return Result.failure(IllegalArgumentException("Invalid convoy code"))
+        val safeStatus = if (status in setOf("ok", "stop", "stuck", "gather")) status else "ok"
+        var docPath = "convoys/$norm/members/${auth.currentUser?.uid ?: "unauthenticated"}"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("convoys").document(norm).collection("members").document(uid)
+            docPath = ref.path
+            val safeName = displayName.trim().ifEmpty { "عضو قافلة" }.take(40)
+            val safeNote = statusNote.trim().take(80)
+            ref.set(
+                mapOf(
+                    "uid" to uid,
+                    "convoyCode" to norm,
+                    "displayName" to safeName,
+                    "lat" to lat.coerceIn(-90.0, 90.0),
+                    "lng" to lng.coerceIn(-180.0, 180.0),
+                    "spd" to spd.coerceIn(0, 400).toLong(),
+                    "hdg" to hdg.coerceIn(-1, 360).toLong(),
+                    "status" to safeStatus,
+                    "statusNote" to safeNote,
+                    "recordedAt" to recordedAt.coerceAtLeast(0L),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()

@@ -78,7 +78,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.WbSunny
 import com.example.sayarati.data.GeoAndRouting
+import com.example.sayarati.data.LocationLinkParser
 import com.example.sayarati.data.MapStyleEngine
 import com.example.sayarati.data.OsmNamesRepo
 import com.example.sayarati.data.SayTheme
@@ -88,6 +91,7 @@ import com.example.sayarati.model.IdentifyHit
 import com.example.sayarati.model.NearbyCat
 import com.example.sayarati.model.Place
 import com.example.sayarati.model.kNearbyCats
+import com.example.sayarati.ui.map.SavedOfflineRegion
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBlue
 import com.example.sayarati.ui.theme.SayGreen
@@ -501,6 +505,14 @@ fun SearchSheetContent(
         loading = true
         errorMsg = null
         val origin = vm.currentUserOrigin()
+        // Support pasting WhatsApp / Google Maps links or raw coordinates directly into Search!
+        val linkPlace = LocationLinkParser.parseTextOrUrl(q)
+        if (linkPlace != null) {
+            val d = origin?.let { GeoMath.meters(it.first, it.second, linkPlace.lat, linkPlace.lng) }
+            results = listOf(linkPlace.copy(icon = "🔗", dist = d))
+            loading = false
+            return@LaunchedEffect
+        }
         val found = GeoAndRouting.search(q, origin?.first, origin?.second)
         results = found
         loading = false
@@ -520,7 +532,7 @@ fun SearchSheetContent(
             value = query,
             onValueChange = { query = it },
             singleLine = true,
-            placeholder = { Text("ابحث عن حي، شارع، فيضة، محطة…") },
+            placeholder = { Text("ابحث عن مكان، فيضة، أو الصق رابط واتساب/إحداثية…") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = if (query.isNotEmpty()) {
                 {
@@ -622,6 +634,7 @@ fun PlaceSheetContent(
     hits: List<IdentifyHit>,
     onStartNav: () -> Unit,
     onSavePin: () -> Unit,
+    onOpenDesertGuide: () -> Unit,
     onCopyCoords: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -689,6 +702,41 @@ fun PlaceSheetContent(
                 Icon(Icons.Filled.BookmarkAdd, contentDescription = null, tint = Color.White)
                 Spacer(Modifier.width(6.dp))
                 Text("حفظ كشتة", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = {
+                    val card = LocationLinkParser.buildShareCard(
+                        title = place.name,
+                        lat = place.lat,
+                        lng = place.lng,
+                        origin = userOrigin,
+                        subtitle = place.sub.takeIf { it.isNotBlank() }
+                    )
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, card)
+                    }
+                    runCatching { context.startActivity(Intent.createChooser(sendIntent, "مشاركة الموقع")) }
+                },
+                modifier = Modifier.weight(1f).height(48.dp).testTag("place_share_card_btn"),
+                colors = ButtonDefaults.buttonColors(containerColor = SayBlue),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.Share, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("مشاركة بطاقة", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+                onClick = onOpenDesertGuide,
+                modifier = Modifier.weight(1f).height(48.dp).testTag("place_desert_guide_btn"),
+                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Filled.WbSunny, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("الطقس والقبلة", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -828,19 +876,39 @@ private fun estimateTiles(b: LatLngBounds, minZ: Int, maxZ: Int): Int {
     return total
 }
 
+private fun boundsAround(lat: Double, lng: Double, radiusKm: Double): LatLngBounds {
+    val dLat = radiusKm / 111.0
+    val dLng = radiusKm / (111.0 * cos(lat * PI / 180.0).coerceAtLeast(0.2))
+    return LatLngBounds.from(lat + dLat, lng + dLng, lat - dLat, lng - dLng)
+}
+
 @Composable
 fun OfflinePickerSheetContent(vm: SayaratiViewModel, onDone: () -> Unit) {
     val context = LocalContext.current
-    val cfg by vm.mapConfig.collectAsState()
+    val cam by vm.mapController.camera.collectAsState()
     var downloading by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var statusText by remember { mutableStateOf("") }
+    var includeSatellite by remember { mutableStateOf(false) }
+    var savedRegions by remember { mutableStateOf<List<SavedOfflineRegion>>(emptyList()) }
 
-    val presets = remember {
+    fun reloadSaved() {
+        vm.mapController.listOfflineRegions(context) { list ->
+            savedRegions = list
+        }
+    }
+
+    LaunchedEffect(Unit) { reloadSaved() }
+
+    val presets = remember(cam.lat, cam.lng, includeSatellite) {
+        val satMaxZ = if (includeSatellite) 14.0 else 15.0
         listOf(
-            OfflinePreset("المنطقة الظاهرة على الشاشة الآن", "أفضل خيار لكشتتك القادمة (زوم 6 ← 14)", null, 6.0, 14.0),
-            OfflinePreset("منطقة الرياض والمحيط", "الرياض، الثمامة، رماح، روضة خريم", LatLngBounds.from(25.6, 47.6, 24.1, 46.0), 6.0, 13.0),
-            OfflinePreset("الصمان والدهناء", "فياض الصمان وعروق الدهناء", LatLngBounds.from(27.8, 48.2, 25.4, 45.6), 6.0, 12.0),
+            OfflinePreset("مربع 20 كم حول الشاشة الحالية", "مثالي لمنطقة الكشتة التي تنظر إليها الآن", boundsAround(cam.lat, cam.lng, 20.0), 8.0, satMaxZ),
+            OfflinePreset("المنطقة الظاهرة على الشاشة الآن", "تغطية كاملة للحدود الظاهرة أمامك", null, 6.0, if (includeSatellite) 13.0 else 14.0),
+            OfflinePreset("الصمان والدهناء", "فياض الصمان، الحصبيات، وعروق الدهناء", LatLngBounds.from(27.8, 48.2, 25.4, 45.6), 6.0, if (includeSatellite) 11.0 else 13.0),
+            OfflinePreset("روضة خريم والتنهات والثمامة", "أشهر منتزهات البر شمال وشرق الرياض", LatLngBounds.from(26.3, 47.7, 25.0, 46.1), 7.0, if (includeSatellite) 12.0 else 14.0),
+            OfflinePreset("العلا ومدائن صالح وحائل", "جبال العلا، النفود الكبير، ومواقع الكشتة الشمالية", LatLngBounds.from(27.9, 42.3, 26.2, 37.5), 6.0, if (includeSatellite) 11.0 else 12.0),
+            OfflinePreset("منطقة الرياض والمحيط", "الرياض، رماح، المزاحمية، شقراء", LatLngBounds.from(25.6, 47.6, 24.1, 46.0), 6.0, if (includeSatellite) 11.0 else 13.0),
             OfflinePreset("المملكة كاملة (طرق رئيسية)", "مساحة صغيرة للنظرة العامة (زوم 4 ← 9)", LatLngBounds.from(32.3, 55.8, 16.2, 34.4), 4.0, 9.0)
         )
     }
@@ -853,25 +921,64 @@ fun OfflinePickerSheetContent(vm: SayaratiViewModel, onDone: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("تنزيل الخريطة للعمل بدون نت", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Text("خرائط الكشتة بدون إنترنت", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
         Text(
-            "الخرائط الملونة (ثيمات الصحراء والليل والبر) تشتغل بالكامل بدون نت بعد تنزيل المنطقة هنا.",
+            "حمّل منطقة كشتتك مسبقاً لتعمل بسلاسة كاملة مع 10,600+ معلم بري سعودي عند انقطاع الشبكة.",
             color = SayTextSecondary,
             fontSize = 13.sp
         )
 
+        // Download type selector: Vector desert themes vs Satellite imagery
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                onClick = { includeSatellite = false },
+                shape = RoundedCornerShape(12.dp),
+                color = if (!includeSatellite) SayAccent.copy(alpha = 0.25f) else SayTileBg,
+                border = BorderStroke(if (!includeSatellite) 2.dp else 1.dp, if (!includeSatellite) SayAccent else Color.White.copy(alpha = 0.12f)),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("offline_mode_vector")
+            ) {
+                Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("🗺️ خرائط البر المتجهية", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("حجم خفيف جداً + أسماء", color = SayMuted, fontSize = 10.sp)
+                }
+            }
+            Surface(
+                onClick = { includeSatellite = true },
+                shape = RoundedCornerShape(12.dp),
+                color = if (includeSatellite) SayBlue.copy(alpha = 0.28f) else SayTileBg,
+                border = BorderStroke(if (includeSatellite) 2.dp else 1.dp, if (includeSatellite) SayBlue else Color.White.copy(alpha = 0.12f)),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("offline_mode_sat")
+            ) {
+                Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("🛰️ صور الأقمار (ستلايت)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("وضوح عالي للرمال والشعبان", color = SayMuted, fontSize = 10.sp)
+                }
+            }
+        }
+
         if (downloading) {
-            Surface(shape = RoundedCornerShape(16.dp), color = SayTileBg) {
+            Surface(shape = RoundedCornerShape(16.dp), color = SayTileBg, border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.4f))) {
                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(statusText, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(statusText, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     LinearProgressIndicator(
                         progress = { progress },
                         color = SayAccent,
                         modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
                     )
                     if (progress >= 1f || statusText.contains("خطأ") || statusText.contains("تجاوز")) {
-                        Button(onClick = onDone, colors = ButtonDefaults.buttonColors(containerColor = SayGreen)) {
-                            Text("إغلاق", color = Color.White)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    downloading = false
+                                    reloadSaved()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SayGreen)
+                            ) {
+                                Text("تم — تحديث القائمة", color = Color.White)
+                            }
+                            OutlinedButton(onClick = onDone) {
+                                Text("إغلاق", color = Color.White)
+                            }
                         }
                     }
                 }
@@ -881,21 +988,26 @@ fun OfflinePickerSheetContent(vm: SayaratiViewModel, onDone: () -> Unit) {
                 val bounds = p.bounds ?: vm.mapController.visibleBounds()
                     ?: LatLngBounds.from(25.1, 47.1, 24.3, 46.2)
                 val est = estimateTiles(bounds, p.minZ.toInt(), p.maxZ.toInt())
+                val estMb = if (includeSatellite) (est * 0.025) else (est * 0.008)
                 Surface(
                     onClick = {
                         downloading = true
                         progress = 0f
-                        statusText = "جاري تجهيز التنزيل (${p.name})…"
+                        val kindLabel = if (includeSatellite) "ستلايت" else "خريطة البر"
+                        statusText = "جاري تجهيز التنزيل (${p.name} • $kindLabel)…"
+                        val styleUri = MapStyleEngine.prepareOfflineStyleUri(includeSatellite)
                         vm.mapController.downloadOfflineRegion(
                             context = context,
                             name = p.name,
+                            kind = kindLabel,
                             bounds = bounds,
-                            styleUrl = cfg.offlineUrl,
+                            styleUrl = styleUri,
                             minZoom = p.minZ,
                             maxZoom = p.maxZ
                         ) { pct, msg ->
                             progress = pct
                             statusText = msg
+                            if (pct >= 1f) reloadSaved()
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
@@ -907,11 +1019,58 @@ fun OfflinePickerSheetContent(vm: SayaratiViewModel, onDone: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(p.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(p.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             Text(p.sub, color = SayMuted, fontSize = 12.sp)
-                            Text("تقدير القطع: ~$est قطعة", color = SayAccent, fontSize = 12.sp)
+                            Text(
+                                "التقدير: ~$est قطعة (~${"%.1f".format(Locale.US, estMb.coerceAtLeast(0.5))} م.ب)",
+                                color = SayAccent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                         Icon(Icons.Filled.CloudDownload, contentDescription = "تنزيل", tint = SayAccent)
+                    }
+                }
+            }
+        }
+
+        if (savedRegions.isNotEmpty()) {
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+            Text("المناطق المحفوظة على جهازك (${savedRegions.size})", color = SayGreen, fontSize = 14.sp, fontWeight = FontWeight.Black)
+            savedRegions.forEach { reg ->
+                val mb = reg.sizeBytes / (1024.0 * 1024.0)
+                Surface(
+                    onClick = {
+                        vm.pauseFollow()
+                        vm.mapController.goTo(reg.centerLat, reg.centerLng, 11.5)
+                        onDone()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = SayTileBg,
+                    border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(reg.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${reg.kind} • ${"%.1f".format(Locale.US, mb)} ميجابايت • ${if (reg.isComplete) "جاهزة بدون نت ✅" else "غير مكتملة"}",
+                                color = SayTextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        IconButton(onClick = {
+                            vm.mapController.deleteOfflineRegion(reg.region) { ok ->
+                                if (ok) {
+                                    vm.emitToast("تم حذف المنطقة المحفوظة")
+                                    reloadSaved()
+                                }
+                            }
+                        }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "حذف المنطقة", tint = Color(0xFFF87171))
+                        }
                     }
                 }
             }

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
@@ -62,10 +63,13 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
@@ -97,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.data.LocationLinkParser
 import com.example.sayarati.model.AppMode
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.GeoMath
@@ -118,6 +123,8 @@ import com.example.sayarati.ui.components.StatusLine
 import com.example.sayarati.ui.components.ZoomButtons
 import com.example.sayarati.ui.map.SayMapView
 import com.example.sayarati.ui.sheets.AboutDialog
+import com.example.sayarati.ui.sheets.ConvoySheetContent
+import com.example.sayarati.ui.sheets.DesertGuideSheetContent
 import com.example.sayarati.ui.sheets.GnssSheetContent
 import com.example.sayarati.ui.sheets.GpsSourceDialog
 import com.example.sayarati.ui.sheets.LayersSheetContent
@@ -132,6 +139,7 @@ import com.example.sayarati.ui.sheets.SearchSheetContent
 import com.example.sayarati.ui.sheets.SpeedLimitDialog
 import com.example.sayarati.ui.sheets.TabsSheetContent
 import com.example.sayarati.ui.sheets.TripHistorySheetContent
+import com.example.sayarati.ui.sheets.VoiceAlertsSheetContent
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBg
 import com.example.sayarati.ui.theme.SayBlue
@@ -142,7 +150,7 @@ import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import java.util.Locale
 
 private enum class ActiveSheet {
-    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH
+    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -165,6 +173,8 @@ fun MainMapScreen(
     val carStatus by CarTrackingService.status.collectAsState()
     val phoneState by vm.phone.collectAsState()
     val userPos by vm.userPos.collectAsState()
+    val convoyState by vm.convoy.collectAsState()
+    val incomingPlace by vm.incomingPlace.collectAsState()
     val previewTrip by vm.previewTrip.collectAsState()
     val phoneRecording by vm.phoneRecording.collectAsState()
     val awakeAlways by AppPrefs.awakeAlways.collectAsState()
@@ -172,6 +182,7 @@ fun MainMapScreen(
 
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
+    var desertGuideTarget by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
     var statusExpanded by remember { mutableStateOf(false) }
 
     // Dialog states
@@ -181,10 +192,46 @@ fun MainMapScreen(
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
 
+    // Auto-open PlaceSheet when user opens a WhatsApp / Google Maps / geo: location link
+    LaunchedEffect(incomingPlace) {
+        val p = incomingPlace ?: return@LaunchedEffect
+        selectedPlace = p
+        sheet = ActiveSheet.PLACE
+        vm.consumeIncomingPlace()
+    }
+
     fun copyText(text: String, toast: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("sayarati", text))
         vm.emitToast(toast)
+    }
+
+    fun shareMyLocation() {
+        val origin = vm.currentUserOrigin()
+        val lat = origin?.first ?: camera.lat
+        val lng = origin?.second ?: camera.lng
+        val label = if (!isPhone) "موقع ${AppPrefs.carName}" else "موقعي الحالي"
+        val card = LocationLinkParser.buildShareCard(
+            title = label,
+            lat = lat,
+            lng = lng,
+            subtitle = if (origin != null) "مشاركة مباشرة من تطبيق سيارتي" else "الموقع المحدد على الخريطة"
+        )
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, card)
+        }
+        runCatching { context.startActivity(Intent.createChooser(sendIntent, "مشاركة موقعي")) }
+            .onFailure { copyText(card, "تم نسخ بطاقة الموقع ✅") }
+    }
+
+    fun openDesertGuideAtCurrent() {
+        val origin = vm.currentUserOrigin()
+        val lat = origin?.first ?: camera.lat
+        val lng = origin?.second ?: camera.lng
+        val label = if (origin != null) "موقعك الحالي" else "مركز الخريطة الحالية"
+        desertGuideTarget = Triple(lat, lng, label)
+        sheet = ActiveSheet.DESERT_GUIDE
     }
 
     fun launchEmergencySms(phoneOverride: String = AppPrefs.emergencyPhone.value) {
@@ -456,6 +503,17 @@ fun MainMapScreen(
                     tag = "side_find_car_btn"
                 )
             }
+            // Active Convoy quick-access side button when user is inside a Convoy group
+            if (convoyState.active) {
+                SideBtn(
+                    icon = Icons.Filled.Groups,
+                    contentDescription = "القافلة (${convoyState.members.size})",
+                    active = true,
+                    compact = isCompact,
+                    onClick = { sheet = ActiveSheet.CONVOY },
+                    tag = "side_convoy_btn"
+                )
+            }
             if (!isCompact) {
                 SideBtn(Icons.Filled.Search, "بحث", { sheet = ActiveSheet.SEARCH }, compact = false, tag = "side_search_btn")
             }
@@ -524,9 +582,13 @@ fun MainMapScreen(
                     isCompact = isCompactScreen,
                     phoneRecording = phoneRecording,
                     backMode = backMode,
+                    convoyActive = convoyState.active,
+                    convoyCount = convoyState.members.size,
                     onNewTrip = { vm.startNewTrip(); sheet = ActiveSheet.NONE },
                     onTogglePhoneRecord = { vm.togglePhoneRecording(); sheet = ActiveSheet.NONE },
                     onOpenHistory = { sheet = ActiveSheet.HISTORY },
+                    onOpenConvoy = { sheet = ActiveSheet.CONVOY },
+                    onShareLocation = { sheet = ActiveSheet.NONE; shareMyLocation() },
                     onOpenMesh = { sheet = ActiveSheet.MESH },
                     onToggleBack = { vm.toggleBackMode(); sheet = ActiveSheet.NONE },
                     onSavePin = { sheet = ActiveSheet.NONE; openPinAtCurrent() },
@@ -545,6 +607,9 @@ fun MainMapScreen(
                 )
                 ActiveSheet.WILD -> WildMenuSheet(
                     isCompact = isCompactScreen,
+                    convoyActive = convoyState.active,
+                    onDesertGuide = { openDesertGuideAtCurrent() },
+                    onConvoy = { sheet = ActiveSheet.CONVOY },
                     onNearestTower = { vm.findNearestTower(); sheet = ActiveSheet.NONE },
                     onGnss = { sheet = ActiveSheet.GNSS },
                     onOffline = { sheet = ActiveSheet.OFFLINE },
@@ -556,6 +621,8 @@ fun MainMapScreen(
                     isCompact = isCompactScreen,
                     paired = phoneState.paired,
                     awakeAlways = awakeAlways,
+                    onVoiceAlerts = { sheet = ActiveSheet.VOICE_ALERTS },
+                    onShareLocation = { sheet = ActiveSheet.NONE; shareMyLocation() },
                     onPair = {
                         sheet = ActiveSheet.NONE
                         if (isPhone) onOpenQrScanner() else showQrDialog = true
@@ -606,9 +673,41 @@ fun MainMapScreen(
                             sheet = ActiveSheet.NONE
                             pinDraft = Triple(p.lat, p.lng, if (p.name == "موقع محدد") "" else p.name)
                         },
+                        onOpenDesertGuide = {
+                            desertGuideTarget = Triple(p.lat, p.lng, p.name)
+                            sheet = ActiveSheet.DESERT_GUIDE
+                        },
                         onCopyCoords = { copyText(it, "تم نسخ الإحداثية ✅") }
                     )
                 }
+                ActiveSheet.CONVOY -> ConvoySheetContent(
+                    vm = vm,
+                    onCopyCode = { copyText(it, "تم نسخ رمز القافلة ✅") },
+                    onJumpToMember = { m ->
+                        sheet = ActiveSheet.NONE
+                        vm.pauseFollow()
+                        vm.mapController.goTo(m.lat, m.lng, 16.0)
+                    },
+                    onNavigateToMember = { m ->
+                        sheet = ActiveSheet.NONE
+                        vm.startNavigation(m.lat, m.lng, m.displayName)
+                    }
+                )
+                ActiveSheet.DESERT_GUIDE -> {
+                    val target = desertGuideTarget ?: Triple(camera.lat, camera.lng, "موقعك الحالي")
+                    DesertGuideSheetContent(
+                        lat = target.first,
+                        lng = target.second,
+                        locationLabel = target.third
+                    )
+                }
+                ActiveSheet.VOICE_ALERTS -> VoiceAlertsSheetContent(
+                    speedLimitFallback = speed.fallback,
+                    onEditSpeedLimit = {
+                        sheet = ActiveSheet.NONE
+                        showSpeedDialog = true
+                    }
+                )
                 ActiveSheet.LOOK -> LookSheetContent(vm = vm)
                 ActiveSheet.TABS -> TabsSheetContent(phone = isPhone, vm = vm)
                 ActiveSheet.GNSS -> GnssSheetContent(vm = vm)
@@ -994,15 +1093,29 @@ private fun TripMenuSheet(
     isCompact: Boolean,
     phoneRecording: Boolean,
     backMode: Boolean,
+    convoyActive: Boolean,
+    convoyCount: Int,
     onNewTrip: () -> Unit,
     onTogglePhoneRecord: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenConvoy: () -> Unit,
+    onShareLocation: () -> Unit,
     onOpenMesh: () -> Unit,
     onToggleBack: () -> Unit,
     onSavePin: () -> Unit,
     onOpenPins: () -> Unit
 ) {
     val tiles = buildList {
+        add(
+            MenuTileSpec(
+                Icons.Filled.Groups,
+                "القافلة والكشتة",
+                if (convoyActive) "نشطة ($convoyCount أعضاء)" else "تابع سيارات الرحلة معاً",
+                active = convoyActive,
+                activeColor = SayGreen,
+                onClick = onOpenConvoy
+            )
+        )
         add(MenuTileSpec(Icons.Filled.History, "سجل الرحلات", "وين راحت ووين جت", activeColor = SayBlue, onClick = onOpenHistory))
         add(MenuTileSpec(Icons.Filled.PlayArrow, "طلعة جديدة", "تصفير وتسجيل مسار", onClick = onNewTrip))
         if (isPhone) {
@@ -1017,7 +1130,8 @@ private fun TripMenuSheet(
                 )
             )
         }
-        add(MenuTileSpec(Icons.AutoMirrored.Filled.Undo, "رجّعني للبداية", if (backMode) "شغال الآن" else "سهم لنقطة البداية", active = backMode, activeColor = SayGreen, onClick = onToggleBack))
+        add(MenuTileSpec(Icons.AutoMirrored.Filled.Undo, "رجّعني للبداية", if (backMode) "شغال + تنبيه انحراف" else "سهم وتنبيه صوتي للعودة", active = backMode, activeColor = SayGreen, onClick = onToggleBack))
+        add(MenuTileSpec(Icons.Filled.Share, "مشاركة موقعي", "بطاقة إحداثية للواتساب", activeColor = SayBlue, onClick = onShareLocation))
         add(MenuTileSpec(Icons.Filled.AddLocationAlt, "ثبّت موقعي", "احفظ كشتة هنا", onClick = onSavePin))
         add(MenuTileSpec(Icons.Filled.Bookmark, "كشتاتي", "مواقعي المتزامنة", onClick = onOpenPins))
         add(MenuTileSpec(Icons.Filled.Hub, "شبكة الأمان / SMS", "مثل AirTag بدون نت", activeColor = Color(0xFF8B5CF6), onClick = onOpenMesh))
@@ -1039,6 +1153,9 @@ private fun TripMenuSheet(
 @Composable
 private fun WildMenuSheet(
     isCompact: Boolean,
+    convoyActive: Boolean,
+    onDesertGuide: () -> Unit,
+    onConvoy: () -> Unit,
     onNearestTower: () -> Unit,
     onGnss: () -> Unit,
     onOffline: () -> Unit,
@@ -1046,8 +1163,10 @@ private fun WildMenuSheet(
     onLayers: () -> Unit
 ) {
     val tiles = listOf(
+        MenuTileSpec(Icons.Filled.WbSunny, "الطقس والقبلة", "رياح، مطر، صلاة، قبلة", active = true, activeColor = SayAccent, onClick = onDesertGuide),
+        MenuTileSpec(Icons.Filled.Groups, "القافلة الجماعية", if (convoyActive) "مفعّلة الآن" else "مواقع وتنبيهات الرحلة", active = convoyActive, activeColor = SayGreen, onClick = onConvoy),
+        MenuTileSpec(Icons.Filled.CloudDownload, "خرائط بدون نت", "تحميل بر وستلايت مسبقاً", onClick = onOffline),
         MenuTileSpec(Icons.Filled.Layers, "خرائط البر", "الصحراء، رحال، رادار المطر", onClick = onLayers),
-        MenuTileSpec(Icons.Filled.CloudDownload, "خرائط بدون نت", "تنزيل منطقة للبر", onClick = onOffline),
         MenuTileSpec(Icons.Filled.CellTower, "أقرب برج شبكة", "اتجاه ومسافة البرج", onClick = onNearestTower),
         MenuTileSpec(Icons.Filled.SatelliteAlt, "الأقمار الصناعية", "دقة وإشارة GNSS", onClick = onGnss),
         MenuTileSpec(Icons.Filled.Bookmark, "كشتاتي", "مواقعي المحفوظة", onClick = onPins)
@@ -1072,6 +1191,8 @@ private fun MoreMenuSheet(
     isCompact: Boolean,
     paired: Boolean,
     awakeAlways: Boolean,
+    onVoiceAlerts: () -> Unit,
+    onShareLocation: () -> Unit,
     onPair: () -> Unit,
     onUnpair: () -> Unit,
     onMesh: () -> Unit,
@@ -1086,10 +1207,28 @@ private fun MoreMenuSheet(
     val tiles = buildList {
         add(
             MenuTileSpec(
+                Icons.Filled.RecordVoiceOver,
+                "الصوت والتنبيهات",
+                "انحراف البر، السرعة، القافلة",
+                active = true,
+                activeColor = SayAccent,
+                onClick = onVoiceAlerts
+            )
+        )
+        add(
+            MenuTileSpec(
+                Icons.Filled.Share,
+                "مشاركة موقعي",
+                "بطاقة مرتبة للواتساب",
+                activeColor = SayBlue,
+                onClick = onShareLocation
+            )
+        )
+        add(
+            MenuTileSpec(
                 Icons.Filled.Hub,
                 "شبكة الأمان / SMS",
                 "AirTag مجاني + طوارئ SMS",
-                active = true,
                 activeColor = Color(0xFF8B5CF6),
                 onClick = onMesh
             )

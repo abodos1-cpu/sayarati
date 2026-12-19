@@ -3,6 +3,7 @@ package com.example.sayarati.ui.viewmodel
 import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
@@ -17,9 +18,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.CloudClient
+import com.example.sayarati.data.ConvoyMemberDoc
 import com.example.sayarati.data.FileStore
 import com.example.sayarati.data.GeoAndRouting
 import com.example.sayarati.data.Keys
+import com.example.sayarati.data.LocationLinkParser
 import com.example.sayarati.data.MajorPoisRepo
 import com.example.sayarati.data.MapConfigState
 import com.example.sayarati.data.MapStyleEngine
@@ -49,7 +52,9 @@ import com.example.sayarati.service.GnssMonitor
 import com.example.sayarati.service.GnssState
 import com.example.sayarati.service.MeshBeaconHit
 import com.example.sayarati.service.VoiceEngine
+import com.example.sayarati.ui.map.ConvoyMapPin
 import com.example.sayarati.ui.map.SayMapController
+import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
@@ -127,6 +132,17 @@ data class PhoneUiState(
         }
 }
 
+data class ConvoyUiState(
+    val active: Boolean = false,
+    val code: String = "",
+    val roomName: String = "",
+    val myStatus: String = "ok",
+    val myNote: String = "",
+    val members: List<ConvoyMemberDoc> = emptyList(),
+    val busy: Boolean = false,
+    val error: String? = null
+)
+
 class SayaratiViewModel(
     application: Application,
     private val fsRepo: SayaratiFirestoreRepository,
@@ -179,6 +195,12 @@ class SayaratiViewModel(
     private val _userPos = MutableStateFlow<Pt?>(null)
     val userPos: StateFlow<Pt?> = _userPos.asStateFlow()
 
+    private val _convoy = MutableStateFlow(ConvoyUiState())
+    val convoy: StateFlow<ConvoyUiState> = _convoy.asStateFlow()
+
+    private val _incomingPlace = MutableStateFlow<Place?>(null)
+    val incomingPlace: StateFlow<Place?> = _incomingPlace.asStateFlow()
+
     val gnssState: StateFlow<GnssState> = gnssMonitor.state
     val mapConfig: StateFlow<MapConfigState> = MapStyleEngine.config
 
@@ -194,6 +216,14 @@ class SayaratiViewModel(
     private var phoneHybridJob: Job? = null
     private var carLoopJob: Job? = null
     private var btScanTimeoutJob: Job? = null
+    private var convoyRoomJob: Job? = null
+    private var convoyMembersJob: Job? = null
+    private var lastConvoyPushAt = 0L
+    private var lastConvoyLat = 0.0
+    private var lastConvoyLng = 0.0
+    private val lastConvoyAlertMap = ConcurrentHashMap<String, String>()
+    private var lastOffTrailAlertAt = 0L
+    private var announcedBackArrival = false
     private var phoneCloud: CloudClient? = null
     private var phoneFirstCentered = false
     private var lastStyleKey = ""
@@ -248,7 +278,12 @@ class SayaratiViewModel(
         // Restore Phone pairing if saved
         AppPrefs.pairJson?.let { applyPairJson(it, silent = true) }
         // Start live Firestore sync scoped to authenticated user
-        if (currentUid.isNotBlank()) startFirestoreObservers()
+        if (currentUid.isNotBlank()) {
+            startFirestoreObservers()
+            AppPrefs.activeConvoyCode?.takeIf { it.length == 6 }?.let { savedCode ->
+                attachConvoyListeners(savedCode, "")
+            }
+        }
     }
 
     private fun rebuildTrips() {
@@ -501,6 +536,8 @@ class SayaratiViewModel(
             mapController.goTo(lat, lng, 15.0)
         }
         if (_nav.value.active) updateNavProgress(lat, lng, src.acc)
+        checkOffTrailReturnAlert(lat, lng)
+        maybePublishConvoyFix(lat, lng, src.spd, src.hdg)
         mapController.followUpdate(
             mode = _followMode.value,
             lat = lat,
@@ -579,10 +616,266 @@ class SayaratiViewModel(
     fun toggleBackMode() {
         val next = !_backMode.value
         _backMode.value = next
+        announcedBackArrival = false
+        lastOffTrailAlertAt = 0L
         mapController.updateStart(if (next) _tripStart.value else null)
         if (next && _tripStart.value == null) {
             emitToast("ما فيه مسار مسجل للحين — ابدأ طلعة جديدة أو امشِ شوي وبيتسجل تلقائياً")
+        } else if (next) {
+            VoiceEngine.say("تم تفعيل وضع العودة للبداية، سأنبهك إذا ابتعدت عن أثرك")
         }
+    }
+
+    private fun checkOffTrailReturnAlert(lat: Double, lng: Double) {
+        if (!_backMode.value) return
+        val pts = _trail.value
+        val start = _tripStart.value ?: return
+        val toStart = GeoMath.meters(lat, lng, start.lat, start.lng)
+        if (toStart <= 40.0 && !announcedBackArrival) {
+            announcedBackArrival = true
+            emitToast("🏁 وصلت إلى نقطة البداية بحمد الله ✅")
+            if (VoiceEngine.offTrailAlert.value) {
+                VoiceEngine.say("وصلت إلى نقطة البداية بحمد الله", urgent = true)
+            }
+            return
+        }
+        if (pts.size < 2 || !VoiceEngine.offTrailAlert.value) return
+        val now = System.currentTimeMillis()
+        if (now - lastOffTrailAlertAt < 25_000L) return
+
+        var minDist = Double.POSITIVE_INFINITY
+        var nearestPt = start
+        for (i in 0 until pts.size - 1) {
+            val a = pts[i]
+            val b = pts[i + 1]
+            val d = GeoMath.segDist(lat, lng, a.lat to a.lng, b.lat to b.lng)
+            if (d < minDist) {
+                minDist = d
+                nearestPt = a
+            }
+        }
+        if (minDist > 120.0) {
+            lastOffTrailAlertAt = now
+            val bearingToTrail = GeoMath.bearing(lat, lng, nearestPt.lat, nearestPt.lng)
+            val dir = GeoMath.dirName(bearingToTrail)
+            val distArabic = VoiceEngine.formatArabicDistance(minDist)
+            emitToast("⚠️ ابتعدت عن مسار العودة (${GeoMath.fmtDist(minDist)}) — اتجه $dir")
+            VoiceEngine.say("انتبه، ابتعدت عن مسار العودة مسافة $distArabic، اتجه نحو $dir", urgent = true)
+        }
+    }
+
+    // ---- Convoy / Kashta Groups (ميزة القافلة ومجموعات الكشتة) ----
+    private fun generateConvoyCode(): String {
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val rnd = SecureRandom()
+        return buildString(6) { repeat(6) { append(chars[rnd.nextInt(chars.length)]) } }
+    }
+
+    fun createConvoy(roomName: String, displayName: String) {
+        if (currentUid.isBlank()) {
+            emitToast("سجّل الدخول بحساب Google لاستخدام ميزة القافلة")
+            return
+        }
+        val cleanDisplay = displayName.trim().ifEmpty { AppPrefs.carName }.take(40)
+        AppPrefs.convoyDisplayName = cleanDisplay
+        val cleanRoom = roomName.trim().ifEmpty { "قافلة كشتة" }.take(60)
+        viewModelScope.launch {
+            _convoy.value = _convoy.value.copy(busy = true, error = null)
+            val code = generateConvoyCode()
+            val res = fsRepo.createConvoy(code, cleanRoom)
+            res.onSuccess { room ->
+                AppPrefs.activeConvoyCode = room.code
+                attachConvoyListeners(room.code, room.name)
+                pushConvoyMemberNow(forceStatus = "ok", forceNote = "")
+                emitToast("تم إنشاء القافلة ✅ الرمز: ${room.code}")
+            }.onFailure { err ->
+                _convoy.value = _convoy.value.copy(busy = false, error = err.message ?: "تعذّر إنشاء القافلة")
+            }
+        }
+    }
+
+    fun joinConvoy(rawCode: String, displayName: String) {
+        if (currentUid.isBlank()) {
+            emitToast("سجّل الدخول بحساب Google للانضمام إلى القافلة")
+            return
+        }
+        val cleanDisplay = displayName.trim().ifEmpty { AppPrefs.carName }.take(40)
+        AppPrefs.convoyDisplayName = cleanDisplay
+        val norm = fsRepo.normalizeConvoyCode(rawCode)
+        if (norm.length != 6) {
+            _convoy.value = _convoy.value.copy(error = "أدخل رمز القافلة المكون من 6 أحرف وأرقام")
+            return
+        }
+        viewModelScope.launch {
+            _convoy.value = _convoy.value.copy(busy = true, error = null)
+            val res = fsRepo.joinConvoy(norm)
+            res.onSuccess { room ->
+                AppPrefs.activeConvoyCode = room.code
+                attachConvoyListeners(room.code, room.name)
+                pushConvoyMemberNow(forceStatus = "ok", forceNote = "")
+                emitToast("تم الانضمام لقافلة «${room.name}» ✅")
+            }.onFailure { err ->
+                _convoy.value = _convoy.value.copy(busy = false, error = err.message ?: "تعذّر الانضمام للقافلة")
+            }
+        }
+    }
+
+    fun leaveConvoy() {
+        val code = _convoy.value.code
+        convoyRoomJob?.cancel(); convoyRoomJob = null
+        convoyMembersJob?.cancel(); convoyMembersJob = null
+        lastConvoyAlertMap.clear()
+        AppPrefs.activeConvoyCode = null
+        _convoy.value = ConvoyUiState()
+        mapController.updateConvoyMembers(emptyList())
+        if (code.length == 6 && currentUid.isNotBlank()) {
+            viewModelScope.launch { fsRepo.leaveConvoy(code) }
+        }
+        emitToast("تمت مغادرة القافلة")
+    }
+
+    fun sendConvoyStatus(status: String, note: String) {
+        if (!_convoy.value.active) return
+        _convoy.value = _convoy.value.copy(myStatus = status, myNote = note.trim().take(80))
+        pushConvoyMemberNow(forceStatus = status, forceNote = note.trim().take(80))
+        val msg = when (status) {
+            "stuck" -> "🆘 تم إرسال تنبيه غراز / طلب فزعة للقافلة!"
+            "stop" -> "🛑 تم إرسال إشعار التوقف للقافلة"
+            "gather" -> "⛺ تم إرسال موقع التجمع للقافلة"
+            else -> "✅ تم تحديث حالتك في القافلة"
+        }
+        emitToast(msg)
+    }
+
+    private fun attachConvoyListeners(code: String, initialName: String) {
+        convoyRoomJob?.cancel()
+        convoyMembersJob?.cancel()
+        lastConvoyAlertMap.clear()
+        _convoy.value = _convoy.value.copy(
+            active = true,
+            code = code,
+            roomName = initialName.ifBlank { "قافلة $code" },
+            busy = false,
+            error = null
+        )
+        convoyRoomJob = viewModelScope.launch {
+            fsRepo.observeConvoyRoom(code)
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                }
+                .collect { room ->
+                    if (room != null) {
+                        _convoy.value = _convoy.value.copy(roomName = room.name.ifBlank { "قافلة $code" })
+                    }
+                }
+        }
+        convoyMembersJob = viewModelScope.launch {
+            fsRepo.observeConvoyMembers(code)
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                }
+                .collect { members ->
+                    _convoy.value = _convoy.value.copy(members = members)
+                    val pins = members
+                        .filter { it.lat != 0.0 || it.lng != 0.0 }
+                        .map { ConvoyMapPin(it.uid, it.displayName, it.lat, it.lng, it.status) }
+                    mapController.updateConvoyMembers(pins)
+
+                    // Trigger Arabic voice alert when another member sends an SOS / stop / gather alert
+                    for (m in members) {
+                        if (m.uid == currentUid) continue
+                        val sig = "${m.status}_${m.statusNote}_${m.recordedAt / 60_000L}"
+                        val prev = lastConvoyAlertMap.put(m.uid, sig)
+                        if (prev != null && prev != sig && m.status != "ok") {
+                            val spoken = when (m.status) {
+                                "stuck" -> "تنبيه عاجل من القافلة، ${m.displayName} يطلب فزعة غراز"
+                                "stop" -> "تنبيه من القافلة، ${m.displayName} متوقف الآن"
+                                "gather" -> "تنبيه من القافلة، ${m.displayName} يدعو للتجمع عند موقعه"
+                                else -> null
+                            }
+                            if (spoken != null) {
+                                emitToast("🚙 $spoken")
+                                if (VoiceEngine.convoyAlert.value) {
+                                    VoiceEngine.say(spoken, urgent = m.status == "stuck")
+                                }
+                            }
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun maybePublishConvoyFix(lat: Double, lng: Double, spd: Int, hdg: Int) {
+        val st = _convoy.value
+        if (!st.active || st.code.length != 6 || currentUid.isBlank()) return
+        val now = System.currentTimeMillis()
+        val moved = if (lastConvoyLat == 0.0) 999.0 else GeoMath.meters(lat, lng, lastConvoyLat, lastConvoyLng)
+        if (now - lastConvoyPushAt < 10_000L && moved < 25.0) return
+        lastConvoyPushAt = now
+        lastConvoyLat = lat
+        lastConvoyLng = lng
+        val display = AppPrefs.convoyDisplayName.ifBlank { AppPrefs.carName }
+        viewModelScope.launch(Dispatchers.IO) {
+            fsRepo.upsertConvoyMember(
+                code = st.code,
+                displayName = display,
+                lat = lat,
+                lng = lng,
+                spd = spd,
+                hdg = hdg,
+                status = st.myStatus,
+                statusNote = st.myNote,
+                recordedAt = now
+            )
+        }
+    }
+
+    private fun pushConvoyMemberNow(forceStatus: String, forceNote: String) {
+        val st = _convoy.value
+        if (!st.active || st.code.length != 6 || currentUid.isBlank()) return
+        val origin = currentUserOrigin()
+        val lat = origin?.first ?: mapController.camera.value.lat
+        val lng = origin?.second ?: mapController.camera.value.lng
+        val now = System.currentTimeMillis()
+        lastConvoyPushAt = now
+        lastConvoyLat = lat
+        lastConvoyLng = lng
+        val display = AppPrefs.convoyDisplayName.ifBlank { AppPrefs.carName }
+        viewModelScope.launch(Dispatchers.IO) {
+            fsRepo.upsertConvoyMember(
+                code = st.code,
+                displayName = display,
+                lat = lat,
+                lng = lng,
+                spd = _speed.value.speed,
+                hdg = -1,
+                status = forceStatus,
+                statusNote = forceNote,
+                recordedAt = now
+            )
+        }
+    }
+
+    // ---- Incoming WhatsApp / Google Maps / Geo Deep Link Handler ----
+    fun handleIncomingLocationIntent(intent: Intent) {
+        viewModelScope.launch {
+            val place = LocationLinkParser.parseIntent(intent)
+            if (place == null) {
+                emitToast("ما قدرنا نستخرج إحداثية صالحة من الرابط")
+                return@launch
+            }
+            pauseFollow()
+            mapController.updatePicked(place.lat, place.lng)
+            mapController.goTo(place.lat, place.lng, 16.0)
+            _incomingPlace.value = place
+            emitToast("📍 تم فتح الموقع: ${place.name}")
+        }
+    }
+
+    fun consumeIncomingPlace() {
+        _incomingPlace.value = null
     }
 
     // ---- Phone Mode 4-Channel Hybrid Tracking (Net + Direct BLE + Community Mesh + SMS) ----
@@ -783,6 +1076,8 @@ class SayaratiViewModel(
                 if (_nav.value.active) {
                     updateNavProgress(loc.latitude, loc.longitude, loc.accuracy.roundToInt())
                 }
+                checkOffTrailReturnAlert(loc.latitude, loc.longitude)
+                maybePublishConvoyFix(loc.latitude, loc.longitude, spdKmh, hdg)
                 if (AppPrefs.mode.value == AppMode.PHONE) {
                     mapController.followUpdate(
                         mode = _followMode.value,
@@ -1545,13 +1840,18 @@ class SayaratiViewModel(
             }
         }
         val arrived = remaining < 40.0
-        if (arrived && !st.arrived) VoiceEngine.say("وصلت إلى وجهتك")
+        if (arrived && !st.arrived) VoiceEngine.say("وصلت إلى وجهتك بحمد الله", urgent = true)
         if (nextStep != null && !arrived) {
-            for (th in listOf(1000, 300, 80)) {
-                if (toNext <= th && toNext > th * 0.4) {
+            for (th in listOf(2000, 1000, 500, 200, 60)) {
+                if (toNext <= th && toNext > th * 0.45) {
                     val key = "${nextStep.vi}_$th"
                     if (spokenKeys.add(key)) {
-                        VoiceEngine.say(if (th == 80) nextStep.text else "بعد ${if (th == 1000) "كيلو" else "$th متر"}، ${nextStep.text}")
+                        val phrase = if (th == 60) {
+                            nextStep.text
+                        } else {
+                            "بعد ${VoiceEngine.formatArabicDistance(th.toDouble())}، ${nextStep.text}"
+                        }
+                        VoiceEngine.say(phrase, urgent = th <= 200)
                     }
                     break
                 }
@@ -1565,11 +1865,13 @@ class SayaratiViewModel(
         val now = System.currentTimeMillis()
         if (now - lastRerouteAt < 15_000L) return
         lastRerouteAt = now
+        VoiceEngine.say("جاري إعادة حساب المسار")
         viewModelScope.launch {
             val r = GeoAndRouting.route(lat, lng, dest.lat, dest.lng) ?: return@launch
             if (!_nav.value.active) return@launch
             val extended = extendOffroadEnd(r, dest)
             navIdx = 0
+            spokenKeys.clear()
             _nav.value = _nav.value.copy(route = extended, offRoute = false)
             mapController.updateRoute(extended.pts)
             updateNavProgress(lat, lng, 0)
@@ -1607,15 +1909,18 @@ class SayaratiViewModel(
                 cid = "${c.first},${c.second}"
             }
         }
-        if (nearestCam != null && cid != null && kmh > 20 && warnedCams.add(cid)) {
-            VoiceEngine.say("انتبه، كاميرا مراقبة السرعة أمامك بعد ${(nearestCam / 50.0).roundToInt() * 50} متر")
+        if (nearestCam != null && cid != null && kmh > 20 && warnedCams.add(cid) && VoiceEngine.speedAlert.value) {
+            VoiceEngine.say("انتبه، كاميرا مراقبة السرعة أمامك بعد ${VoiceEngine.formatArabicDistance(nearestCam)}", urgent = true)
         }
         val cur = _speed.value
         val lim = cur.limit ?: cur.fallback
         val over = kmh > lim + (if (cur.limit != null) 3 else 0)
-        if (over && now - lastSpeedAlertAt > 12_000L) {
+        if (over && now - lastSpeedAlertAt > 12_000L && VoiceEngine.speedAlert.value) {
             lastSpeedAlertAt = now
-            VoiceEngine.say(if (cur.limit != null) "انتبه، تجاوزت السرعة المسموحة ${cur.limit}" else "انتبه، سرعتك عالية")
+            VoiceEngine.say(
+                if (cur.limit != null) "انتبه، تجاوزت السرعة المسموحة ${cur.limit}" else "انتبه، سرعتك تجاوزت الحد المحدد ${cur.fallback}",
+                urgent = true
+            )
         }
         _speed.value = cur.copy(speed = kmh, over = over, camDist = nearestCam)
     }

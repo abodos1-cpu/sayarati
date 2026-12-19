@@ -1,0 +1,391 @@
+package com.example.sayarati.ui.sheets
+
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.sayarati.data.DesertGuideEngine
+import com.example.sayarati.data.DesertWeather
+import com.example.sayarati.ui.theme.SayAccent
+import com.example.sayarati.ui.theme.SayBlue
+import com.example.sayarati.ui.theme.SayGreen
+import com.example.sayarati.ui.theme.SayMuted
+import com.example.sayarati.ui.theme.SayTextSecondary
+import com.example.sayarati.ui.theme.SayTileBg
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Composable
+fun DesertGuideSheetContent(
+    lat: Double,
+    lng: Double,
+    locationLabel: String
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val solar = remember(lat, lng) { DesertGuideEngine.computeSolarAndPrayer(lat, lng) }
+    var weather by remember(lat, lng) { mutableStateOf<DesertWeather?>(null) }
+    var loadingWeather by remember(lat, lng) { mutableStateOf(true) }
+    var deviceAzimuth by remember { mutableFloatStateOf(0f) }
+    var hasCompassSensor by remember { mutableStateOf(true) }
+
+    LaunchedEffect(lat, lng) {
+        loadingWeather = true
+        weather = DesertGuideEngine.fetchWeather(lat, lng)
+        loadingWeather = false
+    }
+
+    // Live hardware compass sensor for Qibla alignment
+    DisposableEffect(context) {
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val rotSensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val accelSensor = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val magSensor = sm?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+        val gravity = FloatArray(3)
+        val geomagnetic = FloatArray(3)
+        val rMat = FloatArray(9)
+        val orientation = FloatArray(3)
+
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                var deg: Float? = null
+                if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+                    SensorManager.getRotationMatrixFromVector(rMat, event.values)
+                    SensorManager.getOrientation(rMat, orientation)
+                    deg = Math.toDegrees(orientation[0].toDouble()).toFloat()
+                } else {
+                    if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+                        System.arraycopy(event.values, 0, gravity, 0, 3)
+                    } else if (event.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
+                        System.arraycopy(event.values, 0, geomagnetic, 0, 3)
+                    }
+                    if (SensorManager.getRotationMatrix(rMat, null, gravity, geomagnetic)) {
+                        SensorManager.getOrientation(rMat, orientation)
+                        deg = Math.toDegrees(orientation[0].toDouble()).toFloat()
+                    }
+                }
+                if (deg != null && !deg.isNaN()) {
+                    val norm = ((deg % 360f) + 360f) % 360f
+                    // Smooth low-pass filter handling wrap-around at 0/360
+                    val diff = ((norm - deviceAzimuth + 540f) % 360f) - 180f
+                    deviceAzimuth = ((deviceAzimuth + diff * 0.22f) % 360f + 360f) % 360f
+                }
+            }
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+
+        if (sm != null && rotSensor != null) {
+            sm.registerListener(listener, rotSensor, SensorManager.SENSOR_DELAY_UI)
+        } else if (sm != null && accelSensor != null && magSensor != null) {
+            sm.registerListener(listener, accelSensor, SensorManager.SENSOR_DELAY_UI)
+            sm.registerListener(listener, magSensor, SensorManager.SENSOR_DELAY_UI)
+        } else {
+            hasCompassSensor = false
+        }
+
+        onDispose {
+            runCatching { sm?.unregisterListener(listener) }
+        }
+    }
+
+    val qiblaRelDeg = ((solar.qiblaBearingDeg.toFloat() - deviceAzimuth + 540f) % 360f) - 180f
+    val aligned = hasCompassSensor && abs(qiblaRelDeg) <= 6f
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("دليل البر والطقس والقبلة", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+                Text(locationLabel, color = SayAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+            IconButton(
+                onClick = {
+                    scope.launch {
+                        loadingWeather = true
+                        weather = DesertGuideEngine.fetchWeather(lat, lng)
+                        loadingWeather = false
+                    }
+                },
+                modifier = Modifier.testTag("desert_guide_refresh_btn")
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = "تحديث الطقس", tint = Color.White)
+            }
+        }
+
+        // 1. Weather, Wind & Elevation Card
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = SayTileBg,
+            border = BorderStroke(1.dp, SayBlue.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (loadingWeather) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(color = SayAccent, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text("جاري جلب حالة الطقس والرياح…", color = SayTextSecondary, fontSize = 13.sp)
+                    }
+                } else if (weather == null) {
+                    Text(
+                        "تعذّر تحديث الطقس لعدم توفر الإنترنت — أوقات الصلاة والشروق والغروب والقبلة بالأسفل تعمل بدون نت بالكامل ✅",
+                        color = SayTextSecondary,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    val w = weather!!
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(w.icon, fontSize = 36.sp)
+                            Column {
+                                Text("${w.tempC}° م", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black)
+                                Text(w.description, color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("المحسوسة ${w.feelsLikeC}°", color = SayMuted, fontSize = 12.sp)
+                            Text("⛰️ الارتفاع ${w.elevationMeters} م", color = SayAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricMiniBox("💨 الرياح", "${w.windKmh} كم/س\n${w.windDirArabic}", Modifier.weight(1f))
+                        MetricMiniBox("🌧️ المطر", "${w.rainProbPct}%\n${if (w.rainMm > 0) "${w.rainMm} ملم" else "جاف"}", Modifier.weight(1f))
+                        MetricMiniBox("💧 الرطوبة", "${w.humidityPct}%\n${if (w.windKmh >= 35) "هواء قوي" else "مناسب"}", Modifier.weight(1f))
+                    }
+
+                    if (w.upcoming.isNotEmpty()) {
+                        Text("الساعات القادمة", color = SayMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            w.upcoming.forEach { slot ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFF0E1621),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(slot.hourLabel, color = SayMuted, fontSize = 11.sp)
+                                        Text(slot.icon, fontSize = 18.sp)
+                                        Text("${slot.tempC}°", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Text("🌧️ ${slot.rainProb}%", color = Color(0xFF93C5FD), fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Live Qibla Compass Card (100% Offline)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = SayTileBg,
+            border = BorderStroke(1.5.dp, if (aligned) SayGreen else SayAccent.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(modifier = Modifier.size(116.dp), contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val r = size.minDimension / 2f - 6f
+                        drawCircle(
+                            color = if (aligned) Color(0xFF10B981).copy(alpha = 0.16f) else Color(0xFF0B1220),
+                            radius = r
+                        )
+                        drawCircle(
+                            color = if (aligned) Color(0xFF22C55E) else Color.White.copy(alpha = 0.25f),
+                            radius = r,
+                            style = Stroke(width = 3f)
+                        )
+                        // North indicator tick
+                        rotate(degrees = -deviceAzimuth, pivot = Offset(cx, cy)) {
+                            drawLine(
+                                color = Color(0xFFEF4444),
+                                start = Offset(cx, cy - r + 4f),
+                                end = Offset(cx, cy - r + 16f),
+                                strokeWidth = 4f
+                            )
+                        }
+                        // Qibla needle pointing toward Kaaba relative to device heading
+                        val needleDeg = if (hasCompassSensor) qiblaRelDeg else solar.qiblaBearingDeg.toFloat()
+                        rotate(degrees = needleDeg, pivot = Offset(cx, cy)) {
+                            val arrow = Path().apply {
+                                moveTo(cx, cy - r + 12f)
+                                lineTo(cx - 10f, cy + 8f)
+                                lineTo(cx, cy)
+                                lineTo(cx + 10f, cy + 8f)
+                                close()
+                            }
+                            drawPath(arrow, color = if (aligned) Color(0xFF22C55E) else Color(0xFFF59E0B))
+                        }
+                        drawCircle(color = Color.White, radius = 5f)
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Filled.Explore, contentDescription = null, tint = if (aligned) SayGreen else SayAccent, modifier = Modifier.size(18.dp))
+                        Text("بوصلة القبلة (بدون نت)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                    }
+                    Text(
+                        "الاتجاه: ${solar.qiblaDirArabic} (${solar.qiblaBearingDeg.roundToInt()}°)",
+                        color = SayAccent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "المسافة إلى مكة: ${solar.distToMakkahKm} كم",
+                        color = SayTextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        when {
+                            !hasCompassSensor -> "جهازك لا يحتوي على مستشعر بوصلة — اتبع زاوية ${solar.qiblaBearingDeg.roundToInt()}° من الشمال"
+                            aligned -> "🕋 أنت متجه نحو القبلة تماماً ✅"
+                            else -> "وجّه الجوال بشكل مسطّح حتى يصبح السهم للأعلى باللون الأخضر"
+                        },
+                        color = if (aligned) SayGreen else SayMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (aligned) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+
+        // 3. Sunrise, Sunset & Umm al-Qura Prayer Times (100% Offline)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = SayTileBg,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Filled.WbSunny, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
+                    Text("مواقيت الصلاة والشمس (تقويم أم القرى)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                }
+                Text(solar.daylightHint, color = Color(0xFFFDE68A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+
+                val rows = listOf(
+                    listOf("الفجر" to solar.fajr, "الشروق" to solar.sunrise, "الظهر" to solar.dhuhr),
+                    listOf("العصر" to solar.asr, "المغرب" to solar.maghrib, "العشاء" to solar.isha)
+                )
+                rows.forEach { row ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { (name, time) ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF0E1621),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                                ) {
+                                    Text(name, color = SayMuted, fontSize = 11.sp)
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(time, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun MetricMiniBox(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF0E1621),
+        modifier = modifier
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+        ) {
+            Text(label, color = SayMuted, fontSize = 11.sp)
+            Spacer(Modifier.height(2.dp))
+            Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        }
+    }
+}

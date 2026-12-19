@@ -142,6 +142,33 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(pointId);
     }
 
+    function isValidConvoyCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidConvoyRoom(data, code) {
+      return data.code is string && data.code == code &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+        data.memberUids is list && data.memberUids.size() >= 0 && data.memberUids.size() <= 30 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidConvoyMember(data, code, memberUid) {
+      return data.uid is string && data.uid == memberUid && data.uid.size() <= 128 &&
+        data.convoyCode is string && data.convoyCode == code &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.spd is int && data.spd >= 0 && data.spd <= 400 &&
+        data.hdg is int && data.hdg >= -1 && data.hdg <= 360 &&
+        data.status in ['ok', 'stop', 'stuck', 'gather'] &&
+        data.statusNote is string && data.statusNote.size() <= 80 &&
+        data.recordedAt is int && data.recordedAt >= 0 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /mesh_sightings/{tagId} {
       // Zero enumeration: nobody can list all beacons; lookup requires knowing the exact 80-bit SHA-256 tagId
       allow list: if false;
@@ -151,6 +178,37 @@ service cloud.firestore {
         incoming().keys().hasOnly(['tagId', 'lat', 'lng', 'spd', 'rssi', 'reportedAt', 'reporterUid', 'updatedAt']) &&
         isValidMeshSighting(incoming(), tagId);
       allow delete: if false;
+    }
+
+    match /convoys/{code} {
+      // Zero enumeration: convoys are accessed only by exact 6-char room code
+      allow list: if false;
+      allow get: if isSignedIn() && isValidConvoyCode(code);
+      allow create: if isSignedIn() && isValidConvoyCode(code) &&
+        incoming().keys().hasAll(['code', 'name', 'creatorUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['code', 'name', 'creatorUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+        isValidConvoyRoom(incoming(), code) &&
+        incoming().creatorUid == request.auth.uid &&
+        incoming().memberUids.size() == 1 &&
+        request.auth.uid in incoming().memberUids;
+      allow update: if isSignedIn() && isValidConvoyCode(code) &&
+        isValidConvoyRoom(incoming(), code) &&
+        incoming().code == existing().code &&
+        incoming().creatorUid == existing().creatorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberUids', 'updatedAt']) &&
+        (incoming().name == existing().name || existing().creatorUid == request.auth.uid) &&
+        (request.auth.uid in existing().memberUids || request.auth.uid in incoming().memberUids);
+      allow delete: if isSignedIn() && isValidConvoyCode(code) && existing().creatorUid == request.auth.uid;
+
+      match /members/{memberUid} {
+        allow get, list: if isSignedIn() && isValidConvoyCode(code);
+        allow create, update: if isOwner(memberUid) && isValidConvoyCode(code) &&
+          incoming().keys().hasAll(['uid', 'convoyCode', 'displayName', 'lat', 'lng', 'spd', 'hdg', 'status', 'statusNote', 'recordedAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['uid', 'convoyCode', 'displayName', 'lat', 'lng', 'spd', 'hdg', 'status', 'statusNote', 'recordedAt', 'updatedAt']) &&
+          isValidConvoyMember(incoming(), code, memberUid);
+        allow delete: if isOwner(memberUid) && isValidConvoyCode(code);
+      }
     }
   }
 }

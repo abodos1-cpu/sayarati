@@ -81,6 +81,39 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["tagId", "lat", "lng", "spd", "rssi", "reportedAt", "reporterUid", "updatedAt"]
+    },
+    "ConvoyRoom": {
+      "title": "ConvoyRoom",
+      "description": "Shared desert camping convoy room keyed by a 6-character uppercase alphanumeric join code",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "description": "6-character uppercase alphanumeric convoy code" },
+        "name": { "type": "string", "description": "Convoy display name (1..60 chars)" },
+        "creatorUid": { "type": "string", "description": "Creator Firebase Auth UID" },
+        "memberUids": { "type": "array", "items": { "type": "string" }, "description": "Active member UIDs (max 30)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["code", "name", "creatorUid", "memberUids", "createdAt", "updatedAt"]
+    },
+    "ConvoyMember": {
+      "title": "ConvoyMember",
+      "description": "Live position and quick status alert of a convoy member",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Member Firebase Auth UID" },
+        "convoyCode": { "type": "string", "description": "Parent 6-char convoy code" },
+        "displayName": { "type": "string", "description": "Member display name (1..40 chars)" },
+        "lat": { "type": "number", "description": "Latitude (-90..90)" },
+        "lng": { "type": "number", "description": "Longitude (-180..180)" },
+        "spd": { "type": "integer", "description": "Speed in km/h (0..400)" },
+        "hdg": { "type": "integer", "description": "Heading in degrees (-1..360)" },
+        "status": { "type": "string", "description": "Alert status: ok, stop, stuck, gather" },
+        "statusNote": { "type": "string", "description": "Short optional note (0..80 chars)" },
+        "recordedAt": { "type": "integer", "description": "Client epoch ms of GPS fix" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["uid", "convoyCode", "displayName", "lat", "lng", "spd", "hdg", "status", "statusNote", "recordedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -103,6 +136,14 @@
     "/mesh_sightings/{tagId}": {
       "schema": { "$ref": "#/entities/MeshSighting" },
       "description": "Privacy-preserving crowd-sourced BLE beacon sighting indexed by unguessable 80-bit hash (list disabled)"
+    },
+    "/convoys/{code}": {
+      "schema": { "$ref": "#/entities/ConvoyRoom" },
+      "description": "Convoy room metadata accessed by exact 6-character code (top-level list disabled)"
+    },
+    "/convoys/{code}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/ConvoyMember" },
+      "description": "Live location and status alerts for each member in convoy {code}"
     }
   }
 }

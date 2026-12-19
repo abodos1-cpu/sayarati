@@ -293,3 +293,120 @@ test("Crowd-sourced BLE Mesh (/mesh_sightings): allows anonymous helper relay an
     })
   );
 });
+
+test("Convoy rooms (/convoys/{code}): enforces 6-char code, zero top-level list, self-only member writes, and valid status enum", async () => {
+  const code = "K7M4P2";
+  const created = new Date(Date.now() - 5000);
+  const now = new Date(Date.now() - 1000);
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+
+  // Unauthenticated cannot read or create convoy
+  await assertFails(unauthDb.collection("convoys").doc(code).get());
+  await assertFails(unauthDb.collection("convoys").get());
+
+  // Top-level listing is forbidden for everyone
+  await assertFails(aliceDb.collection("convoys").get());
+
+  // Alice creates convoy room
+  await assertSucceeds(
+    aliceDb.collection("convoys").doc(code).set({
+      code,
+      name: "كشتة الصمان",
+      creatorUid: ALICE,
+      memberUids: [ALICE],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Alice writes her own live position & status
+  await assertSucceeds(
+    aliceDb.collection("convoys").doc(code).collection("members").doc(ALICE).set({
+      uid: ALICE,
+      convoyCode: code,
+      displayName: "أبو فهد",
+      lat: 26.25,
+      lng: 47.12,
+      spd: 45,
+      hdg: 90,
+      status: "ok",
+      statusNote: "",
+      recordedAt: Date.now(),
+      updatedAt: now,
+    })
+  );
+
+  // Bob joins convoy by exact 6-char code and updates memberUids + writes his own member doc
+  await assertSucceeds(bobDb.collection("convoys").doc(code).get());
+  await assertSucceeds(
+    bobDb.collection("convoys").doc(code).update({
+      memberUids: [ALICE, BOB],
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("convoys").doc(code).collection("members").doc(BOB).set({
+      uid: BOB,
+      convoyCode: code,
+      displayName: "خالد",
+      lat: 26.26,
+      lng: 47.13,
+      spd: 0,
+      hdg: -1,
+      status: "stuck",
+      statusNote: "غراز في الرمل",
+      recordedAt: Date.now(),
+      updatedAt: now,
+    })
+  );
+
+  // Both members can list convoy members inside the specific room
+  await assertSucceeds(aliceDb.collection("convoys").doc(code).collection("members").get());
+  await assertSucceeds(bobDb.collection("convoys").doc(code).collection("members").get());
+
+  // Bob CANNOT overwrite Alice's member document or delete Alice's room or rename it
+  await assertFails(
+    bobDb.collection("convoys").doc(code).collection("members").doc(ALICE).set({
+      uid: ALICE,
+      convoyCode: code,
+      displayName: "Hijacked",
+      lat: 26.25,
+      lng: 47.12,
+      spd: 0,
+      hdg: 0,
+      status: "ok",
+      statusNote: "",
+      recordedAt: Date.now(),
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("convoys").doc(code).delete());
+  await assertFails(
+    bobDb.collection("convoys").doc(code).update({
+      name: "Hijacked Name",
+      updatedAt: now,
+    })
+  );
+
+  // Invalid status enum fails
+  await assertFails(
+    bobDb.collection("convoys").doc(code).collection("members").doc(BOB).set({
+      uid: BOB,
+      convoyCode: code,
+      displayName: "خالد",
+      lat: 26.26,
+      lng: 47.13,
+      spd: 0,
+      hdg: -1,
+      status: "invalid_status",
+      statusNote: "",
+      recordedAt: Date.now(),
+      updatedAt: now,
+    })
+  );
+
+  // Bob leaves cleanly by deleting his own member doc
+  await assertSucceeds(bobDb.collection("convoys").doc(code).collection("members").doc(BOB).delete());
+});

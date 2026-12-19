@@ -55,6 +55,25 @@ data class CameraSnapshot(
     val tilt: Double = 0.0
 )
 
+data class ConvoyMapPin(
+    val uid: String,
+    val name: String,
+    val lat: Double,
+    val lng: Double,
+    val status: String
+)
+
+data class SavedOfflineRegion(
+    val id: Long,
+    val name: String,
+    val kind: String,
+    val sizeBytes: Long,
+    val isComplete: Boolean,
+    val centerLat: Double,
+    val centerLng: Double,
+    val region: OfflineRegion
+)
+
 class SayMapController {
     var map: MapLibreMap? = null
         private set
@@ -79,6 +98,7 @@ class SayMapController {
     private var lastCarColor: String = "#2563EB"
     private var currentCarImageKey: String? = null
     private var routePts: List<Pair<Double, Double>>? = null
+    private var cachedConvoyPins: List<ConvoyMapPin> = emptyList()
     private val addedPinImages = mutableSetOf<String>()
     private val addedTowerImages = mutableSetOf<String>()
 
@@ -110,6 +130,9 @@ class SayMapController {
         val uLo = userLng
         if (uLa != null && uLo != null) {
             setGeoJson("say-user-src", pointFc(uLa, uLo, JSONObject()))
+        }
+        if (cachedConvoyPins.isNotEmpty()) {
+            updateConvoyMembers(cachedConvoyPins)
         }
     }
 
@@ -371,7 +394,39 @@ class SayMapController {
                 )
             )
         }
-        // 9. Car marker
+        // 9. Convoy members ("القافلة")
+        if (s.getSource("say-convoy-src") == null) {
+            s.addSource(GeoJsonSource("say-convoy-src", emptyFc()))
+            s.addLayer(
+                CircleLayer("say-convoy-halo", "say-convoy-src").withProperties(
+                    PropertyFactory.circleRadius(18f),
+                    PropertyFactory.circleColor(Expression.get("color")),
+                    PropertyFactory.circleOpacity(0.28f)
+                )
+            )
+            s.addLayer(
+                CircleLayer("say-convoy-dot", "say-convoy-src").withProperties(
+                    PropertyFactory.circleRadius(9f),
+                    PropertyFactory.circleColor(Expression.get("color")),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleStrokeWidth(3f)
+                )
+            )
+            s.addLayer(
+                SymbolLayer("say-convoy-label", "say-convoy-src").withProperties(
+                    PropertyFactory.textField(Expression.get("label")),
+                    PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                    PropertyFactory.textSize(13f),
+                    PropertyFactory.textColor("#FFFFFF"),
+                    PropertyFactory.textHaloColor("#0F172A"),
+                    PropertyFactory.textHaloWidth(2.4f),
+                    PropertyFactory.textOffset(arrayOf(0f, 1.3f)),
+                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textAllowOverlap(true)
+                )
+            )
+        }
+        // 10. Car marker
         if (s.getSource("say-car-src") == null) {
             s.addSource(GeoJsonSource("say-car-src", emptyFc()))
             s.addLayer(
@@ -462,6 +517,28 @@ class SayMapController {
         carLat = null
         carLng = null
         setGeoJson("say-car-src", emptyFc())
+    }
+
+    fun updateConvoyMembers(members: List<ConvoyMapPin>) {
+        cachedConvoyPins = members
+        if (members.isEmpty()) {
+            setGeoJson("say-convoy-src", emptyFc())
+            return
+        }
+        val feats = JSONArray()
+        for (m in members) {
+            val (color, tag) = when (m.status) {
+                "stuck" -> "#EF4444" to " (غراز!)"
+                "stop" -> "#F59E0B" to " (متوقف)"
+                "gather" -> "#3B82F6" to " (تجمع)"
+                else -> "#10B981" to ""
+            }
+            val props = JSONObject()
+                .put("color", color)
+                .put("label", sanitizeMapLabel("${m.name}$tag"))
+            feats.put(pointFeature(m.lat, m.lng, props))
+        }
+        setGeoJson("say-convoy-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
     }
 
     fun updateCar(lat: Double, lng: Double, autoColor: String, hdg: Int = -1, moving: Boolean = true, cfg: CarIconConfig = AppPrefs.carIcon.value) {
@@ -671,6 +748,7 @@ class SayMapController {
     fun downloadOfflineRegion(
         context: Context,
         name: String,
+        kind: String = "خريطة البر",
         bounds: LatLngBounds,
         styleUrl: String,
         minZoom: Double,
@@ -679,6 +757,7 @@ class SayMapController {
     ) {
         MapLibre.getInstance(context.applicationContext)
         val om = OfflineManager.getInstance(context.applicationContext)
+        runCatching { om.setOfflineMapboxTileCountLimit(15_000L) }
         val def = OfflineTilePyramidRegionDefinition(
             styleUrl,
             bounds,
@@ -686,7 +765,13 @@ class SayMapController {
             maxZoom,
             context.resources.displayMetrics.density
         )
-        val meta = JSONObject().put("name", name).toString().toByteArray(Charsets.UTF_8)
+        val meta = JSONObject()
+            .put("name", name)
+            .put("kind", kind)
+            .put("lat", bounds.center.latitude)
+            .put("lng", bounds.center.longitude)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
         om.createOfflineRegion(def, meta, object : OfflineManager.CreateOfflineRegionCallback {
             override fun onCreate(offlineRegion: OfflineRegion) {
                 offlineRegion.setObserver(object : OfflineRegion.OfflineRegionObserver {
@@ -694,10 +779,11 @@ class SayMapController {
                         val pct = if (status.requiredResourceCount > 0) {
                             (status.completedResourceCount.toFloat() / status.requiredResourceCount.toFloat()).coerceIn(0f, 1f)
                         } else 0f
+                        val mb = status.completedResourceSize / (1024.0 * 1024.0)
                         if (status.isComplete) {
-                            onProgress(1f, "تم ✅ — هذي المنطقة تشتغل الحين بدون نت")
+                            onProgress(1f, "تم الحفظ ✅ (${"%.1f".format(java.util.Locale.US, mb)} ميجابايت) — تعمل بدون نت")
                         } else {
-                            onProgress(pct, "جاري التنزيل… ${(pct * 100).toInt()}%")
+                            onProgress(pct, "جاري التنزيل… ${(pct * 100).toInt()}% (${"%.1f".format(java.util.Locale.US, mb)} م.ب)")
                         }
                     }
 
@@ -715,6 +801,67 @@ class SayMapController {
             override fun onError(error: String) {
                 onProgress(0f, "تعذّر بدء التنزيل: $error")
             }
+        })
+    }
+
+    fun listOfflineRegions(context: Context, onResult: (List<SavedOfflineRegion>) -> Unit) {
+        MapLibre.getInstance(context.applicationContext)
+        val om = OfflineManager.getInstance(context.applicationContext)
+        om.listOfflineRegions(object : OfflineManager.ListOfflineRegionsCallback {
+            override fun onList(offlineRegions: Array<OfflineRegion>?) {
+                val regions = offlineRegions?.toList().orEmpty()
+                if (regions.isEmpty()) {
+                    onResult(emptyList())
+                    return
+                }
+                val collected = java.util.Collections.synchronizedList(mutableListOf<SavedOfflineRegion>())
+                val remaining = java.util.concurrent.atomic.AtomicInteger(regions.size)
+                regions.forEach { reg ->
+                    val metaJson = runCatching { JSONObject(String(reg.metadata, Charsets.UTF_8)) }.getOrNull()
+                    val name = metaJson?.optString("name", "منطقة محفوظة")?.ifBlank { "منطقة محفوظة" } ?: "منطقة محفوظة"
+                    val kind = metaJson?.optString("kind", "خريطة البر") ?: "خريطة البر"
+                    val defBounds = (reg.definition as? OfflineTilePyramidRegionDefinition)?.bounds
+                    val cLat = metaJson?.optDouble("lat", defBounds?.center?.latitude ?: 24.7136) ?: 24.7136
+                    val cLng = metaJson?.optDouble("lng", defBounds?.center?.longitude ?: 46.6753) ?: 46.6753
+                    reg.getStatus(object : OfflineRegion.OfflineRegionStatusCallback {
+                        override fun onStatus(status: OfflineRegionStatus?) {
+                            collected.add(
+                                SavedOfflineRegion(
+                                    id = reg.id,
+                                    name = name,
+                                    kind = kind,
+                                    sizeBytes = status?.completedResourceSize ?: 0L,
+                                    isComplete = status?.isComplete ?: false,
+                                    centerLat = cLat,
+                                    centerLng = cLng,
+                                    region = reg
+                                )
+                            )
+                            if (remaining.decrementAndGet() == 0) {
+                                onResult(collected.sortedByDescending { it.id })
+                            }
+                        }
+
+                        override fun onError(error: String?) {
+                            collected.add(SavedOfflineRegion(reg.id, name, kind, 0L, false, cLat, cLng, reg))
+                            if (remaining.decrementAndGet() == 0) {
+                                onResult(collected.sortedByDescending { it.id })
+                            }
+                        }
+                    })
+                }
+            }
+
+            override fun onError(error: String) {
+                onResult(emptyList())
+            }
+        })
+    }
+
+    fun deleteOfflineRegion(region: OfflineRegion, onDone: (Boolean) -> Unit) {
+        region.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
+            override fun onDelete() { onDone(true) }
+            override fun onError(error: String) { onDone(false) }
         })
     }
 }
