@@ -63,13 +63,15 @@ data class TabDef(
 
 data class HudAnchor(
     val xFrac: Float,
-    val yFrac: Float
+    val yFrac: Float,
+    val scale: Float = 1.0f
 )
 
 data class CustomShortcutPin(
     val id: String,
     val xFrac: Float,
-    val yFrac: Float
+    val yFrac: Float,
+    val scale: Float = 1.0f
 )
 
 data class HudLayoutState(
@@ -504,14 +506,15 @@ object AppPrefs {
         _tabsRev.value++
     }
 
-    // ---- Free-Move HUD Layout & Custom Pinned Shortcuts (Car & Phone Independently) ----
+    // ---- Free-Move & Resizable HUD Layout & Custom Pinned Shortcuts (Car & Phone Independently) ----
     fun defaultHudLayout(phone: Boolean): HudLayoutState = HudLayoutState(
         widgets = mapOf(
-            "compass" to HudAnchor(xFrac = 0.09f, yFrac = if (phone) 0.17f else 0.16f),
-            "zoom" to HudAnchor(xFrac = 0.92f, yFrac = 0.43f),
-            "side_controls" to HudAnchor(xFrac = 0.92f, yFrac = 0.65f),
-            "coords" to HudAnchor(xFrac = 0.72f, yFrac = 0.84f),
-            "speed" to HudAnchor(xFrac = 0.15f, yFrac = 0.84f)
+            "top_bar" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.10f else 0.09f, scale = 1.0f),
+            "bottom_bar" to HudAnchor(xFrac = 0.50f, yFrac = 0.93f, scale = 1.0f),
+            "compass" to HudAnchor(xFrac = 0.11f, yFrac = if (phone) 0.24f else 0.23f, scale = 1.0f),
+            "side_controls" to HudAnchor(xFrac = 0.10f, yFrac = 0.56f, scale = 1.0f),
+            "coords" to HudAnchor(xFrac = 0.50f, yFrac = 0.82f, scale = 1.0f),
+            "speed" to HudAnchor(xFrac = 0.16f, yFrac = 0.76f, scale = 1.0f)
         ),
         shortcuts = emptyList()
     )
@@ -520,11 +523,35 @@ object AppPrefs {
         if (phone) _hudLayoutPhone else _hudLayoutCar
 
     private fun hudPrefKey(phone: Boolean): String =
+        if (phone) "hud_layout_phone_v2" else "hud_layout_car_v2"
+
+    private fun hudLegacyPrefKey(phone: Boolean): String =
         if (phone) "hud_layout_phone_v1" else "hud_layout_car_v1"
 
     private fun loadHudLayout(phone: Boolean): HudLayoutState {
         val defaults = defaultHudLayout(phone)
-        val raw = prefs.getString(hudPrefKey(phone), null) ?: return defaults
+        val raw = prefs.getString(hudPrefKey(phone), null)
+        if (raw == null) {
+            // Migrate any user-pinned shortcuts from v1 cleanly while using fixed on-screen v2 default positions
+            val legacyRaw = prefs.getString(hudLegacyPrefKey(phone), null) ?: return defaults
+            return runCatching {
+                val root = JSONObject(legacyRaw)
+                val sList = mutableListOf<CustomShortcutPin>()
+                val sArr = root.optJSONArray("shortcuts")
+                if (sArr != null) {
+                    for (i in 0 until sArr.length()) {
+                        val o = sArr.optJSONObject(i) ?: continue
+                        val id = o.optString("id", "").trim()
+                        if (id.isNotEmpty()) {
+                            val xF = if (i < 5) 0.25f else 0.42f
+                            val yF = (0.34f + (i % 5) * 0.11f).coerceIn(0.20f, 0.76f)
+                            sList.add(CustomShortcutPin(id = id, xFrac = xF, yFrac = yF, scale = 1.0f))
+                        }
+                    }
+                }
+                defaults.copy(shortcuts = sList)
+            }.getOrDefault(defaults)
+        }
         return runCatching {
             val root = JSONObject(raw)
             val wMap = defaults.widgets.toMutableMap()
@@ -536,8 +563,13 @@ object AppPrefs {
                     val o = wObj.optJSONObject(k) ?: continue
                     val x = o.optDouble("x", Double.NaN)
                     val y = o.optDouble("y", Double.NaN)
+                    val s = o.optDouble("s", 1.0).toFloat().coerceIn(0.55f, 1.65f)
                     if (!x.isNaN() && !y.isNaN()) {
-                        wMap[k] = HudAnchor(x.toFloat().coerceIn(0.02f, 0.98f), y.toFloat().coerceIn(0.02f, 0.98f))
+                        wMap[k] = HudAnchor(
+                            xFrac = x.toFloat().coerceIn(0.0f, 1.0f),
+                            yFrac = y.toFloat().coerceIn(0.0f, 1.0f),
+                            scale = s
+                        )
                     }
                 }
             }
@@ -551,8 +583,9 @@ object AppPrefs {
                         sList.add(
                             CustomShortcutPin(
                                 id = id,
-                                xFrac = o.optDouble("x", 0.12).toFloat().coerceIn(0.02f, 0.98f),
-                                yFrac = o.optDouble("y", 0.45).toFloat().coerceIn(0.02f, 0.98f)
+                                xFrac = o.optDouble("x", 0.25).toFloat().coerceIn(0.0f, 1.0f),
+                                yFrac = o.optDouble("y", 0.45).toFloat().coerceIn(0.0f, 1.0f),
+                                scale = o.optDouble("s", 1.0).toFloat().coerceIn(0.55f, 1.65f)
                             )
                         )
                     }
@@ -566,7 +599,13 @@ object AppPrefs {
         val root = JSONObject()
         val wObj = JSONObject()
         state.widgets.forEach { (k, v) ->
-            wObj.put(k, JSONObject().put("x", v.xFrac.toDouble()).put("y", v.yFrac.toDouble()))
+            wObj.put(
+                k,
+                JSONObject()
+                    .put("x", v.xFrac.toDouble())
+                    .put("y", v.yFrac.toDouble())
+                    .put("s", v.scale.toDouble())
+            )
         }
         val sArr = JSONArray()
         state.shortcuts.forEach { s ->
@@ -575,6 +614,7 @@ object AppPrefs {
                     .put("id", s.id)
                     .put("x", s.xFrac.toDouble())
                     .put("y", s.yFrac.toDouble())
+                    .put("s", s.scale.toDouble())
             )
         }
         root.put("widgets", wObj).put("shortcuts", sArr)
@@ -584,8 +624,17 @@ object AppPrefs {
 
     fun moveHudWidget(phone: Boolean, key: String, xFrac: Float, yFrac: Float) {
         val cur = if (phone) _hudLayoutPhone.value else _hudLayoutCar.value
+        val existingScale = cur.widgets[key]?.scale ?: 1.0f
         val nextWidgets = cur.widgets.toMutableMap()
-        nextWidgets[key] = HudAnchor(xFrac.coerceIn(0.02f, 0.98f), yFrac.coerceIn(0.02f, 0.98f))
+        nextWidgets[key] = HudAnchor(xFrac.coerceIn(0.0f, 1.0f), yFrac.coerceIn(0.0f, 1.0f), existingScale)
+        saveHudLayout(phone, cur.copy(widgets = nextWidgets))
+    }
+
+    fun scaleHudWidget(phone: Boolean, key: String, scale: Float) {
+        val cur = if (phone) _hudLayoutPhone.value else _hudLayoutCar.value
+        val existing = cur.widgets[key] ?: defaultHudLayout(phone).widgets[key] ?: HudAnchor(0.5f, 0.5f, 1.0f)
+        val nextWidgets = cur.widgets.toMutableMap()
+        nextWidgets[key] = existing.copy(scale = scale.coerceIn(0.55f, 1.65f))
         saveHudLayout(phone, cur.copy(widgets = nextWidgets))
     }
 
@@ -593,10 +642,9 @@ object AppPrefs {
         val cur = if (phone) _hudLayoutPhone.value else _hudLayoutCar.value
         if (cur.shortcuts.any { it.id == shortcutId }) return
         val idx = cur.shortcuts.size
-        // Place neatly along the left edge by default (user can drag anywhere immediately!)
-        val xFrac = if (idx < 5) 0.10f else if (idx < 10) 0.24f else 0.50f
-        val yFrac = (0.32f + (idx % 5) * 0.11f).coerceIn(0.18f, 0.78f)
-        val next = cur.copy(shortcuts = cur.shortcuts + CustomShortcutPin(shortcutId, xFrac, yFrac))
+        val xFrac = if (idx < 5) 0.25f else if (idx < 10) 0.42f else 0.58f
+        val yFrac = (0.34f + (idx % 5) * 0.11f).coerceIn(0.20f, 0.76f)
+        val next = cur.copy(shortcuts = cur.shortcuts + CustomShortcutPin(shortcutId, xFrac, yFrac, 1.0f))
         saveHudLayout(phone, next)
     }
 
@@ -605,9 +653,19 @@ object AppPrefs {
         val next = cur.copy(
             shortcuts = cur.shortcuts.map {
                 if (it.id == shortcutId) it.copy(
-                    xFrac = xFrac.coerceIn(0.02f, 0.98f),
-                    yFrac = yFrac.coerceIn(0.02f, 0.98f)
+                    xFrac = xFrac.coerceIn(0.0f, 1.0f),
+                    yFrac = yFrac.coerceIn(0.0f, 1.0f)
                 ) else it
+            }
+        )
+        saveHudLayout(phone, next)
+    }
+
+    fun scaleHudShortcut(phone: Boolean, shortcutId: String, scale: Float) {
+        val cur = if (phone) _hudLayoutPhone.value else _hudLayoutCar.value
+        val next = cur.copy(
+            shortcuts = cur.shortcuts.map {
+                if (it.id == shortcutId) it.copy(scale = scale.coerceIn(0.55f, 1.65f)) else it
             }
         )
         saveHudLayout(phone, next)
@@ -622,11 +680,10 @@ object AppPrefs {
     fun resetHudLayout(phone: Boolean) {
         val cur = if (phone) _hudLayoutPhone.value else _hudLayoutCar.value
         val defaults = defaultHudLayout(phone)
-        // Reset widget positions to default while preserving custom shortcuts stacked neatly on the left
         val tidyShortcuts = cur.shortcuts.mapIndexed { idx, s ->
-            val xFrac = if (idx < 5) 0.10f else 0.24f
-            val yFrac = (0.32f + (idx % 5) * 0.11f).coerceIn(0.18f, 0.78f)
-            s.copy(xFrac = xFrac, yFrac = yFrac)
+            val xFrac = if (idx < 5) 0.25f else 0.42f
+            val yFrac = (0.34f + (idx % 5) * 0.11f).coerceIn(0.20f, 0.76f)
+            s.copy(xFrac = xFrac, yFrac = yFrac, scale = 1.0f)
         }
         saveHudLayout(phone, defaults.copy(shortcuts = tidyShortcuts))
     }

@@ -102,6 +102,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.sayarati.BuildConfig
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.HudAnchor
@@ -122,6 +123,7 @@ import com.example.sayarati.ui.components.DraggableHudSlot
 import com.example.sayarati.ui.components.FloatingShortcutButton
 import com.example.sayarati.ui.components.GlassCard
 import com.example.sayarati.ui.components.HudEditBanner
+import com.example.sayarati.ui.components.HudFreeCanvas
 import com.example.sayarati.ui.components.HudShortcutCatalog
 import com.example.sayarati.ui.components.IdentifyBubbleCard
 import com.example.sayarati.ui.components.ProNavBanner
@@ -208,6 +210,8 @@ fun MainMapScreen(
     var desertGuideTarget by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
     var statusExpanded by remember { mutableStateOf(false) }
     var hudEditMode by remember { mutableStateOf(false) }
+    var selectedHudKey by remember { mutableStateOf<String?>(null) }
+    var editBannerBottom by remember { mutableStateOf(false) }
 
     // Dialog states
     var pinDraft by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
@@ -426,340 +430,438 @@ fun MainMapScreen(
             )
         }
 
-        // 2. Top Area: Edit Banner OR Status Card / Trip Preview / NavBanner
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(
-                    horizontal = if (isCompact) 10.dp else 12.dp,
-                    vertical = if (isCompact) 6.dp else 10.dp
-                )
-        ) {
-            if (hudEditMode) {
-                HudEditBanner(
-                    isCompact = isCompact,
-                    onAddShortcut = { sheet = ActiveSheet.SHORTCUT_PICKER },
-                    onReset = {
-                        AppPrefs.resetHudLayout(isPhone)
-                        vm.emitToast("تمت إعادة ترتيب الشاشة للوضع الافتراضي ✅")
-                    },
-                    onDone = {
-                        hudEditMode = false
-                        vm.emitToast("تم حفظ ترتيب الشاشة والاختصارات ✅")
-                    }
-                )
+        val barWidth = (maxWidth - 20.dp).coerceAtMost(600.dp)
+        fun selectSlot(key: String) {
+            selectedHudKey = key
+            if (key == "top_bar") editBannerBottom = true
+            else if (key == "bottom_bar") editBannerBottom = false
+        }
+        fun currentSelectedScale(): Float {
+            val k = selectedHudKey ?: return 1.0f
+            return if (k.startsWith("sc_")) {
+                val id = k.removePrefix("sc_")
+                hudLayout.shortcuts.firstOrNull { it.id == id }?.scale ?: 1.0f
             } else {
-                val activePreview = previewTrip
-                if (activePreview != null) {
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth().testTag("trip_preview_banner"),
-                        padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "معاينة المسار (${GeoMath.fmtDist(activePreview.distanceMeters)})",
-                                    color = SayGreen,
-                                    fontSize = if (isCompact) 13.sp else 14.sp,
-                                    fontWeight = FontWeight.Black,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    "🟢 البداية ← 🔴 النهاية • ${activePreview.pts.size} نقطة",
-                                    color = SayTextSecondary,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { vm.clearTripPreview() },
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = "إغلاق المعاينة", tint = Color.White, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("إغلاق", color = Color.White, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                } else if (nav.active || (nav.loading && nav.route == null)) {
-                    ProNavBanner(
-                        nav = nav,
-                        onStop = { vm.stopNavigation() },
-                        onAddStop = { sheet = ActiveSheet.ADD_STOP },
-                        onRemoveStop = { vm.removeWaypointStop(it) }
-                    )
-                } else if (!isPhone) {
-                    CarStatusHeader(
-                        gps = carStatus.gps,
-                        net = carStatus.net,
-                        bt = carStatus.bt,
-                        channelLabel = carStatus.channelLabel,
-                        netOk = carStatus.netOk,
-                        btOk = carStatus.btOk,
-                        pos = carStatus.pos,
-                        backMode = backMode,
-                        tripStart = tripStart,
-                        compact = isCompact,
-                        expanded = statusExpanded,
-                        onToggleExpand = { statusExpanded = !statusExpanded },
-                        onOpenMesh = { sheet = ActiveSheet.MESH }
-                    )
-                } else {
-                    PhoneStatusHeader(
-                        userPos = userPos,
-                        backMode = backMode,
-                        tripStart = tripStart,
-                        paired = phoneState.paired,
-                        carName = phoneState.carName,
-                        car = phoneState.car,
-                        up = phoneState.up,
-                        source = phoneState.source,
-                        channelBadge = phoneState.channelBadge,
-                        ignition = phoneState.ignition,
-                        alarm = phoneState.alarm,
-                        alarmReason = phoneState.alarmReason,
-                        guardActive = phoneState.guard != null,
-                        btScanning = phoneState.btScanning,
-                        btAutoListening = phoneState.btAutoListening,
-                        phoneRecording = phoneRecording,
-                        compact = isCompact,
-                        expanded = statusExpanded,
-                        onToggleExpand = { statusExpanded = !statusExpanded },
-                        onLocateMe = { vm.locateMe() },
-                        onFindCar = { vm.findCar() },
-                        onOpenQrScanner = onOpenQrScanner,
-                        onOpenMesh = { sheet = ActiveSheet.MESH },
-                        onSendSms = { launchEmergencySms() },
-                        onDismissAlarm = { vm.dismissPhoneAlarm(disarmGuardToo = true) }
-                    )
-                }
+                anchorFor(k).scale
+            }
+        }
+        fun applySelectedScale(newScale: Float) {
+            val k = selectedHudKey ?: return
+            if (k.startsWith("sc_")) {
+                AppPrefs.scaleHudShortcut(isPhone, k.removePrefix("sc_"), newScale)
+            } else {
+                AppPrefs.scaleHudWidget(isPhone, k, newScale)
             }
         }
 
-        // 3. Free-Move HUD Layer (Pro Compass, Zoom, Side Controls, Coords, Speed, and ANY Custom Shortcuts)
-        val compassPos = anchorFor("compass")
-        DraggableHudSlot(
-            slotKey = "compass",
-            xFrac = compassPos.xFrac,
-            yFrac = compassPos.yFrac,
-            containerWidthPx = containerW,
-            containerHeightPx = containerH,
-            editMode = hudEditMode,
-            onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "compass", x, y) }
-        ) {
-            CompassButton(
-                bearing = camera.bearing,
-                compact = isCompact,
-                onResetNorth = { if (!hudEditMode) vm.mapController.resetNorth() },
-                onOpenProCompass = { if (!hudEditMode) openDesertGuideAtCurrent() }
-            )
-        }
-
-        val zoomPos = anchorFor("zoom")
-        DraggableHudSlot(
-            slotKey = "zoom",
-            xFrac = zoomPos.xFrac,
-            yFrac = zoomPos.yFrac,
-            containerWidthPx = containerW,
-            containerHeightPx = containerH,
-            editMode = hudEditMode,
-            onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "zoom", x, y) }
+        // 2. FIXED Zoom In / Zoom Out / 3D Controls (Always visible, fixed classic right-side position!)
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = if (isCompact) 10.dp else 14.dp)
+                .zIndex(5f)
         ) {
             ZoomButtons(
                 is3d = camera.tilt > 5.0,
                 compact = isCompact,
-                onZoomIn = { if (!hudEditMode) vm.mapController.zoomIn() },
-                onZoomOut = { if (!hudEditMode) vm.mapController.zoomOut() },
-                onToggle3d = { if (!hudEditMode) vm.mapController.toggle3d() }
+                onZoomIn = { vm.mapController.zoomIn() },
+                onZoomOut = { vm.mapController.zoomOut() },
+                onToggle3d = { vm.mapController.toggle3d() }
             )
         }
 
-        val sidePos = anchorFor("side_controls")
-        DraggableHudSlot(
-            slotKey = "side_controls",
-            xFrac = sidePos.xFrac,
-            yFrac = sidePos.yFrac,
-            containerWidthPx = containerW,
-            containerHeightPx = containerH,
-            editMode = hudEditMode,
-            onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "side_controls", x, y) }
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                SideBtn(
-                    icon = follow.icon,
-                    contentDescription = if (follow == FollowMode.FREE) "موقعي" else follow.label,
-                    active = follow != FollowMode.FREE,
-                    compact = isCompact,
-                    onClick = { if (!hudEditMode) vm.cycleFollow() },
-                    tag = "side_follow_btn"
-                )
-                if (isPhone && phoneState.car != null) {
-                    SideBtn(
-                        icon = Icons.Filled.DirectionsCar,
-                        contentDescription = "وين سيارتي",
-                        compact = isCompact,
-                        onClick = { if (!hudEditMode) vm.findCar() },
-                        tag = "side_find_car_btn"
-                    )
-                }
-                if (convoyState.active) {
-                    SideBtn(
-                        icon = Icons.Filled.Groups,
-                        contentDescription = "القافلة (${convoyState.members.size})",
-                        active = true,
-                        compact = isCompact,
-                        onClick = { if (!hudEditMode) sheet = ActiveSheet.CONVOY },
-                        tag = "side_convoy_btn"
-                    )
-                }
-                if (!isCompact) {
-                    SideBtn(Icons.Filled.Search, "بحث", { if (!hudEditMode) sheet = ActiveSheet.SEARCH }, compact = false, tag = "side_search_btn")
-                }
-                SideBtn(Icons.Filled.Layers, "الطبقات", { if (!hudEditMode) sheet = ActiveSheet.LAYERS }, compact = isCompact, tag = "side_layers_btn")
-            }
-        }
-
-        val coordsPos = anchorFor("coords")
-        val badgePos = if (!isPhone) carStatus.pos else userPos
-        DraggableHudSlot(
-            slotKey = "coords",
-            xFrac = coordsPos.xFrac,
-            yFrac = coordsPos.yFrac,
-            containerWidthPx = containerW,
-            containerHeightPx = containerH,
-            editMode = hudEditMode,
-            onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "coords", x, y) }
-        ) {
-            CoordsBadge(
-                lat = badgePos?.lat ?: camera.lat,
-                lng = badgePos?.lng ?: camera.lng,
-                compact = isCompact,
-                onCopy = { if (!hudEditMode) copyText(it, "تم نسخ الإحداثية ✅") }
-            )
-        }
-
-        val speedPos = anchorFor("speed")
-        val effectiveSpeed = if (hudEditMode && speed.speed < 5 && speed.camDist == null) {
-            speed.copy(speed = 80, limit = speed.limit ?: 120)
-        } else speed
-        if (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null) {
+        // 3. Unrestricted Physical-LTR Free-Move & Live-Resize HUD Canvas
+        //    Includes: Top Bar, Bottom Bar, Compass, Side Controls, Current Coords, Speed, and ALL Custom Shortcuts!
+        HudFreeCanvas(modifier = Modifier.fillMaxSize().zIndex(8f)) {
+            // 3A. Top Bar (Status Header / Trip Preview / ProNavBanner) — freely movable & resizable
+            val topPos = anchorFor("top_bar")
             DraggableHudSlot(
-                slotKey = "speed",
-                xFrac = speedPos.xFrac,
-                yFrac = speedPos.yFrac,
+                slotKey = "top_bar",
+                xFrac = topPos.xFrac,
+                yFrac = topPos.yFrac,
+                scale = topPos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
-                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "speed", x, y) }
+                selected = selectedHudKey == "top_bar",
+                onSelect = { selectSlot("top_bar") },
+                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "top_bar", x, y) },
+                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "top_bar", s) }
             ) {
-                SpeedBadge(
-                    state = effectiveSpeed,
-                    compact = isCompact,
-                    onClick = { if (!hudEditMode) showSpeedDialog = true }
-                )
+                Box(modifier = Modifier.width(barWidth)) {
+                    val activePreview = previewTrip
+                    if (activePreview != null) {
+                        GlassCard(
+                            modifier = Modifier.fillMaxWidth().testTag("trip_preview_banner"),
+                            padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "معاينة المسار (${GeoMath.fmtDist(activePreview.distanceMeters)})",
+                                        color = SayGreen,
+                                        fontSize = if (isCompact) 13.sp else 14.sp,
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "🟢 البداية ← 🔴 النهاية • ${activePreview.pts.size} نقطة",
+                                        color = SayTextSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { vm.clearTripPreview() },
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = "إغلاق المعاينة", tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("إغلاق", color = Color.White, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    } else if (nav.active || (nav.loading && nav.route == null)) {
+                        ProNavBanner(
+                            nav = nav,
+                            onStop = { vm.stopNavigation() },
+                            onAddStop = { sheet = ActiveSheet.ADD_STOP },
+                            onRemoveStop = { vm.removeWaypointStop(it) }
+                        )
+                    } else if (!isPhone) {
+                        CarStatusHeader(
+                            gps = carStatus.gps,
+                            net = carStatus.net,
+                            bt = carStatus.bt,
+                            channelLabel = carStatus.channelLabel,
+                            netOk = carStatus.netOk,
+                            btOk = carStatus.btOk,
+                            pos = carStatus.pos,
+                            backMode = backMode,
+                            tripStart = tripStart,
+                            compact = isCompact,
+                            expanded = statusExpanded,
+                            onToggleExpand = { statusExpanded = !statusExpanded },
+                            onOpenMesh = { sheet = ActiveSheet.MESH }
+                        )
+                    } else {
+                        PhoneStatusHeader(
+                            userPos = userPos,
+                            backMode = backMode,
+                            tripStart = tripStart,
+                            paired = phoneState.paired,
+                            carName = phoneState.carName,
+                            car = phoneState.car,
+                            up = phoneState.up,
+                            source = phoneState.source,
+                            channelBadge = phoneState.channelBadge,
+                            ignition = phoneState.ignition,
+                            alarm = phoneState.alarm,
+                            alarmReason = phoneState.alarmReason,
+                            guardActive = phoneState.guard != null,
+                            btScanning = phoneState.btScanning,
+                            btAutoListening = phoneState.btAutoListening,
+                            phoneRecording = phoneRecording,
+                            compact = isCompact,
+                            expanded = statusExpanded,
+                            onToggleExpand = { statusExpanded = !statusExpanded },
+                            onLocateMe = { vm.locateMe() },
+                            onFindCar = { vm.findCar() },
+                            onOpenQrScanner = onOpenQrScanner,
+                            onOpenMesh = { sheet = ActiveSheet.MESH },
+                            onSendSms = { launchEmergencySms() },
+                            onDismissAlarm = { vm.dismissPhoneAlarm(disarmGuardToo = true) }
+                        )
+                    }
+                }
             }
-        }
 
-        // User-added Custom Shortcuts freely positioned anywhere on screen
-        hudLayout.shortcuts.forEach { pin ->
-            val spec = HudShortcutCatalog.byId(pin.id) ?: return@forEach
+            // 3B. Pro Compass — freely movable & resizable
+            val compassPos = anchorFor("compass")
             DraggableHudSlot(
-                slotKey = "sc_${pin.id}",
-                xFrac = pin.xFrac,
-                yFrac = pin.yFrac,
+                slotKey = "compass",
+                xFrac = compassPos.xFrac,
+                yFrac = compassPos.yFrac,
+                scale = compassPos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
-                onPositionCommitted = { x, y -> AppPrefs.moveHudShortcut(isPhone, pin.id, x, y) },
-                onRemove = { AppPrefs.removeHudShortcut(isPhone, pin.id) }
+                selected = selectedHudKey == "compass",
+                onSelect = { selectSlot("compass") },
+                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "compass", x, y) },
+                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "compass", s) }
             ) {
-                FloatingShortcutButton(
-                    spec = spec,
+                CompassButton(
+                    bearing = camera.bearing,
                     compact = isCompact,
+                    onResetNorth = { if (!hudEditMode) vm.mapController.resetNorth() },
+                    onOpenProCompass = { if (!hudEditMode) openDesertGuideAtCurrent() }
+                )
+            }
+
+            // 3C. Side Controls — freely movable & resizable
+            val sidePos = anchorFor("side_controls")
+            DraggableHudSlot(
+                slotKey = "side_controls",
+                xFrac = sidePos.xFrac,
+                yFrac = sidePos.yFrac,
+                scale = sidePos.scale,
+                containerWidthPx = containerW,
+                containerHeightPx = containerH,
+                editMode = hudEditMode,
+                selected = selectedHudKey == "side_controls",
+                onSelect = { selectSlot("side_controls") },
+                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "side_controls", x, y) },
+                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "side_controls", s) }
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    SideBtn(
+                        icon = follow.icon,
+                        contentDescription = if (follow == FollowMode.FREE) "موقعي" else follow.label,
+                        active = follow != FollowMode.FREE,
+                        compact = isCompact,
+                        onClick = { if (!hudEditMode) vm.cycleFollow() },
+                        tag = "side_follow_btn"
+                    )
+                    if (isPhone && phoneState.car != null) {
+                        SideBtn(
+                            icon = Icons.Filled.DirectionsCar,
+                            contentDescription = "وين سيارتي",
+                            compact = isCompact,
+                            onClick = { if (!hudEditMode) vm.findCar() },
+                            tag = "side_find_car_btn"
+                        )
+                    }
+                    if (convoyState.active) {
+                        SideBtn(
+                            icon = Icons.Filled.Groups,
+                            contentDescription = "القافلة (${convoyState.members.size})",
+                            active = true,
+                            compact = isCompact,
+                            onClick = { if (!hudEditMode) sheet = ActiveSheet.CONVOY },
+                            tag = "side_convoy_btn"
+                        )
+                    }
+                    if (!isCompact) {
+                        SideBtn(Icons.Filled.Search, "بحث", { if (!hudEditMode) sheet = ActiveSheet.SEARCH }, compact = false, tag = "side_search_btn")
+                    }
+                    SideBtn(Icons.Filled.Layers, "الطبقات", { if (!hudEditMode) sheet = ActiveSheet.LAYERS }, compact = isCompact, tag = "side_layers_btn")
+                }
+            }
+
+            // 3D. Current Location Coordinates Badge — ALWAYS visible, freely movable & resizable!
+            val coordsPos = anchorFor("coords")
+            val badgePos = if (!isPhone) carStatus.pos else userPos
+            DraggableHudSlot(
+                slotKey = "coords",
+                xFrac = coordsPos.xFrac,
+                yFrac = coordsPos.yFrac,
+                scale = coordsPos.scale,
+                containerWidthPx = containerW,
+                containerHeightPx = containerH,
+                editMode = hudEditMode,
+                selected = selectedHudKey == "coords",
+                onSelect = { selectSlot("coords") },
+                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "coords", x, y) },
+                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "coords", s) }
+            ) {
+                CoordsBadge(
+                    lat = badgePos?.lat ?: camera.lat,
+                    lng = badgePos?.lng ?: camera.lng,
+                    compact = isCompact,
+                    onCopy = { if (!hudEditMode) copyText(it, "تم نسخ الإحداثية ✅") }
+                )
+            }
+
+            // 3E. Speed Badge — freely movable & resizable
+            val speedPos = anchorFor("speed")
+            val effectiveSpeed = if (hudEditMode && speed.speed < 5 && speed.camDist == null) {
+                speed.copy(speed = 80, limit = speed.limit ?: 120)
+            } else speed
+            if (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null) {
+                DraggableHudSlot(
+                    slotKey = "speed",
+                    xFrac = speedPos.xFrac,
+                    yFrac = speedPos.yFrac,
+                    scale = speedPos.scale,
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
                     editMode = hudEditMode,
-                    onClick = { triggerCustomShortcut(pin.id) }
-                )
+                    selected = selectedHudKey == "speed",
+                    onSelect = { selectSlot("speed") },
+                    onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "speed", x, y) },
+                    onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "speed", s) }
+                ) {
+                    SpeedBadge(
+                        state = effectiveSpeed,
+                        compact = isCompact,
+                        onClick = { if (!hudEditMode) showSpeedDialog = true }
+                    )
+                }
+            }
+
+            // 3F. Bottom Navigation Bar — freely movable & resizable!
+            val bottomPos = anchorFor("bottom_bar")
+            DraggableHudSlot(
+                slotKey = "bottom_bar",
+                xFrac = bottomPos.xFrac,
+                yFrac = bottomPos.yFrac,
+                scale = bottomPos.scale,
+                containerWidthPx = containerW,
+                containerHeightPx = containerH,
+                editMode = hudEditMode,
+                selected = selectedHudKey == "bottom_bar",
+                onSelect = { selectSlot("bottom_bar") },
+                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "bottom_bar", x, y) },
+                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "bottom_bar", s) }
+            ) {
+                Box(modifier = Modifier.width(barWidth)) {
+                    SayNavBar(items = navTabs, compact = isCompact, includeNavPadding = false)
+                }
+            }
+
+            // 3G. User-Added Custom Shortcuts — freely movable, resizable & removable
+            hudLayout.shortcuts.forEach { pin ->
+                val spec = HudShortcutCatalog.byId(pin.id) ?: return@forEach
+                val key = "sc_${pin.id}"
+                DraggableHudSlot(
+                    slotKey = key,
+                    xFrac = pin.xFrac,
+                    yFrac = pin.yFrac,
+                    scale = pin.scale,
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
+                    editMode = hudEditMode,
+                    selected = selectedHudKey == key,
+                    onSelect = { selectSlot(key) },
+                    onPositionCommitted = { x, y -> AppPrefs.moveHudShortcut(isPhone, pin.id, x, y) },
+                    onScaleCommitted = { s -> AppPrefs.scaleHudShortcut(isPhone, pin.id, s) },
+                    onRemove = {
+                        if (selectedHudKey == key) selectedHudKey = null
+                        AppPrefs.removeHudShortcut(isPhone, pin.id)
+                    }
+                ) {
+                    FloatingShortcutButton(
+                        spec = spec,
+                        compact = isCompact,
+                        editMode = hudEditMode,
+                        onClick = { triggerCustomShortcut(pin.id) }
+                    )
+                }
             }
         }
 
-        // 4. Bottom Overlay Stack (Identify Bubble + Bottom NavBar)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(
-                    horizontal = if (isCompact) 10.dp else 12.dp,
-                    vertical = if (isCompact) 6.dp else 10.dp
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp)
-        ) {
-            if (nav.previewMode && nav.route != null && !hudEditMode) {
-                RoutePreviewCard(
-                    nav = nav,
-                    onSelectRoute = { vm.selectAlternativeRoute(it) },
-                    onSelectPref = { vm.setRoutePreference(it) },
-                    onAddStop = { sheet = ActiveSheet.ADD_STOP },
-                    onRemoveStop = { vm.removeWaypointStop(it) },
-                    onStartNav = { vm.confirmStartNavigation() },
-                    onCancel = { vm.stopNavigation() }
-                )
-            } else if (identify.visible && !hudEditMode) {
-                IdentifyBubbleCard(
-                    lat = identify.lat,
-                    lng = identify.lng,
-                    hits = identify.hits,
-                    loading = identify.loading,
-                    failed = identify.failed,
-                    offlineOnly = identify.offlineOnly,
-                    distanceText = identify.distanceText,
-                    onNavigate = {
-                        val la = identify.lat
-                        val lo = identify.lng
-                        if (la != null && lo != null) {
-                            val title = identify.hits.firstOrNull()?.title ?: "موقع محدد"
-                            vm.clearIdentify()
-                            vm.startNavigation(la, lo, title)
-                        }
+        // 4. Contextual Floating Cards (Route Preview / Smart Identify) above bottom area
+        if (!hudEditMode && ((nav.previewMode && nav.route != null) || identify.visible)) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(
+                        start = if (isCompact) 10.dp else 12.dp,
+                        end = if (isCompact) 10.dp else 12.dp,
+                        bottom = if (isCompact) 88.dp else 102.dp
+                    )
+                    .zIndex(15f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp)
+            ) {
+                if (nav.previewMode && nav.route != null) {
+                    RoutePreviewCard(
+                        nav = nav,
+                        onSelectRoute = { vm.selectAlternativeRoute(it) },
+                        onSelectPref = { vm.setRoutePreference(it) },
+                        onAddStop = { sheet = ActiveSheet.ADD_STOP },
+                        onRemoveStop = { vm.removeWaypointStop(it) },
+                        onStartNav = { vm.confirmStartNavigation() },
+                        onCancel = { vm.stopNavigation() }
+                    )
+                } else if (identify.visible) {
+                    IdentifyBubbleCard(
+                        lat = identify.lat,
+                        lng = identify.lng,
+                        hits = identify.hits,
+                        loading = identify.loading,
+                        failed = identify.failed,
+                        offlineOnly = identify.offlineOnly,
+                        distanceText = identify.distanceText,
+                        onNavigate = {
+                            val la = identify.lat
+                            val lo = identify.lng
+                            if (la != null && lo != null) {
+                                val title = identify.hits.firstOrNull()?.title ?: "موقع محدد"
+                                vm.clearIdentify()
+                                vm.startNavigation(la, lo, title)
+                            }
+                        },
+                        onSavePin = {
+                            val la = identify.lat
+                            val lo = identify.lng
+                            if (la != null && lo != null) {
+                                val title = identify.hits.firstOrNull()?.title ?: ""
+                                vm.clearIdentify()
+                                pinDraft = Triple(la, lo, title)
+                            }
+                        },
+                        onDetails = {
+                            val la = identify.lat
+                            val lo = identify.lng
+                            if (la != null && lo != null) {
+                                val topTitle = identify.hits.firstOrNull()?.title ?: "تفاصيل الموقع"
+                                selectedPlace = Place(topTitle, identify.hits.firstOrNull()?.sub ?: "", la, lo)
+                                sheet = ActiveSheet.PLACE
+                            }
+                        },
+                        onRetry = { vm.retryIdentify() },
+                        onDismiss = { vm.clearIdentify() }
+                    )
+                }
+            }
+        }
+
+        // 5. Floating HUD Edit Mode Control Bar (auto-flips top/bottom so it never blocks Top or Bottom Bar!)
+        if (hudEditMode) {
+            Box(
+                modifier = Modifier
+                    .align(if (editBannerBottom) Alignment.BottomCenter else Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .then(if (editBannerBottom) Modifier.navigationBarsPadding() else Modifier.statusBarsPadding())
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .zIndex(30f)
+            ) {
+                HudEditBanner(
+                    isCompact = isCompact,
+                    selectedLabel = selectedHudKey?.let { HudShortcutCatalog.displayNameForKey(it) },
+                    selectedScale = currentSelectedScale(),
+                    dockedAtBottom = editBannerBottom,
+                    onScaleChange = { applySelectedScale(it) },
+                    onToggleDock = { editBannerBottom = !editBannerBottom },
+                    onAddShortcut = { sheet = ActiveSheet.SHORTCUT_PICKER },
+                    onReset = {
+                        selectedHudKey = null
+                        AppPrefs.resetHudLayout(isPhone)
+                        vm.emitToast("تمت إعادة ترتيب وأحجام الشاشة للوضع الافتراضي ✅")
                     },
-                    onSavePin = {
-                        val la = identify.lat
-                        val lo = identify.lng
-                        if (la != null && lo != null) {
-                            val title = identify.hits.firstOrNull()?.title ?: ""
-                            vm.clearIdentify()
-                            pinDraft = Triple(la, lo, title)
-                        }
-                    },
-                    onDetails = {
-                        val la = identify.lat
-                        val lo = identify.lng
-                        if (la != null && lo != null) {
-                            val topTitle = identify.hits.firstOrNull()?.title ?: "تفاصيل الموقع"
-                            selectedPlace = Place(topTitle, identify.hits.firstOrNull()?.sub ?: "", la, lo)
-                            sheet = ActiveSheet.PLACE
-                        }
-                    },
-                    onRetry = { vm.retryIdentify() },
-                    onDismiss = { vm.clearIdentify() }
+                    onDone = {
+                        hudEditMode = false
+                        selectedHudKey = null
+                        vm.emitToast("تم حفظ ترتيب وأحجام الشاشة ✅")
+                    }
                 )
             }
-
-            SayNavBar(items = navTabs, compact = isCompact)
         }
     }
 

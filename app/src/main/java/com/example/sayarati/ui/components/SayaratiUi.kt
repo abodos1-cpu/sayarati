@@ -235,12 +235,13 @@ data class SayNavItem(
 fun SayNavBar(
     items: List<SayNavItem>,
     compact: Boolean = false,
+    includeNavPadding: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val ui by AppPrefs.ui.collectAsState()
     Surface(
         modifier = modifier
-            .navigationBarsPadding()
+            .then(if (includeNavPadding) Modifier.navigationBarsPadding() else Modifier)
             .widthIn(max = 560.dp)
             .fillMaxWidth()
             .testTag("say_nav_bar"),
