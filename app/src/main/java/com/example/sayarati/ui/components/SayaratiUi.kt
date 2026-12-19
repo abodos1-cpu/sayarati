@@ -2,8 +2,10 @@ package com.example.sayarati.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,8 +61,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -285,55 +289,186 @@ fun SayNavBar(
     }
 }
 
+private fun shortArabicDir(deg: Float): String {
+    val norm = ((deg % 360f) + 360f) % 360f
+    return when {
+        norm < 22.5f || norm >= 337.5f -> "شمال"
+        norm < 67.5f -> "ش.شرق"
+        norm < 112.5f -> "شرق"
+        norm < 157.5f -> "ج.شرق"
+        norm < 202.5f -> "جنوب"
+        norm < 247.5f -> "ج.غرب"
+        norm < 292.5f -> "غرب"
+        else -> "ش.غرب"
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CompassButton(
     bearing: Float,
     onResetNorth: () -> Unit,
+    onOpenProCompass: (() -> Unit)? = null,
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val ui by AppPrefs.ui.collectAsState()
-    val btnSize = if (compact) 48.dp else 62.dp
-    val canvasSize = if (compact) 34.dp else 44.dp
-    val arrowLen = if (compact) 12.dp else 16.dp
-    val arrowHalfW = if (compact) 4.5.dp else 6.dp
-    Surface(
-        onClick = onResetNorth,
-        modifier = modifier
-            .size(btnSize)
-            .testTag("compass_button"),
-        shape = CircleShape,
-        color = ui.cardColor,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-        shadowElevation = 6.dp
+    val normDeg = (((bearing % 360f) + 360f) % 360f).roundToInt() % 360
+    val dialSize = if (compact) 62.dp else 72.dp
+    val canvasSize = if (compact) 52.dp else 62.dp
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.testTag("compass_button")
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.rotate(-bearing)) {
-            Canvas(modifier = Modifier.size(canvasSize)) {
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val north = Path().apply {
-                    moveTo(cx, cy - arrowLen.toPx())
-                    lineTo(cx - arrowHalfW.toPx(), cy)
-                    lineTo(cx + arrowHalfW.toPx(), cy)
-                    close()
+        Surface(
+            modifier = Modifier
+                .size(dialSize)
+                .clip(CircleShape)
+                .combinedClickable(
+                    onClick = onResetNorth,
+                    onLongClick = { onOpenProCompass?.invoke() }
+                ),
+            shape = CircleShape,
+            color = ui.cardColor,
+            border = BorderStroke(1.5.dp, SayAccent.copy(alpha = 0.55f)),
+            shadowElevation = 8.dp
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                // Rotating precision degree dial + diamond needle
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.rotate(-bearing)) {
+                    Canvas(modifier = Modifier.size(canvasSize)) {
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val outerR = size.minDimension / 2f - 2f
+
+                        // Subtle inner tactical ring
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.14f),
+                            radius = outerR - 6f,
+                            style = Stroke(width = 1.2f)
+                        )
+
+                        // 24 graduation ticks (every 15°)
+                        for (i in 0 until 24) {
+                            val angleRad = Math.toRadians((i * 15.0) - 90.0)
+                            val isCardinal = i % 6 == 0
+                            val isInter = i % 3 == 0 && !isCardinal
+                            val tickLen = when {
+                                isCardinal -> 6.5f
+                                isInter -> 4.5f
+                                else -> 2.8f
+                            }
+                            val startR = outerR - tickLen
+                            val tickColor = when {
+                                i == 0 -> Color(0xFFEF4444)
+                                isCardinal -> SayAccent
+                                isInter -> Color.White.copy(alpha = 0.7f)
+                                else -> Color.White.copy(alpha = 0.35f)
+                            }
+                            val cosA = kotlin.math.cos(angleRad).toFloat()
+                            val sinA = kotlin.math.sin(angleRad).toFloat()
+                            drawLine(
+                                color = tickColor,
+                                start = Offset(cx + startR * cosA, cy + startR * sinA),
+                                end = Offset(cx + outerR * cosA, cy + outerR * sinA),
+                                strokeWidth = if (isCardinal) 2.2f else 1.2f
+                            )
+                        }
+
+                        // Precision dual-tone diamond needle
+                        val needleLen = outerR * 0.52f
+                        val needleHalfW = outerR * 0.17f
+                        val north = Path().apply {
+                            moveTo(cx, cy - needleLen)
+                            lineTo(cx - needleHalfW, cy)
+                            lineTo(cx + needleHalfW, cy)
+                            close()
+                        }
+                        val south = Path().apply {
+                            moveTo(cx, cy + needleLen)
+                            lineTo(cx - needleHalfW, cy)
+                            lineTo(cx + needleHalfW, cy)
+                            close()
+                        }
+                        drawPath(north, Color(0xFFEF4444))
+                        drawPath(south, Color.White.copy(alpha = 0.82f))
+                        drawCircle(color = SayAccent, radius = 3.2f, center = Offset(cx, cy))
+                        drawCircle(color = Color(0xFF0A0F16), radius = 1.4f, center = Offset(cx, cy))
+                    }
+
+                    // Rotating Arabic cardinals (ش / ج / ق / غ)
+                    Text(
+                        "ش",
+                        color = Color(0xFFEF4444),
+                        fontSize = if (compact) 8.5.sp else 10.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 2.dp)
+                    )
+                    Text(
+                        "ج",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = if (compact) 7.5.sp else 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 2.dp)
+                    )
+                    Text(
+                        "ق",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = if (compact) 7.5.sp else 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 3.dp)
+                    )
+                    Text(
+                        "غ",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = if (compact) 7.5.sp else 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 3.dp)
+                    )
                 }
-                val south = Path().apply {
-                    moveTo(cx, cy + arrowLen.toPx())
-                    lineTo(cx - arrowHalfW.toPx(), cy)
-                    lineTo(cx + arrowHalfW.toPx(), cy)
-                    close()
+
+                // Fixed golden lubber marker at top 12 o'clock
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .size(width = 10.dp, height = 6.dp)
+                ) {
+                    val tri = Path().apply {
+                        moveTo(size.width / 2f, size.height)
+                        lineTo(0f, 0f)
+                        lineTo(size.width, 0f)
+                        close()
+                    }
+                    drawPath(tri, SayAccent)
                 }
-                drawPath(north, Color(0xFFEF4444))
-                drawPath(south, Color.White.copy(alpha = 0.7f))
             }
+        }
+
+        Spacer(Modifier.height(3.dp))
+        // Live numeric azimuth & Arabic direction pill (tapping opens full Pro Compass & Qibla)
+        Surface(
+            onClick = { onOpenProCompass?.invoke() ?: onResetNorth() },
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xDD0A0F16),
+            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.5f)),
+            modifier = Modifier.testTag("compass_heading_pill")
+        ) {
             Text(
-                "ش",
-                color = Color(0xFFEF4444),
-                fontSize = if (compact) 10.sp else 12.sp,
-                fontWeight = FontWeight.Black,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 1.dp)
+                text = "${normDeg}° ${shortArabicDir(bearing)}",
+                color = Color.White,
+                fontSize = if (compact) 9.5.sp else 10.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
     }

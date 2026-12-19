@@ -22,8 +22,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.sayarati.model.AppMode
+import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.Pin
+import com.example.sayarati.model.Pt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +59,22 @@ data class TabDef(
     val id: String,
     val label: String,
     val icon: ImageVector
+)
+
+data class HudAnchor(
+    val xFrac: Float,
+    val yFrac: Float
+)
+
+data class CustomShortcutPin(
+    val id: String,
+    val xFrac: Float,
+    val yFrac: Float
+)
+
+data class HudLayoutState(
+    val widgets: Map<String, HudAnchor> = emptyMap(),
+    val shortcuts: List<CustomShortcutPin> = emptyList()
 )
 
 object FileStore {
@@ -136,6 +154,21 @@ object AppPrefs {
     private val _emergencyPhone = MutableStateFlow("")
     val emergencyPhone: StateFlow<String> = _emergencyPhone.asStateFlow()
 
+    private val _guardEnabled = MutableStateFlow(false)
+    val guardEnabled: StateFlow<Boolean> = _guardEnabled.asStateFlow()
+
+    private val _autoGuardOnPark = MutableStateFlow(true)
+    val autoGuardOnPark: StateFlow<Boolean> = _autoGuardOnPark.asStateFlow()
+
+    private val _hudLayoutCar = MutableStateFlow(defaultHudLayout(phone = false))
+    val hudLayoutCar: StateFlow<HudLayoutState> = _hudLayoutCar.asStateFlow()
+
+    private val _hudLayoutPhone = MutableStateFlow(defaultHudLayout(phone = true))
+    val hudLayoutPhone: StateFlow<HudLayoutState> = _hudLayoutPhone.asStateFlow()
+
+    private val _displayMode = MutableStateFlow(DisplayMode.AUTO)
+    val displayMode: StateFlow<DisplayMode> = _displayMode.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -195,6 +228,15 @@ object AppPrefs {
         _meshEnabled.value = prefs.getBoolean("mesh_enabled", true)
         _meshHelpedCount.value = prefs.getInt("mesh_helped_count", 0)
         _emergencyPhone.value = prefs.getString("emergency_phone", "") ?: ""
+        _guardEnabled.value = prefs.getBoolean("guard_enabled", false)
+        _autoGuardOnPark.value = prefs.getBoolean("auto_guard_on_park", true)
+        _hudLayoutCar.value = loadHudLayout(phone = false)
+        _hudLayoutPhone.value = loadHudLayout(phone = true)
+        _displayMode.value = when (prefs.getString("display_mode", "auto")) {
+            "day" -> DisplayMode.DAY
+            "night" -> DisplayMode.NIGHT
+            else -> DisplayMode.AUTO
+        }
     }
 
     fun setMode(m: AppMode) {
@@ -246,6 +288,51 @@ object AppPrefs {
         }
         set(value) = prefs.edit().putString("update_repo", value.trim().take(120)).apply()
 
+    fun armGuard(lat: Double, lng: Double, armedAtMs: Long = System.currentTimeMillis()) {
+        _guardEnabled.value = true
+        prefs.edit()
+            .putBoolean("guard_enabled", true)
+            .putString("guard_lat", lat.toString())
+            .putString("guard_lng", lng.toString())
+            .putLong("guard_armed_at", armedAtMs)
+            .apply()
+    }
+
+    fun disarmGuard() {
+        _guardEnabled.value = false
+        prefs.edit()
+            .putBoolean("guard_enabled", false)
+            .remove("guard_lat")
+            .remove("guard_lng")
+            .putLong("guard_armed_at", 0L)
+            .apply()
+    }
+
+    fun setAutoGuardOnPark(on: Boolean) {
+        _autoGuardOnPark.value = on
+        prefs.edit().putBoolean("auto_guard_on_park", on).apply()
+    }
+
+    val guardAnchor: Pt?
+        get() {
+            if (!_guardEnabled.value) return null
+            val la = prefs.getString("guard_lat", null)?.toDoubleOrNull() ?: return null
+            val lo = prefs.getString("guard_lng", null)?.toDoubleOrNull() ?: return null
+            val t = prefs.getLong("guard_armed_at", 0L)
+            return Pt(la, lo, t)
+        }
+
+    val guardArmedAt: Long
+        get() = prefs.getLong("guard_armed_at", 0L)
+
+    var lastHandledIgnitionAt: Long
+        get() = prefs.getLong("last_handled_ignition_at", 0L)
+        set(value) = prefs.edit().putLong("last_handled_ignition_at", value).apply()
+
+    var lastHandledMotionAt: Long
+        get() = prefs.getLong("last_handled_motion_at", 0L)
+        set(value) = prefs.edit().putLong("last_handled_motion_at", value).apply()
+
     var tripStartMs: Long
         get() {
             val saved = prefs.getLong("trip_start", -1L)
@@ -264,6 +351,23 @@ object AppPrefs {
     var mapTheme: String
         get() = prefs.getString("map_theme", "sahara") ?: "sahara"
         set(value) = prefs.edit().putString("map_theme", value).apply()
+
+    var dayMapTheme: String
+        get() = prefs.getString("day_map_theme", null)?.takeIf { it != "night" }
+            ?: mapTheme.takeIf { it != "night" } ?: "sahara"
+        set(value) {
+            if (value != "night") prefs.edit().putString("day_map_theme", value).apply()
+        }
+
+    fun setDisplayMode(mode: DisplayMode) {
+        _displayMode.value = mode
+        val str = when (mode) {
+            DisplayMode.AUTO -> "auto"
+            DisplayMode.DAY -> "day"
+            DisplayMode.NIGHT -> "night"
+        }
+        prefs.edit().putString("display_mode", str).apply()
+    }
 
     var mapBase: String
         get() = prefs.getString("map_base", null) ?: "google_hybrid"
@@ -398,6 +502,133 @@ object AppPrefs {
         val onKey = if (phone) "tabs_on_phone_v2" else "tabs_on_car"
         prefs.edit().remove(orderKey).remove(onKey).apply()
         _tabsRev.value++
+    }
+
+    // ---- Free-Move HUD Layout & Custom Pinned Shortcuts (Car & Phone Independently) ----
+    fun defaultHudLayout(phone: Boolean): HudLayoutState = HudLayoutState(
+        widgets = mapOf(
+            "compass" to HudAnchor(xFrac = 0.09f, yFrac = if (phone) 0.17f else 0.16f),
+            "zoom" to HudAnchor(xFrac = 0.92f, yFrac = 0.43f),
+            "side_controls" to HudAnchor(xFrac = 0.92f, yFrac = 0.65f),
+            "coords" to HudAnchor(xFrac = 0.72f, yFrac = 0.84f),
+            "speed" to HudAnchor(xFrac = 0.15f, yFrac = 0.84f)
+        ),
+        shortcuts = emptyList()
+    )
+
+    fun hudLayoutFlow(phone: Boolean): StateFlow<HudLayoutState> =
+        if (phone) _hudLayoutPhone else _hudLayoutCar
+
+    private fun hudPrefKey(phone: Boolean): String =
+        if (phone) "hud_layout_phone_v1" else "hud_layout_car_v1"
+
+    private fun loadHudLayout(phone: Boolean): HudLayoutState {
+        val defaults = defaultHudLayout(phone)
+        val raw = prefs.getString(hudPrefKey(phone), null) ?: return defaults
+        return runCatching {
+            val root = JSONObject(raw)
+            val wMap = defaults.widgets.toMutableMap()
+            val wObj = root.optJSONObject("widgets")
+            if (wObj != null) {
+                val it = wObj.keys()
+                while (it.hasNext()) {
+                    val k = it.next()
+                    val o = wObj.optJSONObject(k) ?: continue
+                    val x = o.optDouble("x", Double.NaN)
+                    val y = o.optDouble("y", Double.NaN)
+                    if (!x.isNaN() && !y.isNaN()) {
+                        wMap[k] = HudAnchor(x.toFloat().coerceIn(0.02f, 0.98f), y.toFloat().coerceIn(0.02f, 0.98f))
+                    }
+                }
+            }
+            val sList = mutableListOf<CustomShortcutPin>()
+            val sArr = root.optJSONArray("shortcuts")
+            if (sArr != null) {
+                for (i in 0 until sArr.length()) {
+                    val o = sArr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").trim()
+                    if (id.isNotEmpty()) {
+                        sList.add(
+                            CustomShortcutPin(
+                                id = id,
+                                xFrac = o.optDouble("x", 0.12).toFloat().coerceIn(0.02f, 0.98f),
+                                yFrac = o.optDouble("y", 0.45).toFloat().coerceIn(0.02f, 0.98f)
+                            )
+                        )
+                    }
+                }
+            }
+            HudLayoutState(widgets = wMap, shortcuts = sList)
+        }.getOrDefault(defaults)
+    }
+
+    private fun saveHudLayout(phone: Boolean, state: HudLayoutState) {
+        val root = JSONObject()
+        val wObj = JSONObject()
+        state.widgets.forEach { (k, v) ->
+            wObj.put(k, JSONObject().put("x", v.xFrac.toDouble()).put("y", v.yFrac.toDouble()))
+        }
+        val sArr = JSONArray()
+        state.shortcuts.forEach { s ->
+            sArr.put(
+                JSONObject()
+                    .put("id", s.id)
+                    .put("x", s.xFrac.toDouble())
+                    .put("y", s.yFrac.toDouble())
+            )
+        }
+        root.put("widgets", wObj).put("shortcuts", sArr)
+        prefs.edit().putString(hudPrefKey(phone), root.toString()).apply()
+        if (phone) _hudLayoutPhone.value = state else _hudLayoutCar.value = state
+    }
+
+    fun moveHudWidget(phone: Boolean, key: String, xFrac: Float, yFrac: Float) {
+        val cur = if (phone) _hudLayoutPhone.value else _hudLayoutCar.value
+        val nextWidgets = cur.widgets.toMutableMap()
+        nextWidgets[key] = HudAnchor(xFrac.coerceIn(0.02f, 0.98f), yFrac.coerceIn(0.02f, 0.98f))
+        saveHudLayout(phone, cur.copy(widgets = nextWidgets))
+    }
+
+    fun addHudShortcut(phone: Boolean, shortcutId: String) {
+        val cur = if (phone) _hudLayoutPhone.value else _hudLayoutCar.value
+        if (cur.shortcuts.any { it.id == shortcutId }) return
+        val idx = cur.shortcuts.size
+        // Place neatly along the left edge by default (user can drag anywhere immediately!)
+        val xFrac = if (idx < 5) 0.10f else if (idx < 10) 0.24f else 0.50f
+        val yFrac = (0.32f + (idx % 5) * 0.11f).coerceIn(0.18f, 0.78f)
+        val next = cur.copy(shortcuts = cur.shortcuts + CustomShortcutPin(shortcutId, xFrac, yFrac))
+        saveHudLayout(phone, next)
+    }
+
+    fun moveHudShortcut(phone: Boolean, shortcutId: String, xFrac: Float, yFrac: Float) {
+        val cur = if (phone) _hudLayoutPhone.value else _hudLayoutCar.value
+        val next = cur.copy(
+            shortcuts = cur.shortcuts.map {
+                if (it.id == shortcutId) it.copy(
+                    xFrac = xFrac.coerceIn(0.02f, 0.98f),
+                    yFrac = yFrac.coerceIn(0.02f, 0.98f)
+                ) else it
+            }
+        )
+        saveHudLayout(phone, next)
+    }
+
+    fun removeHudShortcut(phone: Boolean, shortcutId: String) {
+        val cur = if (phone) _hudLayoutPhone.value else _hudLayoutCar.value
+        val next = cur.copy(shortcuts = cur.shortcuts.filterNot { it.id == shortcutId })
+        saveHudLayout(phone, next)
+    }
+
+    fun resetHudLayout(phone: Boolean) {
+        val cur = if (phone) _hudLayoutPhone.value else _hudLayoutCar.value
+        val defaults = defaultHudLayout(phone)
+        // Reset widget positions to default while preserving custom shortcuts stacked neatly on the left
+        val tidyShortcuts = cur.shortcuts.mapIndexed { idx, s ->
+            val xFrac = if (idx < 5) 0.10f else 0.24f
+            val yFrac = (0.32f + (idx % 5) * 0.11f).coerceIn(0.18f, 0.78f)
+            s.copy(xFrac = xFrac, yFrac = yFrac)
+        }
+        saveHudLayout(phone, defaults.copy(shortcuts = tidyShortcuts))
     }
 
     // ---- Pins & Sync ----

@@ -80,12 +80,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WbSunny
+import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.GeoAndRouting
 import com.example.sayarati.data.LocationLinkParser
 import com.example.sayarati.data.MapStyleEngine
 import com.example.sayarati.data.OsmNamesRepo
 import com.example.sayarati.data.SayTheme
 import com.example.sayarati.data.TowersRepo
+import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.IdentifyHit
 import com.example.sayarati.model.NearbyCat
@@ -126,6 +128,9 @@ fun LayersSheetContent(
     onClose: () -> Unit
 ) {
     val cfg by vm.mapConfig.collectAsState()
+    val displayMode by AppPrefs.displayMode.collectAsState()
+    val isNightUi by vm.isNightUi.collectAsState()
+    val solarHint by vm.solarHint.collectAsState()
     var showAddCustom by remember { mutableStateOf(false) }
     var gazetteerCount by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
@@ -141,6 +146,76 @@ fun LayersSheetContent(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("الخرائط والطبقات", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+
+        // Auto Day/Night Mode Selector by Local Sunrise & Sunset
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color.White.copy(alpha = 0.06f),
+            border = BorderStroke(1.dp, (if (isNightUi) SayBlue else SayAccent).copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth().testTag("display_mode_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("وضع العرض (الشروق والغروب)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (isNightUi) "🌙 $solarHint" else "☀️ $solarHint",
+                        color = if (isNightUi) SayBlue else SayAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val modes = listOf(
+                        Triple(DisplayMode.AUTO, "🌅 تلقائي", "شروق/غروب"),
+                        Triple(DisplayMode.DAY, "☀️ نهاري", "إضاءة كاملة"),
+                        Triple(DisplayMode.NIGHT, "🌙 ليلي", "مريح للعين")
+                    )
+                    modes.forEach { (m, title, sub) ->
+                        val selected = displayMode == m
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) SayGreen.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.05f),
+                            border = BorderStroke(1.dp, if (selected) SayGreen else Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 52.dp)
+                                .clickable { vm.setDisplayMode(m) }
+                                .testTag("display_mode_${m.id}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    title,
+                                    color = if (selected) SayGreen else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    sub,
+                                    color = SayTextSecondary,
+                                    fontSize = 10.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Map Themes (Sahara, Rahal, Kashta, Classic, Night...)
         Text("ثيمات البر والخرائط (تعمل بدون نت مع مسميات المناطق)", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)

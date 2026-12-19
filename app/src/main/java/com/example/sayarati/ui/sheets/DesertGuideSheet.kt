@@ -66,11 +66,18 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+import com.example.sayarati.model.GeoMath
+import kotlin.math.cos
+import kotlin.math.sin
+
 @Composable
 fun DesertGuideSheetContent(
     lat: Double,
     lng: Double,
-    locationLabel: String
+    locationLabel: String,
+    carLat: Double? = null,
+    carLng: Double? = null,
+    carName: String? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -248,82 +255,202 @@ fun DesertGuideSheetContent(
             }
         }
 
-        // 2. Live Qibla Compass Card (100% Offline)
+        // 2. Pro Live Compass & Qibla + Car Bearing Card (100% Offline)
+        val carBearingDeg = remember(lat, lng, carLat, carLng) {
+            if (carLat != null && carLng != null) GeoMath.bearing(lat, lng, carLat, carLng) else null
+        }
+        val carDistMeters = remember(lat, lng, carLat, carLng) {
+            if (carLat != null && carLng != null) GeoMath.meters(lat, lng, carLat, carLng) else null
+        }
+        val headingInt = ((deviceAzimuth % 360f) + 360f).roundToInt() % 360
+        val headingArabic = GeoMath.dirName(deviceAzimuth.toDouble())
+
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             color = SayTileBg,
-            border = BorderStroke(1.5.dp, if (aligned) SayGreen else SayAccent.copy(alpha = 0.4f)),
+            border = BorderStroke(1.5.dp, if (aligned) SayGreen else SayAccent.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(modifier = Modifier.size(116.dp), contentAlignment = Alignment.Center) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val cx = size.width / 2f
-                        val cy = size.height / 2f
-                        val r = size.minDimension / 2f - 6f
-                        drawCircle(
-                            color = if (aligned) Color(0xFF10B981).copy(alpha = 0.16f) else Color(0xFF0B1220),
-                            radius = r
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Filled.Explore, contentDescription = null, tint = if (aligned) SayGreen else SayAccent, modifier = Modifier.size(20.dp))
+                        Text("البوصلة الاحترافية والقبلة (بدون نت)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF0B1220),
+                        border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            "${headingInt}° • $headingArabic",
+                            color = SayAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
-                        drawCircle(
-                            color = if (aligned) Color(0xFF22C55E) else Color.White.copy(alpha = 0.25f),
-                            radius = r,
-                            style = Stroke(width = 3f)
-                        )
-                        // North indicator tick
-                        rotate(degrees = -deviceAzimuth, pivot = Offset(cx, cy)) {
-                            drawLine(
-                                color = Color(0xFFEF4444),
-                                start = Offset(cx, cy - r + 4f),
-                                end = Offset(cx, cy - r + 16f),
-                                strokeWidth = 4f
-                            )
-                        }
-                        // Qibla needle pointing toward Kaaba relative to device heading
-                        val needleDeg = if (hasCompassSensor) qiblaRelDeg else solar.qiblaBearingDeg.toFloat()
-                        rotate(degrees = needleDeg, pivot = Offset(cx, cy)) {
-                            val arrow = Path().apply {
-                                moveTo(cx, cy - r + 12f)
-                                lineTo(cx - 10f, cy + 8f)
-                                lineTo(cx, cy)
-                                lineTo(cx + 10f, cy + 8f)
-                                close()
-                            }
-                            drawPath(arrow, color = if (aligned) Color(0xFF22C55E) else Color(0xFFF59E0B))
-                        }
-                        drawCircle(color = Color.White, radius = 5f)
                     }
                 }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Filled.Explore, contentDescription = null, tint = if (aligned) SayGreen else SayAccent, modifier = Modifier.size(18.dp))
-                        Text("بوصلة القبلة (بدون نت)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(modifier = Modifier.size(148.dp), contentAlignment = Alignment.Center) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val r = size.minDimension / 2f - 6f
+
+                            drawCircle(
+                                color = if (aligned) Color(0xFF10B981).copy(alpha = 0.16f) else Color(0xFF0A111D),
+                                radius = r
+                            )
+                            drawCircle(
+                                color = if (aligned) Color(0xFF22C55E) else SayAccent.copy(alpha = 0.5f),
+                                radius = r,
+                                style = Stroke(width = 3f)
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.12f),
+                                radius = r - 18f,
+                                style = Stroke(width = 1.2f)
+                            )
+
+                            // Fixed top lubber triangle
+                            val lubber = Path().apply {
+                                moveTo(cx, cy - r + 8f)
+                                lineTo(cx - 6f, cy - r - 3f)
+                                lineTo(cx + 6f, cy - r - 3f)
+                                close()
+                            }
+                            drawPath(lubber, SayAccent)
+
+                            // 72 precision ticks (every 5°) rotating with device azimuth
+                            rotate(degrees = -deviceAzimuth, pivot = Offset(cx, cy)) {
+                                for (i in 0 until 72) {
+                                    val deg = i * 5.0
+                                    val rad = Math.toRadians(deg - 90.0)
+                                    val isCard = i % 18 == 0
+                                    val isInter = i % 9 == 0 && !isCard
+                                    val is15 = i % 3 == 0 && !isCard && !isInter
+                                    val len = when {
+                                        isCard -> 13f
+                                        isInter -> 9f
+                                        is15 -> 6.5f
+                                        else -> 3.5f
+                                    }
+                                    val col = when {
+                                        i == 0 -> Color(0xFFEF4444)
+                                        isCard -> SayAccent
+                                        isInter -> Color.White.copy(alpha = 0.8f)
+                                        else -> Color.White.copy(alpha = 0.35f)
+                                    }
+                                    val cA = cos(rad).toFloat()
+                                    val sA = sin(rad).toFloat()
+                                    drawLine(
+                                        color = col,
+                                        start = Offset(cx + (r - len) * cA, cy + (r - len) * sA),
+                                        end = Offset(cx + (r - 2f) * cA, cy + (r - 2f) * sA),
+                                        strokeWidth = if (isCard) 3f else if (isInter) 2f else 1.2f
+                                    )
+                                }
+
+                                // Classic crimson/silver North-South reference needle
+                                val nsLen = r * 0.42f
+                                val nsW = 6f
+                                drawPath(
+                                    Path().apply {
+                                        moveTo(cx, cy - nsLen)
+                                        lineTo(cx - nsW, cy)
+                                        lineTo(cx + nsW, cy)
+                                        close()
+                                    },
+                                    color = Color(0xFFEF4444).copy(alpha = 0.85f)
+                                )
+                                drawPath(
+                                    Path().apply {
+                                        moveTo(cx, cy + nsLen)
+                                        lineTo(cx - nsW, cy)
+                                        lineTo(cx + nsW, cy)
+                                        close()
+                                    },
+                                    color = Color.White.copy(alpha = 0.45f)
+                                )
+                            }
+
+                            // Optional linked Car vector arrow (Blue)
+                            if (carBearingDeg != null) {
+                                val carRel = if (hasCompassSensor) {
+                                    ((carBearingDeg.toFloat() - deviceAzimuth + 540f) % 360f) - 180f
+                                } else carBearingDeg.toFloat()
+                                rotate(degrees = carRel, pivot = Offset(cx, cy)) {
+                                    val carArrow = Path().apply {
+                                        moveTo(cx, cy - r + 20f)
+                                        lineTo(cx - 7f, cy - r + 34f)
+                                        lineTo(cx + 7f, cy - r + 34f)
+                                        close()
+                                    }
+                                    drawPath(carArrow, color = Color(0xFF38BDF8))
+                                }
+                            }
+
+                            // Qibla needle pointing toward Kaaba relative to device heading
+                            val needleDeg = if (hasCompassSensor) qiblaRelDeg else solar.qiblaBearingDeg.toFloat()
+                            rotate(degrees = needleDeg, pivot = Offset(cx, cy)) {
+                                val arrow = Path().apply {
+                                    moveTo(cx, cy - r + 10f)
+                                    lineTo(cx - 10f, cy + 6f)
+                                    lineTo(cx, cy - 2f)
+                                    lineTo(cx + 10f, cy + 6f)
+                                    close()
+                                }
+                                drawPath(arrow, color = if (aligned) Color(0xFF22C55E) else Color(0xFFF59E0B))
+                            }
+                            drawCircle(color = Color.White, radius = 5.5f)
+                            drawCircle(color = Color(0xFF0A111D), radius = 2.2f)
+                        }
                     }
-                    Text(
-                        "الاتجاه: ${solar.qiblaDirArabic} (${solar.qiblaBearingDeg.roundToInt()}°)",
-                        color = SayAccent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        "المسافة إلى مكة: ${solar.distToMakkahKm} كم",
-                        color = SayTextSecondary,
-                        fontSize = 12.sp
-                    )
-                    Text(
-                        when {
-                            !hasCompassSensor -> "جهازك لا يحتوي على مستشعر بوصلة — اتبع زاوية ${solar.qiblaBearingDeg.roundToInt()}° من الشمال"
-                            aligned -> "🕋 أنت متجه نحو القبلة تماماً ✅"
-                            else -> "وجّه الجوال بشكل مسطّح حتى يصبح السهم للأعلى باللون الأخضر"
-                        },
-                        color = if (aligned) SayGreen else SayMuted,
-                        fontSize = 11.sp,
-                        fontWeight = if (aligned) FontWeight.Bold else FontWeight.Normal
-                    )
+
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            "🕋 القبلة: ${solar.qiblaDirArabic} (${solar.qiblaBearingDeg.roundToInt()}°)",
+                            color = if (aligned) SayGreen else SayAccent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            "المسافة إلى مكة: ${solar.distToMakkahKm} كم",
+                            color = SayTextSecondary,
+                            fontSize = 12.sp
+                        )
+                        if (carBearingDeg != null && carDistMeters != null) {
+                            Text(
+                                "🚗 ${carName ?: "السيارة"}: ${GeoMath.fmtDist(carDistMeters)} (${GeoMath.dirName(carBearingDeg)} • ${carBearingDeg.roundToInt()}°)",
+                                color = Color(0xFF38BDF8),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            when {
+                                !hasCompassSensor -> "جهازك لا يحتوي مستشعر بوصلة — اتبع زاوية ${solar.qiblaBearingDeg.roundToInt()}° من الشمال"
+                                aligned -> "🕋 أنت متجه نحو القبلة تماماً ✅"
+                                else -> "وجّه الجهاز أفقياً حتى يطابق السهم الذهبي العلامة العليا باللون الأخضر"
+                            },
+                            color = if (aligned) SayGreen else SayMuted,
+                            fontSize = 11.sp,
+                            fontWeight = if (aligned) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
                 }
             }
         }

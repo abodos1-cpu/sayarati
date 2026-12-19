@@ -61,6 +61,37 @@ object DesertGuideEngine {
     private const val KAABA_LAT = 21.422487
     private const val KAABA_LNG = 39.826206
 
+    /** Returns (sunriseHrs, sunsetHrs) in local fractional hours [0, 24) for the given coordinates. */
+    private fun sunriseSunsetHours(lat: Double, lng: Double, cal: Calendar): Pair<Double, Double> {
+        val year = cal.get(Calendar.YEAR)
+        val month = cal.get(Calendar.MONTH) + 1
+        val day = cal.get(Calendar.DAY_OF_MONTH)
+        val tzHours = TimeZone.getDefault().getOffset(cal.timeInMillis) / 3_600_000.0
+        val jd = julianDate(year, month, day) - lng / (15.0 * 24.0)
+        val (decl, eqTime) = sunPosition(jd + 0.5)
+        val dhuhrHrs = fixHour(12.0 + tzHours - lng / 15.0 - eqTime)
+        val sunriseDiff = sunAngleTimeDiff(0.833, lat, decl)
+        return (dhuhrHrs - sunriseDiff) to (dhuhrHrs + sunriseDiff)
+    }
+
+    /** True when local sun is below the horizon (before sunrise or at/after sunset). */
+    fun isCurrentlyNight(lat: Double, lng: Double, cal: Calendar = Calendar.getInstance()): Boolean {
+        val (sunriseHrs, sunsetHrs) = sunriseSunsetHours(lat, lng, cal)
+        val nowHrs = cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60.0
+        return nowHrs < sunriseHrs || nowHrs >= sunsetHrs
+    }
+
+    /** Compact Arabic status showing current solar phase and next sunrise/sunset clock time. */
+    fun solarPhaseLabel(lat: Double, lng: Double, cal: Calendar = Calendar.getInstance()): String {
+        val (sunriseHrs, sunsetHrs) = sunriseSunsetHours(lat, lng, cal)
+        val nowHrs = cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60.0
+        return if (nowHrs < sunriseHrs || nowHrs >= sunsetHrs) {
+            "ليلي • الشروق ${formatClock(sunriseHrs)}"
+        } else {
+            "نهاري • الغروب ${formatClock(sunsetHrs)}"
+        }
+    }
+
     /** 100% offline astronomical Qibla + Sunrise/Sunset + Umm al-Qura Saudi Prayer Times. */
     fun computeSolarAndPrayer(lat: Double, lng: Double, cal: Calendar = Calendar.getInstance()): SolarAndPrayerTimes {
         val qibla = GeoMath.bearing(lat, lng, KAABA_LAT, KAABA_LNG)

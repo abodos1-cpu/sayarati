@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
@@ -103,27 +104,38 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sayarati.BuildConfig
 import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.data.HudAnchor
 import com.example.sayarati.data.LocationLinkParser
 import com.example.sayarati.model.AppMode
+import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.Place
 import com.example.sayarati.service.CarTrackingService
+import com.example.sayarati.service.PhoneGuardService
 import com.example.sayarati.ui.components.ActionTile
+import com.example.sayarati.ui.components.AddStopSheetContent
 import com.example.sayarati.ui.components.BackGuide
 import com.example.sayarati.ui.components.CompassButton
 import com.example.sayarati.ui.components.CoordsBadge
+import com.example.sayarati.ui.components.DraggableHudSlot
+import com.example.sayarati.ui.components.FloatingShortcutButton
 import com.example.sayarati.ui.components.GlassCard
+import com.example.sayarati.ui.components.HudEditBanner
+import com.example.sayarati.ui.components.HudShortcutCatalog
 import com.example.sayarati.ui.components.IdentifyBubbleCard
-import com.example.sayarati.ui.components.NavBanner
+import com.example.sayarati.ui.components.ProNavBanner
+import com.example.sayarati.ui.components.RoutePreviewCard
 import com.example.sayarati.ui.components.SayNavBar
 import com.example.sayarati.ui.components.SayNavItem
+import com.example.sayarati.ui.components.ShortcutPickerSheetContent
 import com.example.sayarati.ui.components.SideBtn
 import com.example.sayarati.ui.components.SpeedBadge
 import com.example.sayarati.ui.components.StatusChip
 import com.example.sayarati.ui.components.StatusLine
 import com.example.sayarati.ui.components.ZoomButtons
 import com.example.sayarati.ui.map.SayMapView
+import com.example.sayarati.ui.viewmodel.SpeedUiState
 import com.example.sayarati.ui.sheets.AboutDialog
 import com.example.sayarati.ui.sheets.AppUpdateSheetContent
 import com.example.sayarati.ui.sheets.ConvoySheetContent
@@ -153,7 +165,7 @@ import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import java.util.Locale
 
 private enum class ActiveSheet {
-    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE
+    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -182,11 +194,20 @@ fun MainMapScreen(
     val phoneRecording by vm.phoneRecording.collectAsState()
     val awakeAlways by AppPrefs.awakeAlways.collectAsState()
     val tabsRev by AppPrefs.tabsRev.collectAsState()
+    val hudLayout by AppPrefs.hudLayoutFlow(isPhone).collectAsState()
+    val autoGuardOnPark by AppPrefs.autoGuardOnPark.collectAsState()
+    val isNightUi by vm.isNightUi.collectAsState()
+    val solarHint by vm.solarHint.collectAsState()
+    val displayMode by AppPrefs.displayMode.collectAsState()
+    val quickStops by vm.quickStops.collectAsState()
+    val quickStopsLoading by vm.quickStopsLoading.collectAsState()
+    val savedPins by AppPrefs.pins.collectAsState()
 
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
     var desertGuideTarget by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
     var statusExpanded by remember { mutableStateOf(false) }
+    var hudEditMode by remember { mutableStateOf(false) }
 
     // Dialog states
     var pinDraft by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
@@ -333,6 +354,33 @@ fun MainMapScreen(
         }
     }
 
+    fun triggerCustomShortcut(id: String) {
+        when (id) {
+            "save_pin" -> openPinAtCurrent()
+            "pins" -> sheet = ActiveSheet.PINS
+            "desert_guide" -> openDesertGuideAtCurrent()
+            "convoy" -> sheet = ActiveSheet.CONVOY
+            "back_mode" -> vm.toggleBackMode()
+            "share_loc" -> shareMyLocation()
+            "search" -> sheet = ActiveSheet.SEARCH
+            "layers" -> sheet = ActiveSheet.LAYERS
+            "locate" -> vm.locateMe()
+            "find_car" -> if (isPhone) vm.findCar() else vm.locateMe()
+            "guard" -> {
+                if (isPhone) {
+                    vm.togglePhoneGuard()
+                } else {
+                    sheet = ActiveSheet.MESH
+                }
+            }
+            "offline" -> sheet = ActiveSheet.OFFLINE
+            "tower" -> vm.findNearestTower()
+            "history" -> sheet = ActiveSheet.HISTORY
+            "sync" -> vm.syncNow(showSuccess = true)
+            "app_update" -> sheet = ActiveSheet.APP_UPDATE
+        }
+    }
+
     val navTabs = remember(tabsRev, isPhone) {
         AppPrefs.visibleTabs(isPhone).map { t ->
             SayNavItem(t.id, t.icon, t.label) { handleTab(t.id) }
@@ -344,6 +392,11 @@ fun MainMapScreen(
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(SayBg)) {
         val isCompact = maxWidth < 600.dp
         isCompactScreen = isCompact
+        val containerW = constraints.maxWidth.toFloat()
+        val containerH = constraints.maxHeight.toFloat()
+        val defaultHud = remember(isPhone) { AppPrefs.defaultHudLayout(isPhone) }
+        fun anchorFor(key: String): HudAnchor =
+            hudLayout.widgets[key] ?: defaultHud.widgets[key] ?: HudAnchor(0.5f, 0.5f)
 
         // 1. Full-screen MapLibre Map
         SayMapView(
@@ -352,18 +405,29 @@ fun MainMapScreen(
             onStyleReady = { vm.redrawOverlays() },
             onUserMove = { vm.pauseFollow() },
             onIdle = { vm.onMapIdle() },
-            onTap = { lat, lng -> vm.onMapTap(lat, lng) },
+            onTap = { lat, lng -> if (!hudEditMode) vm.onMapTap(lat, lng) },
             onLongPress = { lat, lng ->
-                vm.clearIdentify()
-                vm.mapController.updatePicked(lat, lng)
-                selectedPlace = Place("موقع محدد", "", lat, lng)
-                sheet = ActiveSheet.PLACE
+                if (!hudEditMode) {
+                    vm.clearIdentify()
+                    vm.mapController.updatePicked(lat, lng)
+                    selectedPlace = Place("موقع محدد", "", lat, lng)
+                    sheet = ActiveSheet.PLACE
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Top Area: Status Card / NavBanner + Compass
-        Row(
+        // Subtle non-interactive night driving eye-comfort dimming layer
+        if (isNightUi) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.14f))
+            )
+        }
+
+        // 2. Top Area: Edit Banner OR Status Card / Trip Preview / NavBanner
+        Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -371,12 +435,22 @@ fun MainMapScreen(
                 .padding(
                     horizontal = if (isCompact) 10.dp else 12.dp,
                     vertical = if (isCompact) 6.dp else 10.dp
-                ),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp)
+                )
         ) {
-            // Top Status Card, Trip Preview Banner, or Nav Banner
-            Box(modifier = Modifier.weight(1f)) {
+            if (hudEditMode) {
+                HudEditBanner(
+                    isCompact = isCompact,
+                    onAddShortcut = { sheet = ActiveSheet.SHORTCUT_PICKER },
+                    onReset = {
+                        AppPrefs.resetHudLayout(isPhone)
+                        vm.emitToast("تمت إعادة ترتيب الشاشة للوضع الافتراضي ✅")
+                    },
+                    onDone = {
+                        hudEditMode = false
+                        vm.emitToast("تم حفظ ترتيب الشاشة والاختصارات ✅")
+                    }
+                )
+            } else {
                 val activePreview = previewTrip
                 if (activePreview != null) {
                     GlassCard(
@@ -418,8 +492,13 @@ fun MainMapScreen(
                             }
                         }
                     }
-                } else if (nav.active || nav.loading) {
-                    NavBanner(nav = nav, onStop = { vm.stopNavigation() })
+                } else if (nav.active || (nav.loading && nav.route == null)) {
+                    ProNavBanner(
+                        nav = nav,
+                        onStop = { vm.stopNavigation() },
+                        onAddStop = { sheet = ActiveSheet.ADD_STOP },
+                        onRemoveStop = { vm.removeWaypointStop(it) }
+                    )
                 } else if (!isPhone) {
                     CarStatusHeader(
                         gps = carStatus.gps,
@@ -447,7 +526,9 @@ fun MainMapScreen(
                         up = phoneState.up,
                         source = phoneState.source,
                         channelBadge = phoneState.channelBadge,
+                        ignition = phoneState.ignition,
                         alarm = phoneState.alarm,
+                        alarmReason = phoneState.alarmReason,
                         guardActive = phoneState.guard != null,
                         btScanning = phoneState.btScanning,
                         btAutoListening = phoneState.btAutoListening,
@@ -460,70 +541,162 @@ fun MainMapScreen(
                         onOpenQrScanner = onOpenQrScanner,
                         onOpenMesh = { sheet = ActiveSheet.MESH },
                         onSendSms = { launchEmergencySms() },
-                        onDismissAlarm = { vm.togglePhoneGuard() }
+                        onDismissAlarm = { vm.dismissPhoneAlarm(disarmGuardToo = true) }
                     )
                 }
             }
+        }
 
+        // 3. Free-Move HUD Layer (Pro Compass, Zoom, Side Controls, Coords, Speed, and ANY Custom Shortcuts)
+        val compassPos = anchorFor("compass")
+        DraggableHudSlot(
+            slotKey = "compass",
+            xFrac = compassPos.xFrac,
+            yFrac = compassPos.yFrac,
+            containerWidthPx = containerW,
+            containerHeightPx = containerH,
+            editMode = hudEditMode,
+            onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "compass", x, y) }
+        ) {
             CompassButton(
                 bearing = camera.bearing,
                 compact = isCompact,
-                onResetNorth = { vm.mapController.resetNorth() }
+                onResetNorth = { if (!hudEditMode) vm.mapController.resetNorth() },
+                onOpenProCompass = { if (!hudEditMode) openDesertGuideAtCurrent() }
             )
         }
 
-        // 3. Right Side Map Controls (In RTL, Start is right edge)
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = if (isCompact) 10.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        val zoomPos = anchorFor("zoom")
+        DraggableHudSlot(
+            slotKey = "zoom",
+            xFrac = zoomPos.xFrac,
+            yFrac = zoomPos.yFrac,
+            containerWidthPx = containerW,
+            containerHeightPx = containerH,
+            editMode = hudEditMode,
+            onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "zoom", x, y) }
         ) {
             ZoomButtons(
                 is3d = camera.tilt > 5.0,
                 compact = isCompact,
-                onZoomIn = { vm.mapController.zoomIn() },
-                onZoomOut = { vm.mapController.zoomOut() },
-                onToggle3d = { vm.mapController.toggle3d() }
+                onZoomIn = { if (!hudEditMode) vm.mapController.zoomIn() },
+                onZoomOut = { if (!hudEditMode) vm.mapController.zoomOut() },
+                onToggle3d = { if (!hudEditMode) vm.mapController.toggle3d() }
             )
-            // Always provide 1-tap My Location / Follow Mode on BOTH Phone and Car!
-            SideBtn(
-                icon = follow.icon,
-                contentDescription = if (follow == FollowMode.FREE) "موقعي" else follow.label,
-                active = follow != FollowMode.FREE,
-                compact = isCompact,
-                onClick = { vm.cycleFollow() },
-                tag = "side_follow_btn"
-            )
-            // Optional quick jump to linked Car only when a car location exists in Phone Mode
-            if (isPhone && phoneState.car != null) {
-                SideBtn(
-                    icon = Icons.Filled.DirectionsCar,
-                    contentDescription = "وين سيارتي",
-                    compact = isCompact,
-                    onClick = { vm.findCar() },
-                    tag = "side_find_car_btn"
-                )
-            }
-            // Active Convoy quick-access side button when user is inside a Convoy group
-            if (convoyState.active) {
-                SideBtn(
-                    icon = Icons.Filled.Groups,
-                    contentDescription = "القافلة (${convoyState.members.size})",
-                    active = true,
-                    compact = isCompact,
-                    onClick = { sheet = ActiveSheet.CONVOY },
-                    tag = "side_convoy_btn"
-                )
-            }
-            if (!isCompact) {
-                SideBtn(Icons.Filled.Search, "بحث", { sheet = ActiveSheet.SEARCH }, compact = false, tag = "side_search_btn")
-            }
-            SideBtn(Icons.Filled.Layers, "الطبقات", { sheet = ActiveSheet.LAYERS }, compact = isCompact, tag = "side_layers_btn")
         }
 
-        // 4. Bottom Overlay Stack (Identify Bubble, Speed & Coords, Bottom NavBar)
+        val sidePos = anchorFor("side_controls")
+        DraggableHudSlot(
+            slotKey = "side_controls",
+            xFrac = sidePos.xFrac,
+            yFrac = sidePos.yFrac,
+            containerWidthPx = containerW,
+            containerHeightPx = containerH,
+            editMode = hudEditMode,
+            onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "side_controls", x, y) }
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                SideBtn(
+                    icon = follow.icon,
+                    contentDescription = if (follow == FollowMode.FREE) "موقعي" else follow.label,
+                    active = follow != FollowMode.FREE,
+                    compact = isCompact,
+                    onClick = { if (!hudEditMode) vm.cycleFollow() },
+                    tag = "side_follow_btn"
+                )
+                if (isPhone && phoneState.car != null) {
+                    SideBtn(
+                        icon = Icons.Filled.DirectionsCar,
+                        contentDescription = "وين سيارتي",
+                        compact = isCompact,
+                        onClick = { if (!hudEditMode) vm.findCar() },
+                        tag = "side_find_car_btn"
+                    )
+                }
+                if (convoyState.active) {
+                    SideBtn(
+                        icon = Icons.Filled.Groups,
+                        contentDescription = "القافلة (${convoyState.members.size})",
+                        active = true,
+                        compact = isCompact,
+                        onClick = { if (!hudEditMode) sheet = ActiveSheet.CONVOY },
+                        tag = "side_convoy_btn"
+                    )
+                }
+                if (!isCompact) {
+                    SideBtn(Icons.Filled.Search, "بحث", { if (!hudEditMode) sheet = ActiveSheet.SEARCH }, compact = false, tag = "side_search_btn")
+                }
+                SideBtn(Icons.Filled.Layers, "الطبقات", { if (!hudEditMode) sheet = ActiveSheet.LAYERS }, compact = isCompact, tag = "side_layers_btn")
+            }
+        }
+
+        val coordsPos = anchorFor("coords")
+        val badgePos = if (!isPhone) carStatus.pos else userPos
+        DraggableHudSlot(
+            slotKey = "coords",
+            xFrac = coordsPos.xFrac,
+            yFrac = coordsPos.yFrac,
+            containerWidthPx = containerW,
+            containerHeightPx = containerH,
+            editMode = hudEditMode,
+            onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "coords", x, y) }
+        ) {
+            CoordsBadge(
+                lat = badgePos?.lat ?: camera.lat,
+                lng = badgePos?.lng ?: camera.lng,
+                compact = isCompact,
+                onCopy = { if (!hudEditMode) copyText(it, "تم نسخ الإحداثية ✅") }
+            )
+        }
+
+        val speedPos = anchorFor("speed")
+        val effectiveSpeed = if (hudEditMode && speed.speed < 5 && speed.camDist == null) {
+            speed.copy(speed = 80, limit = speed.limit ?: 120)
+        } else speed
+        if (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null) {
+            DraggableHudSlot(
+                slotKey = "speed",
+                xFrac = speedPos.xFrac,
+                yFrac = speedPos.yFrac,
+                containerWidthPx = containerW,
+                containerHeightPx = containerH,
+                editMode = hudEditMode,
+                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "speed", x, y) }
+            ) {
+                SpeedBadge(
+                    state = effectiveSpeed,
+                    compact = isCompact,
+                    onClick = { if (!hudEditMode) showSpeedDialog = true }
+                )
+            }
+        }
+
+        // User-added Custom Shortcuts freely positioned anywhere on screen
+        hudLayout.shortcuts.forEach { pin ->
+            val spec = HudShortcutCatalog.byId(pin.id) ?: return@forEach
+            DraggableHudSlot(
+                slotKey = "sc_${pin.id}",
+                xFrac = pin.xFrac,
+                yFrac = pin.yFrac,
+                containerWidthPx = containerW,
+                containerHeightPx = containerH,
+                editMode = hudEditMode,
+                onPositionCommitted = { x, y -> AppPrefs.moveHudShortcut(isPhone, pin.id, x, y) },
+                onRemove = { AppPrefs.removeHudShortcut(isPhone, pin.id) }
+            ) {
+                FloatingShortcutButton(
+                    spec = spec,
+                    compact = isCompact,
+                    editMode = hudEditMode,
+                    onClick = { triggerCustomShortcut(pin.id) }
+                )
+            }
+        }
+
+        // 4. Bottom Overlay Stack (Identify Bubble + Bottom NavBar)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -535,7 +708,17 @@ fun MainMapScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp)
         ) {
-            if (identify.visible) {
+            if (nav.previewMode && nav.route != null && !hudEditMode) {
+                RoutePreviewCard(
+                    nav = nav,
+                    onSelectRoute = { vm.selectAlternativeRoute(it) },
+                    onSelectPref = { vm.setRoutePreference(it) },
+                    onAddStop = { sheet = ActiveSheet.ADD_STOP },
+                    onRemoveStop = { vm.removeWaypointStop(it) },
+                    onStartNav = { vm.confirmStartNavigation() },
+                    onCancel = { vm.stopNavigation() }
+                )
+            } else if (identify.visible && !hudEditMode) {
                 IdentifyBubbleCard(
                     lat = identify.lat,
                     lng = identify.lng,
@@ -574,21 +757,6 @@ fun MainMapScreen(
                     onRetry = { vm.retryIdentify() },
                     onDismiss = { vm.clearIdentify() }
                 )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                val badgePos = if (!isPhone) carStatus.pos else userPos
-                CoordsBadge(
-                    lat = badgePos?.lat ?: camera.lat,
-                    lng = badgePos?.lng ?: camera.lng,
-                    compact = isCompact,
-                    onCopy = { copyText(it, "تم نسخ الإحداثية ✅") }
-                )
-                SpeedBadge(state = speed, compact = isCompact, onClick = { showSpeedDialog = true })
             }
 
             SayNavBar(items = navTabs, compact = isCompact)
@@ -647,6 +815,24 @@ fun MainMapScreen(
                     isCompact = isCompactScreen,
                     paired = phoneState.paired,
                     awakeAlways = awakeAlways,
+                    autoGuardOnPark = autoGuardOnPark,
+                    displayMode = displayMode,
+                    isNightUi = isNightUi,
+                    solarHint = solarHint,
+                    onCycleDisplayMode = { vm.cycleDisplayMode() },
+                    onEditHudLayout = {
+                        sheet = ActiveSheet.NONE
+                        hudEditMode = true
+                        vm.emitToast("اسحب أي أيقونة أو بيانات لأي مكان بالشاشة، أو اضغط + لإضافة اختصار ✨")
+                    },
+                    onToggleAutoGuard = {
+                        val next = !autoGuardOnPark
+                        AppPrefs.setAutoGuardOnPark(next)
+                        if (next && isPhone && phoneState.paired) {
+                            PhoneGuardService.start(context)
+                        }
+                        vm.emitToast(if (next) "🛡️ الحارس التلقائي مفعّل — سينبّهك عند تشغيل السيارة أو تحريكها" else "تم إيقاف التفعيل التلقائي للحارس")
+                    },
                     onCheckUpdate = { sheet = ActiveSheet.APP_UPDATE },
                     onVoiceAlerts = { sheet = ActiveSheet.VOICE_ALERTS },
                     onShareLocation = { sheet = ActiveSheet.NONE; shareMyLocation() },
@@ -722,12 +908,31 @@ fun MainMapScreen(
                 )
                 ActiveSheet.DESERT_GUIDE -> {
                     val target = desertGuideTarget ?: Triple(camera.lat, camera.lng, "موقعك الحالي")
+                    val linkedCar = if (isPhone && phoneState.paired) phoneState.car else null
                     DesertGuideSheetContent(
                         lat = target.first,
                         lng = target.second,
-                        locationLabel = target.third
+                        locationLabel = target.third,
+                        carLat = linkedCar?.lat,
+                        carLng = linkedCar?.lng,
+                        carName = if (linkedCar != null) phoneState.carName else null
                     )
                 }
+                ActiveSheet.SHORTCUT_PICKER -> ShortcutPickerSheetContent(
+                    isPhone = isPhone,
+                    activeShortcutIds = hudLayout.shortcuts.map { it.id }.toSet(),
+                    onToggleShortcut = { id ->
+                        if (hudLayout.shortcuts.any { it.id == id }) {
+                            AppPrefs.removeHudShortcut(isPhone, id)
+                        } else {
+                            AppPrefs.addHudShortcut(isPhone, id)
+                        }
+                    },
+                    onDone = {
+                        sheet = ActiveSheet.NONE
+                        hudEditMode = true
+                    }
+                )
                 ActiveSheet.VOICE_ALERTS -> VoiceAlertsSheetContent(
                     speedLimitFallback = speed.fallback,
                     onEditSpeedLimit = {
@@ -758,6 +963,16 @@ fun MainMapScreen(
                     onSendEmergencySms = { target ->
                         sheet = ActiveSheet.NONE
                         launchEmergencySms(target)
+                    }
+                )
+                ActiveSheet.ADD_STOP -> AddStopSheetContent(
+                    loading = quickStopsLoading,
+                    quickStops = quickStops,
+                    savedPins = savedPins,
+                    onPickCategory = { cat -> vm.searchQuickStops(cat) },
+                    onAddStop = { stop ->
+                        sheet = ActiveSheet.NONE
+                        vm.addWaypointStop(stop)
                     }
                 )
                 ActiveSheet.NONE -> Unit
@@ -882,7 +1097,9 @@ private fun PhoneStatusHeader(
     up: Long,
     source: String,
     channelBadge: String,
+    ignition: String,
     alarm: Boolean,
+    alarmReason: String,
     guardActive: Boolean,
     btScanning: Boolean,
     btAutoListening: Boolean,
@@ -919,15 +1136,23 @@ private fun PhoneStatusHeader(
             if (phoneRecording) {
                 StatusChip("🔴 مسار", SayRed, compact = compact)
             }
+            if (paired && guardActive) {
+                StatusChip("🛡️ حارس", SayGreen, compact = compact)
+            }
             Spacer(Modifier.weight(1f))
             if (paired && car != null) {
+                val ignDot = when (ignition) {
+                    "on" -> "🟢 "
+                    "off" -> "🅿️ "
+                    else -> ""
+                }
                 Surface(
                     onClick = onFindCar,
                     shape = RoundedCornerShape(12.dp),
                     color = SayBlue.copy(alpha = 0.25f),
                     border = BorderStroke(1.dp, SayBlue.copy(alpha = 0.7f)),
                     modifier = Modifier
-                        .widthIn(max = if (compact) 115.dp else 160.dp)
+                        .widthIn(max = if (compact) 125.dp else 170.dp)
                         .testTag("header_find_car_btn")
                 ) {
                     Row(
@@ -937,7 +1162,7 @@ private fun PhoneStatusHeader(
                         Icon(Icons.Filled.DirectionsCar, contentDescription = "موقع السيارة", tint = Color(0xFF93C5FD), modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            carName,
+                            "$ignDot$carName",
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -979,15 +1204,21 @@ private fun PhoneStatusHeader(
         if (expanded) {
             Spacer(Modifier.height(8.dp))
             if (paired && car != null) {
-                val mins = if (up > 0) ((System.currentTimeMillis() - up) / 60_000L).coerceAtLeast(0) else -1
+                val secs = if (up > 0) ((System.currentTimeMillis() - up) / 1000L).coerceAtLeast(0) else -1
                 val ago = when {
-                    mins < 0 -> "ننتظر التحديث…"
-                    mins == 0L -> "الآن"
-                    mins < 60 -> "قبل $mins د"
-                    else -> "قبل ${mins / 60} س"
+                    secs < 0 -> "ننتظر التحديث…"
+                    secs < 10 -> "مباشر الآن"
+                    secs < 60 -> "قبل $secs ث"
+                    secs < 3600 -> "قبل ${secs / 60} د"
+                    else -> "قبل ${secs / 3600} س"
                 }
-                StatusLine("🚗", "$carName • ${if (car.spd > 3) "تتحرك ${car.spd} كم/س" else "واقفة"} • $ago ($channelBadge)")
-                if (guardActive) StatusLine("🛡️", "تنبيه حركة السيارة مفعّل")
+                val ignLabel = when (ignition) {
+                    "on" -> "المحرك شغال 🟢"
+                    "off" -> "مطفية وواقفة 🅿️"
+                    else -> if (car.spd > 3) "تتحرك ${car.spd} كم/س" else "واقفة"
+                }
+                StatusLine("🚗", "$carName • $ignLabel • $ago ($channelBadge)")
+                if (guardActive) StatusLine("🛡️", "حارس السيارة نشط في الخلفية (ينبّهك عند التشغيل أو الحركة)")
             } else {
                 StatusLine("📱", "يعمل مستقل تماماً على جوالك — الربط بشاشة السيارة اختياري")
             }
@@ -1021,14 +1252,22 @@ private fun PhoneStatusHeader(
 
         if (alarm) {
             Spacer(Modifier.height(8.dp))
+            val alarmMsg = if (alarmReason == "ignition") {
+                "🔑 تنبيه عاجل! تم تشغيل $carName الآن — اضغط إذا كنت أنت عند السيارة"
+            } else {
+                "🚨 إنذار! $carName تحركت عن موقفها — اضغط إذا كنت أنت عند السيارة"
+            }
             Surface(
                 onClick = onDismissAlarm,
                 color = SayRed,
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("alarm_dismiss_btn")
             ) {
                 Text(
-                    "🚨 تنبيه! سيارتك تحركت أكثر من 100 متر — اضغط لإيقاف الإنذار",
+                    alarmMsg,
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Black,
@@ -1219,6 +1458,13 @@ private fun MoreMenuSheet(
     isCompact: Boolean,
     paired: Boolean,
     awakeAlways: Boolean,
+    autoGuardOnPark: Boolean,
+    displayMode: DisplayMode,
+    isNightUi: Boolean,
+    solarHint: String,
+    onCycleDisplayMode: () -> Unit,
+    onEditHudLayout: () -> Unit,
+    onToggleAutoGuard: () -> Unit,
     onCheckUpdate: () -> Unit,
     onVoiceAlerts: () -> Unit,
     onShareLocation: () -> Unit,
@@ -1233,7 +1479,44 @@ private fun MoreMenuSheet(
     onSettings: () -> Unit,
     onAbout: () -> Unit
 ) {
+    val displaySub = when (displayMode) {
+        DisplayMode.AUTO -> "تلقائي • ${solarHint.ifBlank { if (isNightUi) "ليلي الآن 🌙" else "نهاري الآن ☀️" }}"
+        DisplayMode.DAY -> "نهاري دائماً ☀️"
+        DisplayMode.NIGHT -> "ليلي دائماً 🌙"
+    }
     val tiles = buildList {
+        add(
+            MenuTileSpec(
+                Icons.Filled.WbSunny,
+                "الوضع الليلي / النهاري",
+                displaySub,
+                active = true,
+                activeColor = if (isNightUi) SayBlue else SayAccent,
+                onClick = onCycleDisplayMode
+            )
+        )
+        add(
+            MenuTileSpec(
+                Icons.Filled.OpenWith,
+                "ترتيب الشاشة والاختصارات",
+                "حرّك أي أيقونة وأضف اختصارات بحرية",
+                active = true,
+                activeColor = SayAccent,
+                onClick = onEditHudLayout
+            )
+        )
+        if (isPhone && paired) {
+            add(
+                MenuTileSpec(
+                    Icons.Outlined.Shield,
+                    "الحارس التلقائي",
+                    if (autoGuardOnPark) "ينبّهك عند التشغيل والحركة" else "يدوي فقط",
+                    active = autoGuardOnPark,
+                    activeColor = SayRed,
+                    onClick = onToggleAutoGuard
+                )
+            )
+        }
         add(
             MenuTileSpec(
                 Icons.Filled.SystemUpdate,

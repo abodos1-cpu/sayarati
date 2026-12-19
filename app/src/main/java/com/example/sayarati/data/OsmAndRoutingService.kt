@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.IdentifyHit
+import com.example.sayarati.model.LaneInfo
 import com.example.sayarati.model.MajorPoi
 import com.example.sayarati.model.NamedPlace
 import com.example.sayarati.model.NavRoute
@@ -50,6 +51,7 @@ import com.example.sayarati.model.NavStep
 import com.example.sayarati.model.NearbyCat
 import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Place
+import com.example.sayarati.model.RoutePreference
 import com.example.sayarati.model.Tower
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -244,55 +246,170 @@ object GeoAndRouting {
         emptyList()
     }
 
-    suspend fun route(la1: Double, lo1: Double, la2: Double, lo2: Double): NavRoute? = withContext(Dispatchers.IO) {
-        runCatching {
-            val txt = httpGet("https://router.project-osrm.org/route/v1/driving/$lo1,$la1;$lo2,$la2?overview=full&geometries=geojson&steps=true")
-                ?: return@withContext null
-            val routes = JSONObject(txt).optJSONArray("routes") ?: return@withContext null
-            if (routes.length() == 0) return@withContext null
-            val rt = routes.getJSONObject(0)
-            val coords = rt.getJSONObject("geometry").getJSONArray("coordinates")
-            val pts = ArrayList<Pair<Double, Double>>(coords.length())
-            for (i in 0 until coords.length()) {
-                val c = coords.getJSONArray(i)
-                pts.add(c.getDouble(1) to c.getDouble(0))
+    suspend fun route(la1: Double, lo1: Double, la2: Double, lo2: Double): NavRoute? =
+        routeAlternatives(listOf(la1 to lo1, la2 to lo2), RoutePreference.FASTEST).firstOrNull()
+
+    suspend fun routeAlternatives(
+        waypoints: List<Pair<Double, Double>>,
+        preference: RoutePreference = RoutePreference.FASTEST
+    ): List<NavRoute> = withContext(Dispatchers.IO) {
+        if (waypoints.size < 2) return@withContext emptyList()
+        val coordsParam = waypoints.joinToString(";") { (la, lo) -> "${lo},${la}" }
+        val altParam = if (waypoints.size == 2) "3" else "true"
+        val excludeParam = if (preference == RoutePreference.NO_HIGHWAYS) "&exclude=motorway" else ""
+
+        val primaryUrl = "https://router.project-osrm.org/route/v1/driving/$coordsParam?overview=full&geometries=geojson&steps=true&alternatives=$altParam$excludeParam"
+        var txt = httpGet(primaryUrl)
+        // Graceful fallback if public OSRM instance rejects exclude=motorway
+        if (txt == null && excludeParam.isNotEmpty()) {
+            txt = httpGet("https://router.project-osrm.org/route/v1/driving/$coordsParam?overview=full&geometries=geojson&steps=true&alternatives=$altParam")
+        }
+        if (txt.isNullOrBlank()) return@withContext emptyList()
+
+        val parsed = runCatching {
+            val routesArr = JSONObject(txt).optJSONArray("routes") ?: return@runCatching emptyList()
+            val out = mutableListOf<NavRoute>()
+            for (ri in 0 until routesArr.length()) {
+                parseOsrmRoute(routesArr.getJSONObject(ri), preference)?.let { out.add(it) }
             }
-            if (pts.size < 2) return@withContext null
-            val cum = ArrayList<Double>(pts.size).apply { add(0.0) }
-            for (i in 1 until pts.size) {
-                cum.add(cum.last() + GeoMath.meters(pts[i - 1].first, pts[i - 1].second, pts[i].first, pts[i].second))
+            out
+        }.getOrDefault(emptyList())
+
+        when (preference) {
+            RoutePreference.SHORTEST -> parsed.sortedBy { it.distance }
+            RoutePreference.FASTEST, RoutePreference.NO_HIGHWAYS -> parsed.sortedBy { it.duration }
+        }
+    }
+
+    private fun parseOsrmRoute(rt: JSONObject, preference: RoutePreference): NavRoute? {
+        val coords = rt.getJSONObject("geometry").getJSONArray("coordinates")
+        val pts = ArrayList<Pair<Double, Double>>(coords.length())
+        for (i in 0 until coords.length()) {
+            val c = coords.getJSONArray(i)
+            pts.add(c.getDouble(1) to c.getDouble(0))
+        }
+        if (pts.size < 2) return null
+        val cum = ArrayList<Double>(pts.size).apply { add(0.0) }
+        for (i in 1 until pts.size) {
+            cum.add(cum.last() + GeoMath.meters(pts[i - 1].first, pts[i - 1].second, pts[i].first, pts[i].second))
+        }
+        val steps = mutableListOf<NavStep>()
+        val legs = rt.optJSONArray("legs") ?: JSONArray()
+        val summaries = mutableListOf<String>()
+        for (li in 0 until legs.length()) {
+            val leg = legs.getJSONObject(li)
+            val sum = leg.optString("summary", "").trim()
+            if (sum.isNotEmpty()) summaries.add(sum)
+            val legSteps = leg.optJSONArray("steps") ?: continue
+            for (si in 0 until legSteps.length()) {
+                val s = legSteps.getJSONObject(si)
+                val mv = s.getJSONObject("maneuver")
+                val loc = mv.getJSONArray("location")
+                val name = s.optString("name", "").trim()
+                val ref = s.optString("ref", "").trim()
+                val destinations = s.optString("destinations", "").trim()
+                val exit = if (mv.has("exit")) mv.optInt("exit") else null
+                val mvType = mv.optString("type", "")
+                val mvMod = mv.optString("modifier", "")
+                val (text, icon) = maneuverText(mvType, mvMod, name, exit)
+
+                // Extract real lane guidance from OSRM step intersections
+                val parsedLanes = extractStepLanes(s, mvType, mvMod)
+
+                steps.add(
+                    NavStep(
+                        text = text,
+                        icon = icon,
+                        lat = loc.getDouble(1),
+                        lng = loc.getDouble(0),
+                        roadName = name,
+                        roadRef = ref,
+                        destinations = destinations,
+                        exitNum = exit,
+                        lanes = parsedLanes
+                    )
+                )
             }
-            val steps = mutableListOf<NavStep>()
-            val legs = rt.optJSONArray("legs") ?: JSONArray()
-            for (li in 0 until legs.length()) {
-                val legSteps = legs.getJSONObject(li).optJSONArray("steps") ?: continue
-                for (si in 0 until legSteps.length()) {
-                    val s = legSteps.getJSONObject(si)
-                    val mv = s.getJSONObject("maneuver")
-                    val loc = mv.getJSONArray("location")
-                    val name = s.optString("name", "")
-                    val exit = if (mv.has("exit")) mv.optInt("exit") else null
-                    val (text, icon) = maneuverText(mv.optString("type"), mv.optString("modifier"), name, exit)
-                    steps.add(NavStep(text, icon, loc.getDouble(1), loc.getDouble(0)))
+        }
+        var from = 0
+        for (s in steps) {
+            var best = Double.POSITIVE_INFINITY
+            var bi = from
+            for (i in from until pts.size) {
+                val d = GeoMath.meters(s.lat, s.lng, pts[i].first, pts[i].second)
+                if (d < best) {
+                    best = d
+                    bi = i
+                    if (d < 1.0) break
                 }
             }
-            var from = 0
-            for (s in steps) {
-                var best = Double.POSITIVE_INFINITY
-                var bi = from
-                for (i in from until pts.size) {
-                    val d = GeoMath.meters(s.lat, s.lng, pts[i].first, pts[i].second)
-                    if (d < best) {
-                        best = d
-                        bi = i
-                        if (d < 1.0) break
+            s.vi = bi
+            from = bi
+        }
+        return NavRoute(
+            pts = pts,
+            cum = cum,
+            steps = steps,
+            distance = rt.getDouble("distance"),
+            duration = rt.getDouble("duration"),
+            summary = summaries.joinToString(" • ").take(70),
+            preference = preference
+        )
+    }
+
+    private fun extractStepLanes(step: JSONObject, mvType: String, mvMod: String): List<LaneInfo> {
+        val intersections = step.optJSONArray("intersections")
+        if (intersections != null) {
+            // Check intersections starting from the last (approaching maneuver) or first with lanes
+            for (idx in (intersections.length() - 1) downTo 0) {
+                val inter = intersections.optJSONObject(idx) ?: continue
+                val lanesArr = inter.optJSONArray("lanes") ?: continue
+                if (lanesArr.length() == 0) continue
+                val result = mutableListOf<LaneInfo>()
+                for (li in 0 until lanesArr.length().coerceAtMost(6)) {
+                    val laneObj = lanesArr.optJSONObject(li) ?: continue
+                    val valid = laneObj.optBoolean("valid", false)
+                    val indArr = laneObj.optJSONArray("indications")
+                    val inds = mutableListOf<String>()
+                    if (indArr != null) {
+                        for (ii in 0 until indArr.length()) {
+                            val v = indArr.optString(ii, "").trim()
+                            if (v.isNotEmpty() && v != "none") inds.add(v)
+                        }
                     }
+                    if (inds.isEmpty()) inds.add("straight")
+                    result.add(LaneInfo(indications = inds, valid = valid))
                 }
-                s.vi = bi
-                from = bi
+                if (result.isNotEmpty()) return result
             }
-            NavRoute(pts, cum, steps, rt.getDouble("distance"), rt.getDouble("duration"))
-        }.getOrNull()
+        }
+        // Smart synthesized lane guidance when OSM road lacks explicit turn:lanes tags on key maneuvers
+        return when {
+            mvType == "arrive" || mvType == "depart" -> emptyList()
+            mvMod == "left" || mvMod == "sharp left" || mvMod == "uturn" -> listOf(
+                LaneInfo(listOf(if (mvMod == "uturn") "uturn" else "left"), valid = true),
+                LaneInfo(listOf("straight"), valid = false),
+                LaneInfo(listOf("straight", "right"), valid = false)
+            )
+            mvMod == "right" || mvMod == "sharp right" || mvType == "off ramp" -> listOf(
+                LaneInfo(listOf("straight"), valid = false),
+                LaneInfo(listOf("straight"), valid = false),
+                LaneInfo(listOf("right"), valid = true)
+            )
+            mvMod == "slight right" -> listOf(
+                LaneInfo(listOf("straight"), valid = false),
+                LaneInfo(listOf("slight right"), valid = true)
+            )
+            mvMod == "slight left" -> listOf(
+                LaneInfo(listOf("slight left"), valid = true),
+                LaneInfo(listOf("straight"), valid = false)
+            )
+            mvType == "roundabout" || mvType == "rotary" -> listOf(
+                LaneInfo(listOf("straight"), valid = true),
+                LaneInfo(listOf("straight", "right"), valid = true)
+            )
+            else -> emptyList()
+        }
     }
 
     private fun maneuverText(type: String, mod: String, name: String, exit: Int?): Pair<String, String> {

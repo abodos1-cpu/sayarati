@@ -147,8 +147,19 @@ test("Owner can create and update CarState, LookSettings, and TrailPoint", async
       spd: 65,
       acc: 4,
       hdg: 182,
+      ignition: "on",
+      engineStartedAt: Date.now() - 2000,
+      parkedAt: 0,
+      motionAlertAt: 0,
       recordedAt: Date.now(),
       updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  // Invalid ignition enum must be denied
+  await assertFails(
+    carRef.update({
+      ignition: "hacked",
+      updatedAt: new Date(Date.now() - 500),
     })
   );
 

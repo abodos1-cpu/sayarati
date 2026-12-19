@@ -13,6 +13,10 @@
         "acc": { "type": "integer", "description": "GPS accuracy in meters" },
         "hdg": { "type": "integer", "description": "Heading in degrees (-1..360)" },
         "recordedAt": { "type": "integer", "description": "Client epoch ms of GPS fix" },
+        "ignition": { "type": "string", "enum": ["on", "off", "unknown"], "description": "Vehicle power/ignition state" },
+        "engineStartedAt": { "type": "integer", "description": "Client epoch ms when vehicle ignition/power turned on" },
+        "parkedAt": { "type": "integer", "description": "Client epoch ms when vehicle power turned off or parked" },
+        "motionAlertAt": { "type": "integer", "description": "Client epoch ms when motion detected after parking" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())" }
       },

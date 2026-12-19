@@ -1,7 +1,9 @@
 package com.example.sayarati.ui.map
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.RectF
+import android.view.animation.LinearInterpolator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddRoad
 import androidx.compose.material.icons.filled.Apartment
@@ -123,6 +125,16 @@ class SayMapController {
     private val addedPinImages = mutableSetOf<String>()
     private val addedTowerImages = mutableSetOf<String>()
 
+    // 60 FPS smooth marker animators (prevents choppy jumping during navigation)
+    private var carAnimator: ValueAnimator? = null
+    private var userAnimator: ValueAnimator? = null
+    private var animCarLat: Double? = null
+    private var animCarLng: Double? = null
+    private var animCarHdg: Double = 0.0
+    private var animUserLat: Double? = null
+    private var animUserLng: Double? = null
+    private val linearInterpolator = LinearInterpolator()
+
     fun attach(m: MapLibreMap) {
         map = m
         m.uiSettings.isCompassEnabled = false
@@ -146,7 +158,9 @@ class SayMapController {
         addedPinImages.clear()
         addedTowerImages.clear()
         ensureBaseSourcesAndLayers(s)
+        if (altRoutePts.isNotEmpty()) updateAlternativeRoutes(altRoutePts)
         routePts?.let { updateRoute(it) }
+        if (routeStopPts.isNotEmpty()) updateRouteStops(routeStopPts)
         val uLa = userLat
         val uLo = userLng
         if (uLa != null && uLo != null) {
@@ -158,6 +172,10 @@ class SayMapController {
     }
 
     fun detach() {
+        carAnimator?.cancel()
+        carAnimator = null
+        userAnimator?.cancel()
+        userAnimator = null
         style = null
         map = null
         currentCarImageKey = null
@@ -181,16 +199,41 @@ class SayMapController {
                 )
             )
         }
-        // 2. Navigation route line
+        // 2a. Alternative Navigation Routes (drawn underneath active route)
+        if (s.getSource("say-alt-route-src") == null) {
+            s.addSource(GeoJsonSource("say-alt-route-src", emptyFc()))
+            s.addLayer(
+                LineLayer("say-alt-route-layer", "say-alt-route-src").withProperties(
+                    PropertyFactory.lineColor("#64748B"),
+                    PropertyFactory.lineWidth(5.5f),
+                    PropertyFactory.lineOpacity(0.75f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+                )
+            )
+        }
+        // 2b. Primary Navigation Route line
         if (s.getSource("say-route-src") == null) {
             s.addSource(GeoJsonSource("say-route-src", emptyFc()))
             s.addLayer(
                 LineLayer("say-route-layer", "say-route-src").withProperties(
                     PropertyFactory.lineColor("#2563EB"),
-                    PropertyFactory.lineWidth(7f),
-                    PropertyFactory.lineOpacity(0.92f),
+                    PropertyFactory.lineWidth(7.5f),
+                    PropertyFactory.lineOpacity(0.95f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+                )
+            )
+        }
+        // 2c. Mid-Trip Waypoint Stop markers
+        if (s.getSource("say-stops-src") == null) {
+            s.addSource(GeoJsonSource("say-stops-src", emptyFc()))
+            s.addLayer(
+                CircleLayer("say-stops-layer", "say-stops-src").withProperties(
+                    PropertyFactory.circleRadius(8.5f),
+                    PropertyFactory.circleColor("#F59E0B"),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleStrokeWidth(2.6f)
                 )
             )
         }
@@ -489,6 +532,50 @@ class SayMapController {
         setGeoJson("say-trail-src", fc.toString())
     }
 
+    private var altRoutePts: List<List<Pair<Double, Double>>> = emptyList()
+    private var routeStopPts: List<Pair<Double, Double>> = emptyList()
+
+    fun updateAlternativeRoutes(routes: List<List<Pair<Double, Double>>>) {
+        altRoutePts = routes
+        if (routes.isEmpty()) {
+            setGeoJson("say-alt-route-src", emptyFc())
+            return
+        }
+        val features = JSONArray()
+        for (pts in routes) {
+            if (pts.size < 2) continue
+            val coords = JSONArray()
+            pts.forEach { coords.put(JSONArray().put(it.second).put(it.first)) }
+            features.put(
+                JSONObject().put("type", "Feature").put(
+                    "geometry", JSONObject().put("type", "LineString").put("coordinates", coords)
+                )
+            )
+        }
+        setGeoJson("say-alt-route-src", JSONObject().put("type", "FeatureCollection").put("features", features).toString())
+    }
+
+    fun updateRouteStops(stops: List<Pair<Double, Double>>) {
+        routeStopPts = stops
+        if (stops.isEmpty()) {
+            setGeoJson("say-stops-src", emptyFc())
+            return
+        }
+        val features = JSONArray()
+        stops.forEachIndexed { idx, (lat, lng) ->
+            features.put(
+                JSONObject()
+                    .put("type", "Feature")
+                    .put("properties", JSONObject().put("idx", idx + 1))
+                    .put(
+                        "geometry",
+                        JSONObject().put("type", "Point").put("coordinates", JSONArray().put(lng).put(lat))
+                    )
+            )
+        }
+        setGeoJson("say-stops-src", JSONObject().put("type", "FeatureCollection").put("features", features).toString())
+    }
+
     fun updateRoute(pts: List<Pair<Double, Double>>?) {
         routePts = pts
         if (pts == null || pts.size < 2) {
@@ -528,15 +615,43 @@ class SayMapController {
         userLat = lat
         userLng = lng
         if (lat == null || lng == null) {
+            userAnimator?.cancel()
+            animUserLat = null
+            animUserLng = null
             setGeoJson("say-user-src", emptyFc())
             return
         }
-        setGeoJson("say-user-src", pointFc(lat, lng, JSONObject()))
+        val startLat = animUserLat
+        val startLng = animUserLng
+        if (startLat == null || startLng == null || GeoMath.meters(startLat, startLng, lat, lng) > 400.0 || GeoMath.meters(startLat, startLng, lat, lng) < 0.4) {
+            userAnimator?.cancel()
+            animUserLat = lat
+            animUserLng = lng
+            setGeoJson("say-user-src", pointFc(lat, lng, JSONObject()))
+            return
+        }
+        userAnimator?.cancel()
+        userAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 900L
+            interpolator = linearInterpolator
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                val curLat = startLat + (lat - startLat) * f
+                val curLng = startLng + (lng - startLng) * f
+                animUserLat = curLat
+                animUserLng = curLng
+                setGeoJson("say-user-src", pointFc(curLat, curLng, JSONObject()))
+            }
+            start()
+        }
     }
 
     fun clearCar() {
+        carAnimator?.cancel()
         carLat = null
         carLng = null
+        animCarLat = null
+        animCarLng = null
         setGeoJson("say-car-src", emptyFc())
     }
 
@@ -562,6 +677,24 @@ class SayMapController {
         setGeoJson("say-convoy-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
     }
 
+    private fun shortestAngleDelta(fromDeg: Double, toDeg: Double): Double {
+        var delta = (toDeg - fromDeg) % 360.0
+        if (delta > 180.0) delta -= 360.0
+        if (delta < -180.0) delta += 360.0
+        return delta
+    }
+
+    private fun renderCarAt(lat: Double, lng: Double, hdgDeg: Double, imgKey: String, cfg: CarIconConfig) {
+        val camBearing = map?.cameraPosition?.bearing ?: 0.0
+        val rot = if (cfg.rotate) hdgDeg - camBearing else 0.0
+        val props = JSONObject().apply {
+            put("img", imgKey)
+            put("size", 0.36 * cfg.size)
+            put("rot", rot)
+        }
+        setGeoJson("say-car-src", pointFc(lat, lng, props))
+    }
+
     fun updateCar(lat: Double, lng: Double, autoColor: String, hdg: Int = -1, moving: Boolean = true, cfg: CarIconConfig = AppPrefs.carIcon.value) {
         carLat = lat
         carLng = lng
@@ -571,7 +704,7 @@ class SayMapController {
             prevLat = lat; prevLng = lng
         } else if (prevLat == null) {
             prevLat = lat; prevLng = lng
-        } else if (GeoMath.meters(prevLat!!, prevLng!!, lat, lng) > 6.0) {
+        } else if (GeoMath.meters(prevLat!!, prevLng!!, lat, lng) > 4.0) {
             heading = GeoMath.bearing(prevLat!!, prevLng!!, lat, lng)
             prevLat = lat; prevLng = lng
         }
@@ -583,14 +716,38 @@ class SayMapController {
                 currentCarImageKey = key
             }
         }
-        val camBearing = map?.cameraPosition?.bearing ?: 0.0
-        val rot = if (cfg.rotate) heading - camBearing else 0.0
-        val props = JSONObject().apply {
-            put("img", key)
-            put("size", 0.36 * cfg.size)
-            put("rot", rot)
+        val startLat = animCarLat
+        val startLng = animCarLng
+        val startHdg = animCarHdg
+        val targetHdg = heading
+        val distM = if (startLat != null && startLng != null) GeoMath.meters(startLat, startLng, lat, lng) else 9999.0
+
+        if (startLat == null || startLng == null || distM > 500.0 || distM < 0.4) {
+            carAnimator?.cancel()
+            animCarLat = lat
+            animCarLng = lng
+            animCarHdg = targetHdg
+            renderCarAt(lat, lng, targetHdg, key, cfg)
+            return
         }
-        setGeoJson("say-car-src", pointFc(lat, lng, props))
+
+        val hdgDelta = shortestAngleDelta(startHdg, targetHdg)
+        carAnimator?.cancel()
+        carAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 950L
+            interpolator = linearInterpolator
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                val curLat = startLat + (lat - startLat) * f
+                val curLng = startLng + (lng - startLng) * f
+                val curHdg = (startHdg + hdgDelta * f + 360.0) % 360.0
+                animCarLat = curLat
+                animCarLng = curLng
+                animCarHdg = curHdg
+                renderCarAt(curLat, curLng, curHdg, key, cfg)
+            }
+            start()
+        }
     }
 
     fun redrawCar(cfg: CarIconConfig = AppPrefs.carIcon.value) {
@@ -753,15 +910,19 @@ class SayMapController {
             if (kotlin.math.abs(z - zoom) > 0.3) zoom = z
         }
         val target = LatLng(lat, lng)
+        val glideMs = 920
         when (mode) {
             FollowMode.HEADING -> {
-                val b = if (heading != null && speed >= 5) heading else cam.bearing
-                m.animateCamera(CameraUpdateFactory.newCameraPosition(
-                    CameraPosition.Builder().target(target).zoom(zoom).bearing(b).tilt(cam.tilt).build()
-                ))
+                val b = if (heading != null && speed >= 4) heading else cam.bearing
+                m.animateCamera(
+                    CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder().target(target).zoom(zoom).bearing(b).tilt(cam.tilt).build()
+                    ),
+                    glideMs
+                )
             }
-            FollowMode.AUTO -> m.animateCamera(CameraUpdateFactory.newLatLngZoom(target, zoom))
-            FollowMode.FIXED -> m.animateCamera(CameraUpdateFactory.newLatLng(target))
+            FollowMode.AUTO -> m.animateCamera(CameraUpdateFactory.newLatLngZoom(target, zoom), glideMs)
+            FollowMode.FIXED -> m.animateCamera(CameraUpdateFactory.newLatLng(target), glideMs)
             FollowMode.FREE -> Unit
         }
     }

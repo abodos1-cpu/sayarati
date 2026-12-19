@@ -10,9 +10,9 @@ import android.content.SharedPreferences
  */
 object Keys {
     const val SAUDI_MCC = 420
-    const val MOVING_UPLOAD_SECONDS = 5L
-    const val PARKED_HEARTBEAT_SECONDS = 60L
-    const val TRAIL_MIN_METERS = 20.0
+    const val MOVING_UPLOAD_SECONDS = 1L
+    const val PARKED_HEARTBEAT_SECONDS = 20L
+    const val TRAIL_MIN_METERS = 15.0
     const val BLE_MANUFACTURER_ID = 0xFFFF
 
     private lateinit var prefs: SharedPreferences

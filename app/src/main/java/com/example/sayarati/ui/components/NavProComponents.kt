@@ -1,0 +1,869 @@
+package com.example.sayarati.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.RoundaboutLeft
+import androidx.compose.material.icons.filled.Straight
+import androidx.compose.material.icons.filled.TurnLeft
+import androidx.compose.material.icons.filled.TurnRight
+import androidx.compose.material.icons.filled.TurnSharpLeft
+import androidx.compose.material.icons.filled.TurnSharpRight
+import androidx.compose.material.icons.filled.TurnSlightLeft
+import androidx.compose.material.icons.filled.TurnSlightRight
+import androidx.compose.material.icons.filled.UTurnLeft
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.LaneInfo
+import com.example.sayarati.model.NavRoute
+import com.example.sayarati.model.NavStep
+import com.example.sayarati.model.NearbyCat
+import com.example.sayarati.model.Pin
+import com.example.sayarati.model.Place
+import com.example.sayarati.model.RoutePreference
+import com.example.sayarati.model.kNearbyCats
+import com.example.sayarati.service.VoiceEngine
+import com.example.sayarati.ui.theme.SayAccent
+import com.example.sayarati.ui.theme.SayAmber
+import com.example.sayarati.ui.theme.SayBlue
+import com.example.sayarati.ui.theme.SayGreen
+import com.example.sayarati.ui.theme.SayRed
+import com.example.sayarati.ui.theme.SayTextSecondary
+import com.example.sayarati.ui.viewmodel.NavUiState
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private val SaudiHighwayGreen = Color(0xFF065F46)
+private val SaudiHighwayBorder = Color(0xFFD1FAE5)
+
+private fun proManeuverIcon(key: String): ImageVector = when (key) {
+    "left" -> Icons.Filled.TurnLeft
+    "right" -> Icons.Filled.TurnRight
+    "slight_left" -> Icons.Filled.TurnSlightLeft
+    "slight_right" -> Icons.Filled.TurnSlightRight
+    "sharp_left" -> Icons.Filled.TurnSharpLeft
+    "sharp_right" -> Icons.Filled.TurnSharpRight
+    "uturn" -> Icons.Filled.UTurnLeft
+    "roundabout" -> Icons.Filled.RoundaboutLeft
+    "arrive" -> Icons.Filled.Flag
+    else -> Icons.Filled.Straight
+}
+
+private fun laneArrowIcon(indication: String): ImageVector = when (indication.lowercase()) {
+    "left" -> Icons.Filled.TurnLeft
+    "right" -> Icons.Filled.TurnRight
+    "slight left" -> Icons.Filled.TurnSlightLeft
+    "slight right" -> Icons.Filled.TurnSlightRight
+    "sharp left" -> Icons.Filled.TurnSharpLeft
+    "sharp right" -> Icons.Filled.TurnSharpRight
+    "uturn" -> Icons.Filled.UTurnLeft
+    else -> Icons.Filled.Straight
+}
+
+private fun formatDurationMin(seconds: Double): String {
+    val mins = (seconds / 60.0).roundToInt().coerceAtLeast(1)
+    return if (mins < 60) "$mins د" else "${mins / 60} س ${mins % 60} د"
+}
+
+private fun remainingEtaDuration(r: NavRoute, remaining: Double): String {
+    val sec = r.duration * (remaining / max(r.distance, 1.0))
+    return formatDurationMin(sec)
+}
+
+/**
+ * Pro Active Turn-by-Turn Navigation Banner:
+ * - Saudi emerald Highway Overhead Signboard (road ref, exit badge, destinations)
+ * - Primary maneuver + next-after preview strip
+ * - Visual Lane Guidance Bar (valid vs dimmed lanes)
+ * - Active mid-trip stops strip + 1-tap "+ محطة" button
+ * - Live ETA clock, remaining distance/minutes, voice toggle & end trip
+ */
+@Composable
+fun ProNavBanner(
+    nav: NavUiState,
+    onStop: () -> Unit,
+    onAddStop: () -> Unit,
+    onRemoveStop: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val voiceOn by VoiceEngine.enabled.collectAsState()
+    if (nav.loading && nav.route == null) {
+        GlassCard(modifier = modifier.fillMaxWidth().testTag("pro_nav_loading")) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CircularProgressIndicator(color = SayGreen, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
+                Text("جاري حساب أفضل المسارات…", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        return
+    }
+    val route = nav.route ?: return
+    val step = nav.next
+
+    Column(
+        modifier = modifier.fillMaxWidth().testTag("pro_nav_banner"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // 1. Saudi Emerald Highway Overhead Signboard (shown when highway ref / exit / destinations present)
+        if (!nav.arrived && step != null && hasHighwaySignInfo(step)) {
+            HighwayOverheadSignboard(step = step)
+        }
+
+        // 2. Main Navigation Card
+        GlassCard(
+            modifier = Modifier.fillMaxWidth(),
+            padding = PaddingValues(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (nav.arrived) SayGreen.copy(alpha = 0.22f) else SayBlue.copy(alpha = 0.2f),
+                    border = BorderStroke(1.dp, (if (nav.arrived) SayGreen else SayBlue).copy(alpha = 0.45f)),
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            proManeuverIcon(if (nav.arrived) "arrive" else (step?.icon ?: "straight")),
+                            contentDescription = "التوجيه القادم",
+                            tint = SayGreen,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (nav.arrived) "وصلت إلى وجهتك بحمد الله ✅" else (step?.text ?: "استمر للأمام"),
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!nav.arrived && step != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "بعد ${GeoMath.fmtDist(nav.toNext)}",
+                                color = SayGreen,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val after = nav.nextAfter
+                            if (after != null) {
+                                Text(
+                                    text = "• ثم: ${after.text}",
+                                    color = SayTextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (nav.loading) {
+                    CircularProgressIndicator(color = SayAccent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            // 3. Visual Lane Guidance Strip
+            if (!nav.arrived && step != null && step.lanes.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                LaneGuidanceStrip(lanes = step.lanes)
+            }
+
+            // GPS weak or off-route warning
+            if (nav.offRoute || nav.weak) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SayAmber.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, SayAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (nav.weak) "📡 إشارة الـ GPS ضعيفة — موقعك متوقّع مؤقتاً" else "↩️ خرجت عن المسار… نعيد الحساب تلقائياً",
+                        color = SayAmber,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            // 4. Active Mid-Trip Waypoint Stops Strip
+            if (nav.stops.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    nav.stops.forEachIndexed { idx, stop ->
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = SayAccent.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clickable { onRemoveStop(idx) }
+                                .testTag("active_stop_chip_$idx")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("📍 ${stop.name}", color = Color(0xFFFDE68A), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Icon(Icons.Filled.Close, contentDescription = "إزالة المحطة", tint = Color(0xFFFDE68A), modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.16f), modifier = Modifier.padding(vertical = 8.dp))
+
+            // 5. Bottom ETA, Add Stop, Voice & End Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = nav.dest?.name ?: "الوجهة",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val etaLine = buildString {
+                        append(remainingEtaDuration(route, nav.remaining))
+                        append(" • ")
+                        append(GeoMath.fmtDist(nav.remaining))
+                        if (nav.etaClock.isNotBlank()) {
+                            append(" • الوصول ")
+                            append(nav.etaClock)
+                        }
+                    }
+                    Text(
+                        text = etaLine,
+                        color = SayGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // + Add mid-trip stop button (48dp touch target)
+                OutlinedButton(
+                    onClick = onAddStop,
+                    border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("nav_add_stop_btn")
+                ) {
+                    Icon(Icons.Filled.AddLocationAlt, contentDescription = "إضافة محطة توقف", tint = SayAccent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("محطة", color = SayAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+
+                IconButton(
+                    onClick = { VoiceEngine.toggle() },
+                    modifier = Modifier.testTag("nav_voice_toggle")
+                ) {
+                    Icon(
+                        if (voiceOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                        contentDescription = "صوت الملاحة",
+                        tint = if (voiceOn) Color.White else SayTextSecondary
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onStop,
+                    border = BorderStroke(1.dp, SayRed.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("nav_stop_btn")
+                ) {
+                    Text("إنهاء", color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+private fun hasHighwaySignInfo(step: NavStep): Boolean =
+    step.roadRef.isNotBlank() || step.destinations.isNotBlank() || step.exitNum != null
+
+@Composable
+private fun HighwayOverheadSignboard(step: NavStep) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = SaudiHighwayGreen,
+        border = BorderStroke(1.5.dp, SaudiHighwayBorder.copy(alpha = 0.85f)),
+        shadowElevation = 6.dp,
+        modifier = Modifier.fillMaxWidth().testTag("highway_signboard")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (step.exitNum != null) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFFFEF3C7),
+                    border = BorderStroke(1.dp, Color(0xFFD97706))
+                ) {
+                    Text(
+                        text = "مخرج ${step.exitNum}",
+                        color = Color(0xFF1E293B),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            if (step.roadRef.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.White.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f))
+                ) {
+                    Text(
+                        text = step.roadRef,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            val destLabel = step.destinations.ifBlank { step.roadName }
+            if (destLabel.isNotBlank()) {
+                Text(
+                    text = destLabel,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LaneGuidanceStrip(lanes: List<LaneInfo>) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF0A121D),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        modifier = Modifier.fillMaxWidth().testTag("lane_guidance_strip")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "الحارات",
+                color = SayTextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(end = 10.dp)
+            )
+            lanes.forEachIndexed { idx, lane ->
+                val activeTint = if (lane.valid) SayGreen else Color.White.copy(alpha = 0.26f)
+                val bg = if (lane.valid) SayGreen.copy(alpha = 0.18f) else Color.Transparent
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(bg)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        lane.indications.take(2).forEach { ind ->
+                            Icon(
+                                imageVector = laneArrowIcon(ind),
+                                contentDescription = if (lane.valid) "حارة موصى بها" else "حارة أخرى",
+                                tint = activeTint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+                if (idx < lanes.lastIndex) {
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 3.dp)
+                            .width(1.dp)
+                            .height(22.dp)
+                            .background(Color.White.copy(alpha = 0.22f))
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Smart Alternative Routes & Route Preview Card shown before starting active turn-by-turn guidance.
+ */
+@Composable
+fun RoutePreviewCard(
+    nav: NavUiState,
+    onSelectRoute: (Int) -> Unit,
+    onSelectPref: (RoutePreference) -> Unit,
+    onAddStop: () -> Unit,
+    onRemoveStop: (Int) -> Unit,
+    onStartNav: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val primary = nav.route ?: return
+    val baseDuration = nav.alternatives.firstOrNull()?.duration ?: primary.duration
+
+    GlassCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 600.dp)
+            .testTag("route_preview_card"),
+        padding = PaddingValues(12.dp)
+    ) {
+        // Header row: Destination name + Close
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = nav.dest?.name ?: "اختر المسار المناسب",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (nav.alternatives.size > 1) "${nav.alternatives.size} مسارات متاحة • الوصول ${nav.etaClock}" else "الوصول المتوقع ${nav.etaClock}",
+                    color = SayGreen,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (nav.loading) {
+                CircularProgressIndicator(color = SayAccent, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+            }
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("route_preview_cancel_btn")
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "إلغاء المعاينة", tint = Color.White)
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Route Preference Pills: الأسرع / بدون طرق سريعة / الأقصر
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            RoutePreference.values().forEach { pref ->
+                val selected = nav.preference == pref
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) SayBlue.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.07f),
+                    border = BorderStroke(1.dp, if (selected) SayBlue else Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable { onSelectPref(pref) }
+                        .testTag("route_pref_${pref.id}")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = pref.label,
+                            color = if (selected) Color.White else SayTextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Alternative Route Comparison Cards
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            nav.alternatives.forEachIndexed { idx, alt ->
+                val selected = idx == nav.selectedIndex
+                val deltaMin = ((alt.duration - baseDuration) / 60.0).roundToInt()
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) SayGreen.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f),
+                    border = BorderStroke(1.5.dp, if (selected) SayGreen else Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier
+                        .widthIn(min = 135.dp, max = 210.dp)
+                        .heightIn(min = 66.dp)
+                        .clickable { onSelectRoute(idx) }
+                        .testTag("route_alt_card_$idx")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = formatDurationMin(alt.duration),
+                                color = if (selected) SayGreen else Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            if (idx > 0 && deltaMin > 0) {
+                                Text(
+                                    text = "+$deltaMin د",
+                                    color = SayAmber,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            } else if (idx == 0) {
+                                Text(
+                                    text = "الأفضل",
+                                    color = SayGreen,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Text(
+                            text = GeoMath.fmtDist(alt.distance),
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (alt.summary.isNotBlank()) {
+                            Text(
+                                text = alt.summary,
+                                color = SayTextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Active Stops Chips (if any added before start)
+        if (nav.stops.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                nav.stops.forEachIndexed { idx, stop ->
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = SayAccent.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .clickable { onRemoveStop(idx) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("📍 ${stop.name}", color = Color(0xFFFDE68A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Filled.Close, contentDescription = "حذف المحطة", tint = Color(0xFFFDE68A), modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Action Buttons: + Add Stop & Start Navigation Now
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = onAddStop,
+                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .heightIn(min = 50.dp)
+                    .testTag("preview_add_stop_btn")
+            ) {
+                Icon(Icons.Filled.AddLocationAlt, contentDescription = "إضافة محطة", tint = SayAccent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("+ محطة", color = SayAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Button(
+                onClick = onStartNav,
+                colors = ButtonDefaults.buttonColors(containerColor = SayGreen, contentColor = Color(0xFF052E16)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 50.dp)
+                    .testTag("start_nav_now_btn")
+            ) {
+                Icon(Icons.Filled.Navigation, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("ابدأ الملاحة الآن", fontSize = 15.sp, fontWeight = FontWeight.Black)
+            }
+        }
+    }
+}
+
+/**
+ * 1-Tap Mid-Trip Waypoint Stop Picker Sheet:
+ * Quick category buttons (Fuel, Coffee, Supermarket, Mosque) + Nearby Results + Saved Pins.
+ */
+@Composable
+fun AddStopSheetContent(
+    loading: Boolean,
+    quickStops: List<Place>,
+    savedPins: List<Pin>,
+    onPickCategory: (NearbyCat) -> Unit,
+    onAddStop: (Place) -> Unit
+) {
+    val quickCats = listOf("fuel", "cafe", "market", "mosque").mapNotNull { id ->
+        kNearbyCats.firstOrNull { it.id == id }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("add_stop_sheet"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("إضافة محطة توقف على المسار", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        Text(
+            "أضف محطة بنزين أو كوفي أو سوبرماركت أو مسجد وسط الرحلة بدون إلغاء وجهتك الأساسية",
+            color = SayTextSecondary,
+            fontSize = 12.sp
+        )
+
+        // 4 Quick 1-Tap Category Buttons
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            quickCats.forEach { cat ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 72.dp)
+                        .clickable { onPickCategory(cat) }
+                        .testTag("quick_stop_cat_${cat.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(cat.icon, fontSize = 22.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            cat.label,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        if (loading) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(color = SayAccent, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("جاري البحث عن أقرب المحطات…", color = Color.White, fontSize = 13.sp)
+            }
+        } else if (quickStops.isNotEmpty()) {
+            Text("أقرب النتائج — اضغط للإضافة فوراً:", color = SayGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            quickStops.take(8).forEachIndexed { idx, p ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.06f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable { onAddStop(p) }
+                        .testTag("quick_stop_result_$idx")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.size(36.dp).clip(CircleShape).background(SayAccent.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(p.icon, fontSize = 18.sp)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(p.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            p.dist?.let { d ->
+                                Text("يبعد ${GeoMath.fmtDist(d)}", color = SayTextSecondary, fontSize = 12.sp)
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = SayGreen.copy(alpha = 0.2f),
+                            border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                "+ إضافة",
+                                color = SayGreen,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Saved Pins section ("كشتاتي المحفوظة")
+        if (savedPins.isNotEmpty()) {
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Filled.Bookmark, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
+                Text("أو اختر من أماكنك المحفوظة", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            savedPins.take(6).forEachIndexed { idx, pin ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.05f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clickable { onAddStop(Place(pin.name, "", pin.lat, pin.lng, icon = "📍")) }
+                        .testTag("saved_pin_stop_$idx")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("📍 ${pin.name}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("+ إضافة", color = SayAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+    }
+}

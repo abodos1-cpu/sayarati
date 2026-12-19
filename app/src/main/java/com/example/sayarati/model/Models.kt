@@ -182,12 +182,34 @@ val kNearbyCats = listOf(
     NearbyCat("landmark", "معالم", "🏛️", """["tourism"~"^(attraction|viewpoint|museum)$"]""")
 )
 
+enum class RoutePreference(val id: String, val label: String) {
+    FASTEST("fastest", "الأسرع"),
+    NO_HIGHWAYS("no_highway", "بدون طرق سريعة"),
+    SHORTEST("shortest", "الأقصر")
+}
+
+enum class DisplayMode(val id: String, val label: String) {
+    AUTO("auto", "تلقائي (شروق/غروب)"),
+    DAY("day", "نهاري دائماً"),
+    NIGHT("night", "ليلي دائماً")
+}
+
+data class LaneInfo(
+    val indications: List<String>,
+    val valid: Boolean
+)
+
 data class NavStep(
     val text: String,
     val icon: String,
     val lat: Double,
     val lng: Double,
-    var vi: Int = 0
+    var vi: Int = 0,
+    val roadName: String = "",
+    val roadRef: String = "",
+    val destinations: String = "",
+    val exitNum: Int? = null,
+    val lanes: List<LaneInfo> = emptyList()
 )
 
 data class NavRoute(
@@ -195,7 +217,9 @@ data class NavRoute(
     val cum: List<Double>,
     val steps: List<NavStep>,
     val distance: Double,
-    val duration: Double
+    val duration: Double,
+    val summary: String = "",
+    val preference: RoutePreference = RoutePreference.FASTEST
 )
 
 data class Tower(

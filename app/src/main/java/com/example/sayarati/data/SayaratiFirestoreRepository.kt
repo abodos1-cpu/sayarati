@@ -84,6 +84,10 @@ data class CarStateDoc(
     val acc: Long = 0L,
     val hdg: Long = -1L,
     val recordedAt: Long = 0L,
+    val ignition: String = "unknown",
+    val engineStartedAt: Long = 0L,
+    val parkedAt: Long = 0L,
+    val motionAlertAt: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -289,6 +293,10 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         acc: Int,
         hdg: Int,
         recordedAt: Long,
+        ignition: String = "on",
+        engineStartedAt: Long = 0L,
+        parkedAt: Long = 0L,
+        motionAlertAt: Long = 0L,
         carId: String = "primary"
     ): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/cars/$carId"
@@ -296,37 +304,36 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
             val uid = requireUserId()
             val safeId = sanitizeId(carId)
             val safeName = carName.trim().ifEmpty { "سيارتي" }.take(60)
+            val safeIgnition = if (ignition in setOf("on", "off", "unknown")) ignition else "unknown"
             val ref = db.collection("users").document(uid).collection("cars").document(safeId)
             docPath = ref.path
-            val snap = ref.get().await()
-            if (snap.exists()) {
-                ref.update(
-                    mapOf(
-                        "carName" to safeName,
-                        "lat" to lat.coerceIn(-90.0, 90.0),
-                        "lng" to lng.coerceIn(-180.0, 180.0),
-                        "spd" to spd.coerceIn(0, 400).toLong(),
-                        "acc" to acc.coerceIn(0, 10000).toLong(),
-                        "hdg" to hdg.coerceIn(-1, 360).toLong(),
-                        "recordedAt" to recordedAt.coerceAtLeast(0L),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            } else {
-                ref.set(
-                    mapOf(
-                        "userId" to uid,
-                        "carName" to safeName,
-                        "lat" to lat.coerceIn(-90.0, 90.0),
-                        "lng" to lng.coerceIn(-180.0, 180.0),
-                        "spd" to spd.coerceIn(0, 400).toLong(),
-                        "acc" to acc.coerceIn(0, 10000).toLong(),
-                        "hdg" to hdg.coerceIn(-1, 360).toLong(),
-                        "recordedAt" to recordedAt.coerceAtLeast(0L),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            val updateFields = mapOf(
+                "carName" to safeName,
+                "lat" to lat.coerceIn(-90.0, 90.0),
+                "lng" to lng.coerceIn(-180.0, 180.0),
+                "spd" to spd.coerceIn(0, 400).toLong(),
+                "acc" to acc.coerceIn(0, 10000).toLong(),
+                "hdg" to hdg.coerceIn(-1, 360).toLong(),
+                "recordedAt" to recordedAt.coerceAtLeast(0L),
+                "ignition" to safeIgnition,
+                "engineStartedAt" to engineStartedAt.coerceAtLeast(0L),
+                "parkedAt" to parkedAt.coerceAtLeast(0L),
+                "motionAlertAt" to motionAlertAt.coerceAtLeast(0L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            // Fast single-round-trip path: try update() directly; only set() if doc doesn't exist yet
+            try {
+                ref.update(updateFields).await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                    val createFields = HashMap<String, Any>(updateFields).apply {
+                        put("userId", uid)
+                        put("createdAt", FieldValue.serverTimestamp())
+                    }
+                    ref.set(createFields).await()
+                } else {
+                    throw e
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -351,25 +358,43 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
             val safeId = sanitizeId(pinId)
             val safeName = name.trim().ifEmpty { "كشتة" }.take(100)
             val safeIcon = icon.trim().ifEmpty { "pin" }.take(30)
+            val safeLat = lat.coerceIn(-90.0, 90.0)
+            val safeLng = lng.coerceIn(-180.0, 180.0)
             val ref = db.collection("users").document(uid).collection("pins").document(safeId)
             docPath = ref.path
-            ref.set(
-                mapOf(
-                    "userId" to uid,
-                    "name" to safeName,
-                    "icon" to safeIcon,
-                    "lat" to lat.coerceIn(-90.0, 90.0),
-                    "lng" to lng.coerceIn(-180.0, 180.0),
-                    "recordedAt" to recordedAt.coerceAtLeast(0L),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            try {
+                ref.update(
+                    mapOf(
+                        "name" to safeName,
+                        "icon" to safeIcon,
+                        "lat" to safeLat,
+                        "lng" to safeLng,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                    ref.set(
+                        mapOf(
+                            "userId" to uid,
+                            "name" to safeName,
+                            "icon" to safeIcon,
+                            "lat" to safeLat,
+                            "lng" to safeLng,
+                            "recordedAt" to recordedAt.coerceAtLeast(0L),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    throw e
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }

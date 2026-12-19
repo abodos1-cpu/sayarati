@@ -34,6 +34,10 @@ service cloud.firestore {
         data.acc is int && data.acc >= 0 && data.acc <= 10000 &&
         data.hdg is int && data.hdg >= -1 && data.hdg <= 360 &&
         data.recordedAt is int && data.recordedAt >= 0 &&
+        (!('ignition' in data) || (data.ignition is string && data.ignition in ['on', 'off', 'unknown'])) &&
+        (!('engineStartedAt' in data) || (data.engineStartedAt is int && data.engineStartedAt >= 0)) &&
+        (!('parkedAt' in data) || (data.parkedAt is int && data.parkedAt >= 0)) &&
+        (!('motionAlertAt' in data) || (data.motionAlertAt is int && data.motionAlertAt >= 0)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -91,13 +95,13 @@ service cloud.firestore {
       allow list: if isOwner(userId);
       allow create: if isOwner(userId) && isValidId(carId) &&
         incoming().keys().hasAll(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'ignition', 'engineStartedAt', 'parkedAt', 'motionAlertAt', 'createdAt', 'updatedAt']) &&
         isValidCarState(incoming(), userId);
       allow update: if isValidCarState(incoming(), userId) &&
         isOwner(userId) && isValidId(carId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'ignition', 'engineStartedAt', 'parkedAt', 'motionAlertAt', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(carId);
     }
 

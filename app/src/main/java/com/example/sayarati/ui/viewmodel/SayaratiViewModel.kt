@@ -19,6 +19,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.CloudClient
 import com.example.sayarati.data.ConvoyMemberDoc
+import com.example.sayarati.data.DesertGuideEngine
 import com.example.sayarati.data.FileStore
 import com.example.sayarati.data.GeoAndRouting
 import com.example.sayarati.data.Keys
@@ -32,14 +33,17 @@ import com.example.sayarati.data.SmartIdentify
 import com.example.sayarati.data.SpeedLookup
 import com.example.sayarati.data.TowersRepo
 import com.example.sayarati.model.AppMode
+import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.IdentifyHit
 import com.example.sayarati.model.NavRoute
 import com.example.sayarati.model.NavStep
+import com.example.sayarati.model.NearbyCat
 import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Place
 import com.example.sayarati.model.Pt
+import com.example.sayarati.model.RoutePreference
 import com.example.sayarati.model.TripBuilder
 import com.example.sayarati.model.TripRecord
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -47,14 +51,20 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import com.example.sayarati.service.BeaconCodec
 import com.example.sayarati.service.BleBeaconHelper
+import com.example.sayarati.service.CarSecurityNotifier
 import com.example.sayarati.service.CarTrackingService
 import com.example.sayarati.service.GnssMonitor
 import com.example.sayarati.service.GnssState
 import com.example.sayarati.service.MeshBeaconHit
+import com.example.sayarati.service.PhoneGuardService
 import com.example.sayarati.service.VoiceEngine
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import com.example.sayarati.ui.map.ConvoyMapPin
 import com.example.sayarati.ui.map.SayMapController
 import java.security.SecureRandom
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
@@ -83,10 +93,17 @@ data class NavUiState(
     val weak: Boolean = false,
     val offRoute: Boolean = false,
     val next: NavStep? = null,
+    val nextAfter: NavStep? = null,
     val toNext: Double = 0.0,
-    val remaining: Double = 0.0
+    val remaining: Double = 0.0,
+    val etaClock: String = "",
+    val previewMode: Boolean = false,
+    val alternatives: List<NavRoute> = emptyList(),
+    val selectedIndex: Int = 0,
+    val preference: RoutePreference = RoutePreference.FASTEST,
+    val stops: List<Place> = emptyList()
 ) {
-    val active: Boolean get() = route != null
+    val active: Boolean get() = route != null && !previewMode
 }
 
 data class IdentifyUiState(
@@ -120,8 +137,12 @@ data class PhoneUiState(
     val lastBtAt: Long = 0L,
     val lastMeshAt: Long = 0L,
     val btRssi: Int? = null,
+    val ignition: String = "unknown", // "on", "off", "unknown"
+    val engineStartedAt: Long = 0L,
+    val parkedAt: Long = 0L,
     val guard: Pt? = null,
     val alarm: Boolean = false,
+    val alarmReason: String = "", // "ignition" | "movement"
     val btScanning: Boolean = false,
     val btAutoListening: Boolean = false
 ) {
@@ -130,7 +151,7 @@ data class PhoneUiState(
             "both" -> "☁️ نت + 📶 بلوتوث"
             "bt" -> if (btRssi != null) "📶 بلوتوث (${btRssi}dB)" else "📶 بلوتوث مباشر"
             "mesh" -> "🌐 شبكة سيارتي"
-            else -> "☁️ عبر الإنترنت"
+            else -> "☁️ مباشر (كل ثانية)"
         }
 }
 
@@ -203,6 +224,18 @@ class SayaratiViewModel(
     private val _incomingPlace = MutableStateFlow<Place?>(null)
     val incomingPlace: StateFlow<Place?> = _incomingPlace.asStateFlow()
 
+    private val _isNightUi = MutableStateFlow(false)
+    val isNightUi: StateFlow<Boolean> = _isNightUi.asStateFlow()
+
+    private val _solarHint = MutableStateFlow("")
+    val solarHint: StateFlow<String> = _solarHint.asStateFlow()
+
+    private val _quickStops = MutableStateFlow<List<Place>>(emptyList())
+    val quickStops: StateFlow<List<Place>> = _quickStops.asStateFlow()
+
+    private val _quickStopsLoading = MutableStateFlow(false)
+    val quickStopsLoading: StateFlow<Boolean> = _quickStopsLoading.asStateFlow()
+
     val gnssState: StateFlow<GnssState> = gnssMonitor.state
     val mapConfig: StateFlow<MapConfigState> = MapStyleEngine.config
 
@@ -245,11 +278,41 @@ class SayaratiViewModel(
     private var lastPhoneSelfPt: Pt? = null
     private val phoneSelfListeners = mutableListOf<LocationListener>()
     private var syncedLocalPinsOnce = false
+    private val pendingLocalPinIds = ConcurrentHashMap.newKeySet<String>()
+    private val deletedLocalPinIds = ConcurrentHashMap.newKeySet<String>()
+    private val firestoreObserverJobs = mutableListOf<Job>()
+    private var observedUid: String = ""
     private val meshRelayedAt = ConcurrentHashMap<String, Long>()
     private val meshObserverJobs = mutableListOf<Job>()
     private var lastMeshNotifiedAt = 0L
 
+    private val activeUid: String
+        get() = Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: currentUid
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { fa ->
+        val uid = fa.currentUser?.uid.orEmpty()
+        if (uid.isNotBlank() && uid != observedUid) {
+            observedUid = uid
+            syncedLocalPinsOnce = false
+            startFirestoreObservers()
+            AppPrefs.activeConvoyCode?.takeIf { it.length == 6 }?.let { savedCode ->
+                attachConvoyListeners(savedCode, "")
+            }
+            if (AppPrefs.mode.value == AppMode.PHONE && AppPrefs.guardEnabled.value) {
+                PhoneGuardService.start(getApplication())
+            }
+        } else if (uid.isBlank() && observedUid.isNotBlank()) {
+            observedUid = ""
+            firestoreObserverJobs.forEach { it.cancel() }
+            firestoreObserverJobs.clear()
+        }
+    }
+
     init {
+        // Restore persisted Car Guard state immediately
+        AppPrefs.guardAnchor?.let { anchor ->
+            _phone.value = _phone.value.copy(guard = anchor)
+        }
         // Observe style changes
         viewModelScope.launch {
             MapStyleEngine.config.collect { cfg ->
@@ -268,6 +331,18 @@ class SayaratiViewModel(
                 mapController.redrawCar(cfg)
             }
         }
+        // Keep UI in sync if user disarms Guard directly from Android Notification action
+        viewModelScope.launch {
+            AppPrefs.guardEnabled.collect { enabled ->
+                if (!enabled && (_phone.value.guard != null || _phone.value.alarm)) {
+                    _phone.value = _phone.value.copy(guard = null, alarm = false, alarmReason = "")
+                } else if (enabled && _phone.value.guard == null) {
+                    AppPrefs.guardAnchor?.let { anchor ->
+                        _phone.value = _phone.value.copy(guard = anchor)
+                    }
+                }
+            }
+        }
         // Observe tracking status in Car mode
         viewModelScope.launch {
             CarTrackingService.status.collect { st ->
@@ -279,13 +354,62 @@ class SayaratiViewModel(
         }
         // Restore Phone pairing if saved
         AppPrefs.pairJson?.let { applyPairJson(it, silent = true) }
-        // Start live Firestore sync scoped to authenticated user
-        if (currentUid.isNotBlank()) {
+        // Listen for auth state changes so signing in AFTER ViewModel creation ALWAYS starts live Firestore sync!
+        Firebase.auth.addAuthStateListener(authStateListener)
+        val initialUid = activeUid
+        if (initialUid.isNotBlank()) {
+            observedUid = initialUid
             startFirestoreObservers()
             AppPrefs.activeConvoyCode?.takeIf { it.length == 6 }?.let { savedCode ->
                 attachConvoyListeners(savedCode, "")
             }
         }
+        // Auto Day/Night Mode by local astronomical sunrise & sunset
+        viewModelScope.launch {
+            AppPrefs.displayMode.collect {
+                refreshDayNight()
+            }
+        }
+        viewModelScope.launch {
+            while (isActive) {
+                refreshDayNight()
+                delay(60_000L)
+            }
+        }
+    }
+
+    fun setDisplayMode(mode: DisplayMode) {
+        AppPrefs.setDisplayMode(mode)
+        refreshDayNight()
+        val msg = when (mode) {
+            DisplayMode.AUTO -> "الوضع التلقائي (شروق/غروب): ${_solarHint.value}"
+            DisplayMode.DAY -> "تم تثبيت الوضع النهاري ☀️"
+            DisplayMode.NIGHT -> "تم تثبيت الوضع الليلي 🌙"
+        }
+        emitToast(msg)
+    }
+
+    fun cycleDisplayMode() {
+        val next = when (AppPrefs.displayMode.value) {
+            DisplayMode.AUTO -> DisplayMode.DAY
+            DisplayMode.DAY -> DisplayMode.NIGHT
+            DisplayMode.NIGHT -> DisplayMode.AUTO
+        }
+        setDisplayMode(next)
+    }
+
+    fun refreshDayNight(lat: Double? = null, lng: Double? = null) {
+        val origin = if (lat != null && lng != null) lat to lng else currentUserOrigin()
+        val la = origin?.first ?: 24.7136
+        val lo = origin?.second ?: 46.6753
+        _solarHint.value = DesertGuideEngine.solarPhaseLabel(la, lo)
+        val isNight = when (AppPrefs.displayMode.value) {
+            DisplayMode.DAY -> false
+            DisplayMode.NIGHT -> true
+            DisplayMode.AUTO -> DesertGuideEngine.isCurrentlyNight(la, lo)
+        }
+        _isNightUi.value = isNight
+        MapStyleEngine.applyNightMode(isNight)
     }
 
     private fun rebuildTrips() {
@@ -293,54 +417,58 @@ class SayaratiViewModel(
     }
 
     private fun startFirestoreObservers() {
-        // 1. Live bidirectional Pins sync ("كشتاتي") across both devices
-        viewModelScope.launch {
+        firestoreObserverJobs.forEach { it.cancel() }
+        firestoreObserverJobs.clear()
+
+        // 1. Live bulletproof bidirectional Pins sync ("كشتاتي") across Car & Phone
+        firestoreObserverJobs += viewModelScope.launch {
             fsRepo.observePins()
                 .catch { error ->
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                 }
                 .collect { docs ->
-                    val cloudPins = docs.map { d ->
-                        Pin(
-                            id = d.id,
-                            name = d.name,
-                            icon = d.icon.ifBlank { "pin" },
-                            lat = d.lat,
-                            lng = d.lng,
-                            t = d.recordedAt,
-                            u = d.updatedAt?.toDate()?.time ?: d.recordedAt
-                        )
-                    }
+                    val cloudPins = docs
+                        .filter { it.id !in deletedLocalPinIds }
+                        .map { d ->
+                            Pin(
+                                id = d.id,
+                                name = d.name,
+                                icon = d.icon.ifBlank { "pin" },
+                                lat = d.lat,
+                                lng = d.lng,
+                                t = d.recordedAt,
+                                u = d.updatedAt?.toDate()?.time ?: d.recordedAt
+                            )
+                        }
                     val cloudIds = cloudPins.mapTo(HashSet()) { it.id }
-                    // Push any offline-created local pins up to Firestore on initial sync
-                    if (!syncedLocalPinsOnce) {
-                        syncedLocalPinsOnce = true
-                        val localOnly = AppPrefs.pins.value.filter { it.id !in cloudIds }
-                        if (localOnly.isNotEmpty()) {
-                            viewModelScope.launch {
-                                localOnly.forEach { p ->
-                                    fsRepo.createPin(p.id, p.name, p.icon, p.lat, p.lng, p.t)
-                                }
+                    pendingLocalPinIds.removeAll(cloudIds)
+                    deletedLocalPinIds.retainAll(cloudIds)
+
+                    // Preserve any offline/in-flight local pins and push them up to Firestore automatically
+                    val localOnly = AppPrefs.pins.value.filter { p ->
+                        p.id !in cloudIds && p.id !in deletedLocalPinIds && (!syncedLocalPinsOnce || p.id in pendingLocalPinIds)
+                    }
+                    syncedLocalPinsOnce = true
+                    if (localOnly.isNotEmpty()) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            localOnly.forEach { p ->
+                                val res = fsRepo.createPin(p.id, p.name, p.icon, p.lat, p.lng, p.t)
+                                if (res.isSuccess) pendingLocalPinIds.remove(p.id)
                             }
                         }
-                        val merged = (cloudPins + localOnly).sortedBy { it.t }
-                        if (merged.isNotEmpty()) {
-                            AppPrefs.replacePinsFromCloud(merged)
-                            if (MapStyleEngine.config.value.has("pins")) {
-                                mapController.updatePins(merged)
-                            }
-                        }
-                    } else if (cloudPins.isNotEmpty() || AppPrefs.pins.value.isNotEmpty()) {
-                        AppPrefs.replacePinsFromCloud(cloudPins)
-                        if (MapStyleEngine.config.value.has("pins")) {
-                            mapController.updatePins(cloudPins)
-                        }
+                    }
+                    val merged = (cloudPins + localOnly)
+                        .distinctBy { it.id }
+                        .sortedBy { it.t }
+                    AppPrefs.replacePinsFromCloud(merged)
+                    if (MapStyleEngine.config.value.has("pins")) {
+                        mapController.updatePins(merged)
                     }
                 }
         }
         // 2. Live Look Settings sync
-        viewModelScope.launch {
+        firestoreObserverJobs += viewModelScope.launch {
             fsRepo.observeLookSettings()
                 .catch { error ->
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
@@ -362,8 +490,8 @@ class SayaratiViewModel(
                     }
                 }
         }
-        // 3. Live Car position for Phone Mode (auto-paired via same Google account, hybrid with BLE)
-        viewModelScope.launch {
+        // 3. Live 1-second Car position & Ignition/Security state for Phone Mode
+        firestoreObserverJobs += viewModelScope.launch {
             fsRepo.observeCarState()
                 .catch { error ->
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
@@ -375,16 +503,29 @@ class SayaratiViewModel(
                         val up = doc.updatedAt?.toDate()?.time ?: doc.recordedAt
                         val now = System.currentTimeMillis()
                         val cur = _phone.value
+                        val prevIgnition = cur.ignition
+
+                        // Auto-arm Guard when car turns off / parks if user enabled autoGuardOnPark
+                        if (AppPrefs.autoGuardOnPark.value && doc.ignition == "off" && prevIgnition != "off" && !AppPrefs.guardEnabled.value && doc.parkedAt > 0L) {
+                            AppPrefs.armGuard(p.lat, p.lng, doc.parkedAt)
+                            PhoneGuardService.start(getApplication())
+                            emitToast("🛡️ تم إطفاء السيارة وحفظ موقفها وتفعيل الحارس تلقائياً")
+                        }
+
                         _phone.value = cur.copy(
                             paired = true,
                             carId = cur.carId.ifBlank { doc.id.ifEmpty { "primary" } },
                             carName = doc.carName.ifBlank { cur.carName },
+                            ignition = doc.ignition,
+                            engineStartedAt = doc.engineStartedAt,
+                            parkedAt = doc.parkedAt,
+                            guard = AppPrefs.guardAnchor ?: cur.guard,
                             lastNetAt = now
                         )
                         val btRecent = (now - cur.lastBtAt) < 15_000L
                         val nextSrc = if (btRecent) "both" else "net"
                         if (cur.car == null || !btRecent || p.t >= cur.car.t) {
-                            updatePhoneCar(p, up, nextSrc)
+                            updatePhoneCar(p, up, nextSrc, doc.ignition, doc.engineStartedAt, doc.motionAlertAt)
                         } else {
                             _phone.value = _phone.value.copy(source = nextSrc)
                         }
@@ -392,7 +533,7 @@ class SayaratiViewModel(
                 }
         }
         // 4. Live Car & Trips trail sync across BOTH Car and Phone devices
-        viewModelScope.launch {
+        firestoreObserverJobs += viewModelScope.launch {
             fsRepo.observeTrail(limit = 1500L)
                 .catch { error ->
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
@@ -414,7 +555,7 @@ class SayaratiViewModel(
     }
 
     fun myPrimaryMeshTag(): String {
-        val primaryKey = currentUid.takeIf { it.isNotBlank() }
+        val primaryKey = activeUid.takeIf { it.isNotBlank() }
             ?: _phone.value.pairedUid.takeIf { it.isNotBlank() }
             ?: _phone.value.carId.takeIf { it.isNotBlank() }
             ?: AppPrefs.ensureCarId()
@@ -427,7 +568,7 @@ class SayaratiViewModel(
     private fun startMeshSightingObservers() {
         meshObserverJobs.forEach { it.cancel() }
         meshObserverJobs.clear()
-        if (currentUid.isBlank()) return
+        if (activeUid.isBlank()) return
         val tags = myMeshTags().take(3)
         for (tag in tags) {
             val job = viewModelScope.launch {
@@ -674,7 +815,7 @@ class SayaratiViewModel(
     }
 
     fun createConvoy(roomName: String, displayName: String) {
-        if (currentUid.isBlank()) {
+        if (activeUid.isBlank()) {
             emitToast("سجّل الدخول بحساب Google لاستخدام ميزة القافلة")
             return
         }
@@ -697,7 +838,7 @@ class SayaratiViewModel(
     }
 
     fun joinConvoy(rawCode: String, displayName: String) {
-        if (currentUid.isBlank()) {
+        if (activeUid.isBlank()) {
             emitToast("سجّل الدخول بحساب Google للانضمام إلى القافلة")
             return
         }
@@ -730,7 +871,7 @@ class SayaratiViewModel(
         AppPrefs.activeConvoyCode = null
         _convoy.value = ConvoyUiState()
         mapController.updateConvoyMembers(emptyList())
-        if (code.length == 6 && currentUid.isNotBlank()) {
+        if (code.length == 6 && activeUid.isNotBlank()) {
             viewModelScope.launch { fsRepo.leaveConvoy(code) }
         }
         emitToast("تمت مغادرة القافلة")
@@ -787,7 +928,7 @@ class SayaratiViewModel(
 
                     // Trigger Arabic voice alert when another member sends an SOS / stop / gather alert
                     for (m in members) {
-                        if (m.uid == currentUid) continue
+                        if (m.uid == activeUid) continue
                         val sig = "${m.status}_${m.statusNote}_${m.recordedAt / 60_000L}"
                         val prev = lastConvoyAlertMap.put(m.uid, sig)
                         if (prev != null && prev != sig && m.status != "ok") {
@@ -811,7 +952,7 @@ class SayaratiViewModel(
 
     private fun maybePublishConvoyFix(lat: Double, lng: Double, spd: Int, hdg: Int) {
         val st = _convoy.value
-        if (!st.active || st.code.length != 6 || currentUid.isBlank()) return
+        if (!st.active || st.code.length != 6 || activeUid.isBlank()) return
         val now = System.currentTimeMillis()
         val moved = if (lastConvoyLat == 0.0) 999.0 else GeoMath.meters(lat, lng, lastConvoyLat, lastConvoyLng)
         if (now - lastConvoyPushAt < 10_000L && moved < 25.0) return
@@ -836,7 +977,7 @@ class SayaratiViewModel(
 
     private fun pushConvoyMemberNow(forceStatus: String, forceNote: String) {
         val st = _convoy.value
-        if (!st.active || st.code.length != 6 || currentUid.isBlank()) return
+        if (!st.active || st.code.length != 6 || activeUid.isBlank()) return
         val origin = currentUserOrigin()
         val lat = origin?.first ?: mapController.camera.value.lat
         val lng = origin?.second ?: mapController.camera.value.lng
@@ -882,7 +1023,7 @@ class SayaratiViewModel(
 
     // ---- Phone Mode 4-Channel Hybrid Tracking (Net + Direct BLE + Community Mesh + SMS) ----
     private fun acceptedBleKeys(): List<String> = listOf(
-        currentUid,
+        activeUid,
         _phone.value.carId,
         _phone.value.pairedUid,
         AppPrefs.carId
@@ -890,6 +1031,9 @@ class SayaratiViewModel(
 
     fun startPhoneHybridTracking() {
         startPhoneSelfGps()
+        if (_phone.value.paired && (AppPrefs.guardEnabled.value || AppPrefs.autoGuardOnPark.value)) {
+            com.example.sayarati.service.PhoneGuardService.start(getApplication())
+        }
         phoneHybridJob?.cancel()
         phoneHybridJob = viewModelScope.launch {
             var tick = 0
@@ -979,7 +1123,7 @@ class SayaratiViewModel(
         val lng = if (hasCarCoords) hit.lng else fallback?.second ?: return
         meshRelayedAt[hit.tagId] = now
         viewModelScope.launch(Dispatchers.IO) {
-            val sent = if (currentUid.isNotBlank()) {
+            val sent = if (activeUid.isNotBlank()) {
                 fsRepo.reportMeshSighting(hit.tagId, lat, lng, hit.speedKmh, hit.rssi, now).isSuccess
             } else {
                 false
@@ -1000,7 +1144,7 @@ class SayaratiViewModel(
     }
 
     private suspend fun flushMeshQueue() {
-        if (currentUid.isBlank()) return
+        if (activeUid.isBlank()) return
         val rows = withContext(Dispatchers.IO) { FileStore.readAll(CarTrackingService.MESH_QUEUE_FILE) }
         if (rows.isEmpty()) return
         var uploaded = 0
@@ -1098,7 +1242,7 @@ class SayaratiViewModel(
                         viewModelScope.launch(Dispatchers.IO) {
                             FileStore.append(CarTrackingService.TRAIL_FILE, pt.toJson())
                             FileStore.append(CarTrackingService.QUEUE_FILE, pt.toJson())
-                            if (currentUid.isNotBlank()) {
+                            if (activeUid.isNotBlank()) {
                                 fsRepo.appendTrailPoint("pt_${pt.t}", pt.lat, pt.lng, pt.spd, pt.t)
                             }
                         }
@@ -1139,21 +1283,22 @@ class SayaratiViewModel(
             if (!rawOnly && Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in allProviders) {
                 val l = makeListener()
                 phoneSelfListeners.add(l)
-                val req = android.location.LocationRequest.Builder(2000L)
+                val req = android.location.LocationRequest.Builder(1000L)
                     .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
-                    .setMinUpdateIntervalMillis(1000L)
+                    .setMinUpdateIntervalMillis(500L)
+                    .setMinUpdateDistanceMeters(0f)
                     .build()
                 lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, app.mainExecutor, l)
             }
             if (LocationManager.GPS_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 val l = makeListener()
                 phoneSelfListeners.add(l)
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 2f, l, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, l, Looper.getMainLooper())
             }
             if (!rawOnly && LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 val l = makeListener()
                 phoneSelfListeners.add(l)
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 4000L, 5f, l, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 2f, l, Looper.getMainLooper())
             }
         }
     }
@@ -1213,10 +1358,63 @@ class SayaratiViewModel(
         updatePhoneCar(p, up, if (btRecent) "both" else "net")
     }
 
-    private fun updatePhoneCar(p: Pt, up: Long, src: String) {
+    private fun updatePhoneCar(
+        p: Pt,
+        up: Long,
+        src: String,
+        ignition: String = _phone.value.ignition,
+        engineStartedAt: Long = _phone.value.engineStartedAt,
+        motionAlertAt: Long = 0L
+    ) {
         val cur = _phone.value
-        val triggered = cur.alarm || (cur.guard != null && cur.guard.distanceTo(p) > 100.0)
-        _phone.value = cur.copy(car = p, up = up, source = src, alarm = triggered)
+        val guardPt = cur.guard ?: AppPrefs.guardAnchor
+        val armedAt = AppPrefs.guardArmedAt
+        var nextAlarm = cur.alarm
+        var nextReason = cur.alarmReason
+
+        if (guardPt != null && AppPrefs.guardEnabled.value) {
+            // 1. Detect ignition / car turned on while guard is armed
+            if (ignition == "on" && engineStartedAt > armedAt && engineStartedAt > AppPrefs.lastHandledIgnitionAt) {
+                AppPrefs.lastHandledIgnitionAt = engineStartedAt
+                nextAlarm = true
+                nextReason = "ignition"
+                CarSecurityNotifier.notifyAlert(
+                    context = getApplication(),
+                    notifId = CarSecurityNotifier.NOTIF_ALARM_IGNITION,
+                    title = "🔑 تنبيه! تم تشغيل ${cur.carName} الآن",
+                    body = "تم تشغيل شاشة/كهرباء سيارتك أثناء تفعيل الحارس!",
+                    spoken = "تنبيه عاجل، تم تشغيل سيارتك الآن"
+                )
+            }
+            // 2. Detect unauthorized movement (> 35m or speed >= 6 km/h or parked motion alert)
+            val distM = guardPt.distanceTo(p)
+            val moved = distM >= PhoneGuardService.GUARD_MOVE_THRESHOLD_METERS ||
+                (p.spd >= 6 && p.t > armedAt + 3_000L) ||
+                (motionAlertAt > armedAt && motionAlertAt > AppPrefs.lastHandledMotionAt)
+            if (moved) {
+                nextAlarm = true
+                nextReason = "movement"
+                if (p.t > AppPrefs.lastHandledMotionAt + 15_000L) {
+                    AppPrefs.lastHandledMotionAt = maxOf(p.t, motionAlertAt)
+                    CarSecurityNotifier.notifyAlert(
+                        context = getApplication(),
+                        notifId = CarSecurityNotifier.NOTIF_ALARM_MOVEMENT,
+                        title = "🚨 إنذار! ${cur.carName} تحركت الآن!",
+                        body = "سيارتك تحركت ${distM.roundToInt()} متر عن موقفها (السرعة ${p.spd} كم/س)!",
+                        spoken = "إنذار عاجل، سيارتك تحركت عن موقفها الآن"
+                    )
+                }
+            }
+        }
+
+        _phone.value = cur.copy(
+            car = p,
+            up = up,
+            source = src,
+            guard = guardPt,
+            alarm = nextAlarm,
+            alarmReason = nextReason
+        )
         drawPhoneCar()
     }
 
@@ -1233,12 +1431,12 @@ class SayaratiViewModel(
             else -> "#64748B"
         }
         mapController.updateCar(car.lat, car.lng, color, hdg = car.hdg, moving = moving)
-        // Do NOT hijack the phone's camera away from the user's own location;
-        // the user can tap the dedicated "وين سيارتي" button whenever they want to jump to the car.
     }
 
     fun unpairCar() {
         AppPrefs.pairJson = null
+        AppPrefs.disarmGuard()
+        PhoneGuardService.stop(getApplication())
         phonePollJob?.cancel()
         phoneCloud = null
         _phone.value = PhoneUiState(btAutoListening = _phone.value.btAutoListening)
@@ -1248,7 +1446,34 @@ class SayaratiViewModel(
 
     fun togglePhoneGuard() {
         val cur = _phone.value
-        _phone.value = cur.copy(guard = if (cur.guard == null) cur.car else null, alarm = false)
+        if (cur.guard != null || AppPrefs.guardEnabled.value) {
+            AppPrefs.disarmGuard()
+            PhoneGuardService.stop(getApplication())
+            _phone.value = cur.copy(guard = null, alarm = false, alarmReason = "")
+            emitToast("تم إيقاف حارس السيارة")
+        } else {
+            val anchor = cur.car
+            if (anchor == null) {
+                emitToast("ننتظر استلام موقع السيارة أولاً لتفعيل الحارس")
+                return
+            }
+            val now = System.currentTimeMillis()
+            AppPrefs.armGuard(anchor.lat, anchor.lng, now)
+            PhoneGuardService.start(getApplication())
+            _phone.value = cur.copy(guard = anchor, alarm = false, alarmReason = "")
+            emitToast("🛡️ تم تفعيل الحارس — سيصلك تنبيه فوري عند التشغيل أو الحركة حتى والشاشة مقفلة")
+        }
+    }
+
+    fun dismissPhoneAlarm(disarmGuardToo: Boolean = false) {
+        if (disarmGuardToo) {
+            AppPrefs.disarmGuard()
+            PhoneGuardService.stop(getApplication())
+            _phone.value = _phone.value.copy(guard = null, alarm = false, alarmReason = "")
+            emitToast("تم إيقاف الإنذار والحارس ✅")
+        } else {
+            _phone.value = _phone.value.copy(alarm = false, alarmReason = "")
+        }
     }
 
     fun toggleBleScan() {
@@ -1292,14 +1517,24 @@ class SayaratiViewModel(
                 val changed = AppPrefs.syncPinsAndLook(c)
                 if (changed) redrawOverlays()
             }
-            if (currentUid.isNotBlank()) {
+            if (activeUid.isNotBlank()) {
                 var allOk = true
-                // 1. Push any local pins to ensure offline places sync to the other device
+                // 0. Ensure live Firestore observers are attached for the signed-in account
+                if (observedUid != activeUid) {
+                    observedUid = activeUid
+                    startFirestoreObservers()
+                }
+                // 1. Flush pending deletions first so deleted pins don't reappear from cloud
+                deletedLocalPinIds.toList().forEach { delId ->
+                    val r = fsRepo.deletePin(delId)
+                    if (r.isSuccess) deletedLocalPinIds.remove(delId)
+                }
+                // 2. Push any local pins (idempotent upsert) so offline places sync to the other device
                 AppPrefs.pins.value.forEach { p ->
                     val r = fsRepo.createPin(p.id, p.name, p.icon, p.lat, p.lng, p.t)
-                    if (r.isFailure) allOk = false
+                    if (r.isSuccess) pendingLocalPinIds.remove(p.id) else allOk = false
                 }
-                // 2. Flush queued offline trail points so all trips sync to the other device
+                // 3. Flush queued offline trail points so all trips sync to the other device
                 val queued = withContext(Dispatchers.IO) { FileStore.readAll(CarTrackingService.QUEUE_FILE) }
                 var uploadedPts = 0
                 for (row in queued.take(150)) {
@@ -1312,9 +1547,9 @@ class SayaratiViewModel(
                         FileStore.writeAll(CarTrackingService.QUEUE_FILE, queued.drop(uploadedPts))
                     }
                 }
-                // 3. Flush any offline community mesh sightings collected while driving
+                // 4. Flush any offline community mesh sightings collected while driving
                 flushMeshQueue()
-                // 4. Sync look settings
+                // 5. Sync look settings
                 val res = fsRepo.upsertLookSettings(AppPrefs.carIcon.value, AppPrefs.ui.value)
                 if (res.isFailure) allOk = false
                 loadLocalTrail()
@@ -1334,7 +1569,7 @@ class SayaratiViewModel(
 
     fun pushLookToCloud() {
         viewModelScope.launch {
-            if (currentUid.isNotBlank()) {
+            if (activeUid.isNotBlank()) {
                 fsRepo.upsertLookSettings(AppPrefs.carIcon.value, AppPrefs.ui.value)
             }
             AppPrefs.pushLook(activeCloud())
@@ -1343,22 +1578,25 @@ class SayaratiViewModel(
 
     fun addPin(name: String, lat: Double, lng: Double, icon: String) {
         val pin = AppPrefs.addPin(name, lat, lng, icon)
+        pendingLocalPinIds.add(pin.id)
+        deletedLocalPinIds.remove(pin.id)
         MapStyleEngine.setOverlay("pins", true)
         mapController.updatePins(AppPrefs.pins.value)
         viewModelScope.launch {
-            if (currentUid.isNotBlank()) {
-                fsRepo.createPin(pin.id, pin.name, pin.icon, pin.lat, pin.lng, pin.t)
+            if (activeUid.isNotBlank()) {
+                val res = fsRepo.createPin(pin.id, pin.name, pin.icon, pin.lat, pin.lng, pin.t)
+                if (res.isSuccess) pendingLocalPinIds.remove(pin.id)
             }
             AppPrefs.syncPinsAndLook(activeCloud())
         }
-        emitToast("انحفظ «$name» وتزامن سحابياً ✅")
+        emitToast("انحفظ «$name» وتزامن بين الجوال والسيارة ✅")
     }
 
     fun updatePinIcon(id: String, icon: String) {
         AppPrefs.updatePinIcon(id, icon)
         mapController.updatePins(AppPrefs.pins.value)
         viewModelScope.launch {
-            if (currentUid.isNotBlank()) {
+            if (activeUid.isNotBlank()) {
                 fsRepo.updatePinIcon(id, icon)
             }
             AppPrefs.syncPinsAndLook(activeCloud())
@@ -1366,10 +1604,12 @@ class SayaratiViewModel(
     }
 
     fun removePin(id: String) {
+        deletedLocalPinIds.add(id)
+        pendingLocalPinIds.remove(id)
         AppPrefs.removePin(id)
         mapController.updatePins(AppPrefs.pins.value)
         viewModelScope.launch {
-            if (currentUid.isNotBlank()) {
+            if (activeUid.isNotBlank()) {
                 fsRepo.deletePin(id)
             }
             AppPrefs.syncPinsAndLook(activeCloud())
@@ -1823,31 +2063,178 @@ class SayaratiViewModel(
         }
     }
 
-    // ---- Turn-by-Turn Navigation ----
+    // ---- Turn-by-Turn Pro Navigation (Alternatives, Lane Guidance, Mid-Trip Stops) ----
+    private fun formatEtaClock(durationSeconds: Double): String {
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.SECOND, durationSeconds.roundToInt().coerceAtLeast(30))
+        val h24 = cal.get(Calendar.HOUR_OF_DAY)
+        val m = cal.get(Calendar.MINUTE)
+        val suffix = if (h24 < 12) "ص" else "م"
+        val h12 = when {
+            h24 == 0 -> 12
+            h24 > 12 -> h24 - 12
+            else -> h24
+        }
+        return String.format(Locale.US, "%d:%02d %s", h12, m, suffix)
+    }
+
     fun startNavigation(lat: Double, lng: Double, name: String) {
         val origin = currentUserOrigin()
         if (origin == null) {
             emitToast("ننتظر إشارة الـ GPS عشان نبدأ الملاحة")
             return
         }
+        val dest = Place(name, "", lat, lng)
+        val curPref = _nav.value.preference
         viewModelScope.launch {
-            _nav.value = NavUiState(loading = true)
-            val dest = Place(name, "", lat, lng)
-            val r = GeoAndRouting.route(origin.first, origin.second, lat, lng)
-            if (r == null) {
-                _nav.value = NavUiState(error = "تعذّر حساب المسار — تأكد من النت")
-                emitToast("تعذّر حساب المسار — تأكد من النت، أو إن المكان على طريق يوصل له بالسيارة")
-                return@launch
-            }
-            val extended = extendOffroadEnd(r, dest)
-            navIdx = 0; offCount = 0; spokenKeys.clear()
-            lastRerouteAt = System.currentTimeMillis()
-            _nav.value = NavUiState(route = extended, dest = dest, remaining = extended.distance)
-            VoiceEngine.say("بدأت الملاحة")
-            mapController.updateRoute(extended.pts)
-            mapController.fitRoute(extended.pts)
-            engageFollow()
+            _nav.value = NavUiState(loading = true, dest = dest, preference = curPref, previewMode = true)
+            recomputeRoute(origin = origin, dest = dest, stops = emptyList(), pref = curPref, keepPreview = true)
+        }
+    }
+
+    private suspend fun recomputeRoute(
+        origin: Pair<Double, Double>,
+        dest: Place,
+        stops: List<Place>,
+        pref: RoutePreference,
+        keepPreview: Boolean
+    ) {
+        val waypoints = buildList {
+            add(origin)
+            stops.forEach { add(it.lat to it.lng) }
+            add(dest.lat to dest.lng)
+        }
+        val alts = GeoAndRouting.routeAlternatives(waypoints, pref)
+        if (alts.isEmpty()) {
+            _nav.value = _nav.value.copy(
+                loading = false,
+                error = "تعذّر حساب المسار — تأكد من النت"
+            )
+            emitToast("تعذّر حساب المسار — تأكد من النت، أو إن المكان على طريق يوصل له بالسيارة")
+            return
+        }
+        val extendedAlts = alts.map { extendOffroadEnd(it, dest) }
+        val primary = extendedAlts.first()
+        val eta = formatEtaClock(primary.duration)
+        navIdx = 0
+        offCount = 0
+        spokenKeys.clear()
+        lastRerouteAt = System.currentTimeMillis()
+        _nav.value = _nav.value.copy(
+            route = primary,
+            dest = dest,
+            loading = false,
+            error = null,
+            arrived = false,
+            offRoute = false,
+            remaining = primary.distance,
+            etaClock = eta,
+            previewMode = keepPreview,
+            alternatives = extendedAlts,
+            selectedIndex = 0,
+            preference = pref,
+            stops = stops
+        )
+        mapController.updateRoute(primary.pts)
+        mapController.updateAlternativeRoutes(if (keepPreview) extendedAlts.drop(1).map { it.pts } else emptyList())
+        mapController.updateRouteStops(stops.map { it.lat to it.lng })
+        if (keepPreview) {
+            mapController.fitRoute(primary.pts)
+        } else {
             updateNavProgress(origin.first, origin.second, 0)
+        }
+    }
+
+    fun selectAlternativeRoute(index: Int) {
+        val st = _nav.value
+        if (index !in st.alternatives.indices) return
+        val chosen = st.alternatives[index]
+        val others = st.alternatives.filterIndexed { i, _ -> i != index }.map { it.pts }
+        _nav.value = st.copy(
+            route = chosen,
+            selectedIndex = index,
+            remaining = chosen.distance,
+            etaClock = formatEtaClock(chosen.duration)
+        )
+        mapController.updateRoute(chosen.pts)
+        mapController.updateAlternativeRoutes(if (st.previewMode) others else emptyList())
+        mapController.fitRoute(chosen.pts)
+    }
+
+    fun setRoutePreference(pref: RoutePreference) {
+        val st = _nav.value
+        val dest = st.dest ?: return
+        if (st.preference == pref && st.route != null) return
+        val origin = currentUserOrigin() ?: st.route?.pts?.firstOrNull() ?: return
+        viewModelScope.launch {
+            _nav.value = st.copy(loading = true, preference = pref)
+            recomputeRoute(origin = origin, dest = dest, stops = st.stops, pref = pref, keepPreview = st.previewMode)
+        }
+    }
+
+    fun confirmStartNavigation() {
+        val st = _nav.value
+        val r = st.route ?: return
+        navIdx = 0
+        offCount = 0
+        spokenKeys.clear()
+        lastRerouteAt = System.currentTimeMillis()
+        _nav.value = st.copy(
+            previewMode = false,
+            remaining = r.distance,
+            etaClock = formatEtaClock(r.duration)
+        )
+        mapController.updateAlternativeRoutes(emptyList())
+        mapController.updateRouteStops(st.stops.map { it.lat to it.lng })
+        VoiceEngine.say("بدأت الملاحة")
+        engageFollow()
+        currentUserOrigin()?.let { updateNavProgress(it.first, it.second, 0) }
+    }
+
+    fun addWaypointStop(stop: Place) {
+        val st = _nav.value
+        val dest = st.dest ?: return
+        if (st.stops.size >= 4) {
+            emitToast("الحد الأقصى 4 محطات توقف في الرحلة")
+            return
+        }
+        val origin = currentUserOrigin() ?: st.route?.pts?.firstOrNull() ?: return
+        val nextStops = st.stops + stop
+        viewModelScope.launch {
+            _nav.value = st.copy(loading = true, stops = nextStops)
+            recomputeRoute(origin = origin, dest = dest, stops = nextStops, pref = st.preference, keepPreview = st.previewMode)
+            VoiceEngine.say("تمت إضافة محطة التوقف إلى المسار")
+            emitToast("تمت إضافة محطة: ${stop.name}")
+        }
+    }
+
+    fun removeWaypointStop(index: Int) {
+        val st = _nav.value
+        val dest = st.dest ?: return
+        if (index !in st.stops.indices) return
+        val origin = currentUserOrigin() ?: st.route?.pts?.firstOrNull() ?: return
+        val nextStops = st.stops.filterIndexed { i, _ -> i != index }
+        viewModelScope.launch {
+            _nav.value = st.copy(loading = true, stops = nextStops)
+            recomputeRoute(origin = origin, dest = dest, stops = nextStops, pref = st.preference, keepPreview = st.previewMode)
+            emitToast("تمت إزالة محطة التوقف")
+        }
+    }
+
+    fun searchQuickStops(cat: NearbyCat) {
+        val origin = currentUserOrigin() ?: _nav.value.route?.pts?.firstOrNull()
+        if (origin == null) {
+            emitToast("ننتظر موقعك الحالي للبحث عن محطات قريبة")
+            return
+        }
+        viewModelScope.launch {
+            _quickStopsLoading.value = true
+            val found = runCatching {
+                GeoAndRouting.findNearby(cat, origin.first, origin.second)
+            }.getOrDefault(emptyList())
+            _quickStops.value = found
+            _quickStopsLoading.value = false
+            if (found.isEmpty()) emitToast("لم نجد ${cat.label} قريبة حالياً")
         }
     }
 
@@ -1855,12 +2242,29 @@ class SayaratiViewModel(
         val last = r.pts.last()
         val d = GeoMath.meters(last.first, last.second, to.lat, to.lng)
         if (d < 60.0) return r
-        return NavRoute(r.pts + (to.lat to to.lng), r.cum + (r.cum.last() + d), r.steps, r.distance + d, r.duration + d / 8.0)
+        return r.copy(
+            pts = r.pts + (to.lat to to.lng),
+            cum = r.cum + (r.cum.last() + d),
+            distance = r.distance + d,
+            duration = r.duration + d / 8.0
+        )
     }
 
     private fun updateNavProgress(lat: Double, lng: Double, acc: Int) {
-        val st = _nav.value
+        var st = _nav.value
         val r = st.route ?: return
+
+        // Auto-clear passed mid-trip stop within 80m
+        if (st.stops.isNotEmpty()) {
+            val firstStop = st.stops.first()
+            if (GeoMath.meters(lat, lng, firstStop.lat, firstStop.lng) < 80.0) {
+                val leftStops = st.stops.drop(1)
+                st = st.copy(stops = leftStops)
+                mapController.updateRouteStops(leftStops.map { it.lat to it.lng })
+                VoiceEngine.say("وصلت إلى محطة التوقف، نتابع نحو وجهتك", urgent = true)
+            }
+        }
+
         val n = r.pts.size
         var best = Double.POSITIVE_INFINITY
         var bj = navIdx
@@ -1888,10 +2292,13 @@ class SayaratiViewModel(
         val toV = GeoMath.meters(lat, lng, v.first, v.second)
         val remaining = (r.cum[n - 1] - r.cum[bj + 1] + toV).coerceAtLeast(0.0)
         var nextStep: NavStep? = null
+        var nextAfterStep: NavStep? = null
         var toNext = 0.0
-        for (s in r.steps) {
+        for (idx in r.steps.indices) {
+            val s = r.steps[idx]
             if (s.vi > bj) {
                 nextStep = s
+                nextAfterStep = r.steps.getOrNull(idx + 1)
                 toNext = (r.cum[s.vi] - r.cum[bj + 1] + toV).coerceAtLeast(0.0)
                 break
             }
@@ -1914,30 +2321,53 @@ class SayaratiViewModel(
                 }
             }
         }
-        _nav.value = st.copy(offRoute = false, arrived = arrived, next = nextStep, toNext = toNext, remaining = remaining)
+        val remDur = if (r.distance > 1.0) (r.duration * (remaining / r.distance)).coerceAtLeast(30.0) else r.duration
+        _nav.value = st.copy(
+            offRoute = false,
+            arrived = arrived,
+            next = nextStep,
+            nextAfter = nextAfterStep,
+            toNext = toNext,
+            remaining = remaining,
+            etaClock = formatEtaClock(remDur)
+        )
     }
 
     private fun reroute(lat: Double, lng: Double) {
-        val dest = _nav.value.dest ?: return
+        val st = _nav.value
+        val dest = st.dest ?: return
         val now = System.currentTimeMillis()
         if (now - lastRerouteAt < 15_000L) return
         lastRerouteAt = now
         VoiceEngine.say("جاري إعادة حساب المسار")
         viewModelScope.launch {
-            val r = GeoAndRouting.route(lat, lng, dest.lat, dest.lng) ?: return@launch
+            val waypoints = buildList {
+                add(lat to lng)
+                st.stops.forEach { add(it.lat to it.lng) }
+                add(dest.lat to dest.lng)
+            }
+            val r = GeoAndRouting.routeAlternatives(waypoints, st.preference).firstOrNull() ?: return@launch
             if (!_nav.value.active) return@launch
             val extended = extendOffroadEnd(r, dest)
             navIdx = 0
             spokenKeys.clear()
-            _nav.value = _nav.value.copy(route = extended, offRoute = false)
+            _nav.value = _nav.value.copy(
+                route = extended,
+                offRoute = false,
+                etaClock = formatEtaClock(extended.duration)
+            )
             mapController.updateRoute(extended.pts)
+            mapController.updateRouteStops(_nav.value.stops.map { it.lat to it.lng })
             updateNavProgress(lat, lng, 0)
         }
     }
 
     fun stopNavigation() {
         _nav.value = NavUiState()
+        _quickStops.value = emptyList()
         mapController.updateRoute(null)
+        mapController.updateAlternativeRoutes(emptyList())
+        mapController.updateRouteStops(emptyList())
     }
 
     // ---- Speed & Saher Guard ----
@@ -1983,6 +2413,7 @@ class SayaratiViewModel(
     }
 
     override fun onCleared() {
+        Firebase.auth.removeAuthStateListener(authStateListener)
         stopPhoneHybridTracking()
         gnssMonitor.stop()
         super.onCleared()

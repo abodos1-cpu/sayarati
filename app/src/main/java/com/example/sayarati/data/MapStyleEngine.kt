@@ -51,15 +51,16 @@ data class MapConfigState(
     val themeId: String = "kashta",
     val baseId: String = "google_hybrid",
     val overlays: Set<String> = setOf("trail", "pins", "names", "tracks"),
-    val customMaps: List<BaseMapDef> = emptyList()
+    val customMaps: List<BaseMapDef> = emptyList(),
+    val nightDim: Boolean = false
 ) {
     fun has(overlay: String): Boolean = overlay in overlays
     val styleOpts: Set<String> get() = overlays.intersect(setOf("relief", "contours", "borders", "nolabels", "rain"))
-    val styleKey: String get() = "$baseId/$themeId/${styleOpts.sorted().joinToString(",")}"
+    val styleKey: String get() = "$baseId/$themeId/${if (nightDim) "n" else "d"}/${styleOpts.sorted().joinToString(",")}"
     val offlineOk: Boolean get() = baseId == "theme"
     val offlineUrl: String get() = MapStyleEngine.BASE_URL
     val isDarkBase: Boolean
-        get() = (baseId == "theme" && themeId == "night") ||
+        get() = nightDim || (baseId == "theme" && themeId == "night") ||
             baseId in setOf("google_hybrid", "google_sat", "esrimax", "esri", "clarity", "eox", "nasa", "nasamodis", "nasa_veg", "maptiler", "hybrid", "sentinel")
 }
 
@@ -211,9 +212,25 @@ object MapStyleEngine {
             else -> cur.overlays
         }
         AppPrefs.mapTheme = id
+        if (id != "night") AppPrefs.dayMapTheme = id
         AppPrefs.mapBase = "theme"
         AppPrefs.mapOverlays = nextOverlays
         _config.value = cur.copy(themeId = id, baseId = "theme", overlays = nextOverlays)
+    }
+
+    /** Automatically applies night theme or night raster eye-comfort dimming without losing the user's daytime theme. */
+    fun applyNightMode(isNight: Boolean) {
+        val cur = _config.value
+        val targetTheme = if (cur.baseId == "theme") {
+            if (isNight) "night" else AppPrefs.dayMapTheme
+        } else {
+            cur.themeId
+        }
+        if (cur.nightDim == isNight && cur.themeId == targetTheme) return
+        if (cur.baseId == "theme") {
+            AppPrefs.mapTheme = targetTheme
+        }
+        _config.value = cur.copy(themeId = targetTheme, nightDim = isNight)
     }
 
     fun setBase(id: String) {
@@ -251,7 +268,7 @@ object MapStyleEngine {
         if (cfg.baseId == "theme") {
             buildThemeStyle(cfg.themeId, cfg.styleOpts)
         } else {
-            val base = buildBaseStyle(cfg.baseId, labels = !cfg.has("nolabels"))
+            val base = buildBaseStyle(cfg.baseId, labels = !cfg.has("nolabels"), nightDim = cfg.nightDim)
             if ("rain" in cfg.styleOpts && base.trimStart().startsWith("{")) {
                 runCatching {
                     val st = JSONObject(base)
@@ -567,7 +584,13 @@ object MapStyleEngine {
         return style
     }
 
-    private fun rasterStyle(id: String, tiles: String, attribution: String, maxzoom: Int = 19): String {
+    private fun rasterStyle(
+        id: String,
+        tiles: String,
+        attribution: String,
+        maxzoom: Int = 19,
+        nightDim: Boolean = false
+    ): String {
         return JSONObject().apply {
             put("version", 8)
             put("glyphs", GLYPHS)
@@ -586,6 +609,10 @@ object MapStyleEngine {
                 put("paint", JSONObject().apply {
                     put("raster-resampling", "linear")
                     put("raster-fade-duration", 150)
+                    if (nightDim) {
+                        put("raster-brightness-max", 0.72)
+                        put("raster-contrast", 0.12)
+                    }
                 })
             }))
         }.toString()
@@ -665,11 +692,11 @@ object MapStyleEngine {
         return sdf.format(Date(System.currentTimeMillis() - days * 86_400_000L))
     }
 
-    private fun buildBaseStyle(id: String, labels: Boolean): String {
+    private fun buildBaseStyle(id: String, labels: Boolean, nightDim: Boolean = false): String {
         val custom = _config.value.customMaps.firstOrNull { it.id == id }
         if (custom != null && custom.url != null) {
             return if (custom.url.contains("{z}")) {
-                rasterStyle(custom.id, custom.url.replace("{s}", "a"), custom.name, custom.maxzoom)
+                rasterStyle(custom.id, custom.url.replace("{s}", "a"), custom.name, custom.maxzoom, nightDim)
             } else custom.url
         }
 
@@ -677,44 +704,44 @@ object MapStyleEngine {
             "google_hybrid" -> rasterStyle(
                 "google_hybrid",
                 "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}",
-                "Google Satellite Hybrid", 20
+                "Google Satellite Hybrid", 20, nightDim
             )
             "google_sat" -> rasterStyle(
                 "google_sat",
                 "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
-                "Google Satellite", 20
+                "Google Satellite", 20, nightDim
             )
             "google_terrain" -> rasterStyle(
                 "google_terrain",
                 "https://mt1.google.com/vt/lyrs=p&hl=ar&x={x}&y={y}&z={z}",
-                "Google Terrain", 17
+                "Google Terrain", 17, nightDim
             )
             "esri_topo" -> rasterStyle(
                 "esri_topo",
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
-                "Esri World Topo", 19
+                "Esri World Topo", 19, nightDim
             )
             "clarity" -> rasterStyle(
                 "clarity",
                 "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-                "Esri, Maxar, Earthstar Geographics", 18
+                "Esri, Maxar, Earthstar Geographics", 18, nightDim
             )
             "eox" -> rasterStyle(
                 "eox",
                 "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg",
-                "Sentinel-2 cloudless by EOX", 14
+                "Sentinel-2 cloudless by EOX", 14, nightDim
             )
             "opentopo" -> rasterStyle(
                 "opentopo",
                 "https://tile.opentopomap.org/{z}/{x}/{y}.png",
-                "© OpenStreetMap contributors, SRTM | OpenTopoMap", 17
+                "© OpenStreetMap contributors, SRTM | OpenTopoMap", 17, nightDim
             )
             "nasa_veg" -> {
                 val day = utcDateDaysAgo(2)
                 rasterStyle(
                     "nasa_veg",
                     "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_BandsM11-I2-I1/default/$day/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",
-                    "NASA GIBS Vegetation/Water $day", 9
+                    "NASA GIBS Vegetation/Water $day", 9, nightDim
                 )
             }
             "nasa", "nasamodis" -> {
@@ -723,18 +750,18 @@ object MapStyleEngine {
                 rasterStyle(
                     id,
                     "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/$layer/default/$day/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",
-                    "NASA GIBS $day", 9
+                    "NASA GIBS $day", 9, nightDim
                 )
             }
             "maptiler" -> if (Keys.isSet(Keys.mapTiler)) {
                 "https://api.maptiler.com/maps/satellite/style.json?key=${Keys.mapTiler}"
             } else {
-                rasterStyle("google_sat", "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", "Satellite Max", 20)
+                rasterStyle("google_sat", "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", "Satellite Max", 20, nightDim)
             }
             "hybrid" -> if (Keys.isSet(Keys.mapTiler)) {
                 "https://api.maptiler.com/maps/hybrid/style.json?key=${Keys.mapTiler}"
             } else {
-                rasterStyle("google_hybrid", "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}", "Satellite Hybrid", 20)
+                rasterStyle("google_hybrid", "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}", "Satellite Hybrid", 20, nightDim)
             }
             "sentinel" -> if (Keys.isSet(Keys.sentinel)) {
                 val layerName = sentinelLayer()
@@ -744,19 +771,19 @@ object MapStyleEngine {
                     "?REQUEST=GetTile&SERVICE=WMTS&VERSION=1.0.0&LAYER=$layerName&STYLE=default" +
                     "&FORMAT=image/jpeg&TILEMATRIXSET=PopularWebMercator256" +
                     "&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&MAXCC=20&TIME=$from/$to"
-                rasterStyle("s2", tiles, "Copernicus Sentinel-2 $from → $to", 16)
+                rasterStyle("s2", tiles, "Copernicus Sentinel-2 $from → $to", 16, nightDim)
             } else {
-                rasterStyle("eox", "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg", "Sentinel-2 cloudless", 14)
+                rasterStyle("eox", "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg", "Sentinel-2 cloudless", 14, nightDim)
             }
             "esrimax" -> rasterStyle(
                 "esrimax",
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-                "Esri, Maxar, Earthstar Geographics", 19
+                "Esri, Maxar, Earthstar Geographics", 19, nightDim
             )
             else -> rasterStyle(
                 "esri",
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-                "Esri, Maxar, Earthstar Geographics", 18
+                "Esri, Maxar, Earthstar Geographics", 18, nightDim
             )
         }
 
