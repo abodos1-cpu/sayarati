@@ -537,9 +537,31 @@ fun MainMapScreen(
         ) {
             if (identify.visible) {
                 IdentifyBubbleCard(
+                    lat = identify.lat,
+                    lng = identify.lng,
                     hits = identify.hits,
                     loading = identify.loading,
                     failed = identify.failed,
+                    offlineOnly = identify.offlineOnly,
+                    distanceText = identify.distanceText,
+                    onNavigate = {
+                        val la = identify.lat
+                        val lo = identify.lng
+                        if (la != null && lo != null) {
+                            val title = identify.hits.firstOrNull()?.title ?: "موقع محدد"
+                            vm.clearIdentify()
+                            vm.startNavigation(la, lo, title)
+                        }
+                    },
+                    onSavePin = {
+                        val la = identify.lat
+                        val lo = identify.lng
+                        if (la != null && lo != null) {
+                            val title = identify.hits.firstOrNull()?.title ?: ""
+                            vm.clearIdentify()
+                            pinDraft = Triple(la, lo, title)
+                        }
+                    },
                     onDetails = {
                         val la = identify.lat
                         val lo = identify.lng
@@ -549,6 +571,7 @@ fun MainMapScreen(
                             sheet = ActiveSheet.PLACE
                         }
                     },
+                    onRetry = { vm.retryIdentify() },
                     onDismiss = { vm.clearIdentify() }
                 )
             }

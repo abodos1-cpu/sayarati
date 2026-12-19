@@ -25,10 +25,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RoundaboutLeft
 import androidx.compose.material.icons.filled.Straight
@@ -74,6 +78,7 @@ import com.example.sayarati.model.Pt
 import com.example.sayarati.service.VoiceEngine
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayAmber
+import com.example.sayarati.ui.theme.SayBlue
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayTextSecondary
@@ -598,75 +603,226 @@ fun NavBanner(
 
 @Composable
 fun IdentifyBubbleCard(
+    lat: Double?,
+    lng: Double?,
     hits: List<IdentifyHit>,
     loading: Boolean,
     failed: Boolean,
+    offlineOnly: Boolean = false,
+    distanceText: String? = null,
+    onNavigate: () -> Unit,
+    onSavePin: () -> Unit,
     onDetails: () -> Unit,
+    onRetry: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ui by AppPrefs.ui.collectAsState()
     val top = hits.firstOrNull()
     val others = (hits.size - 1).coerceAtLeast(0)
+    val coordsLabel = if (lat != null && lng != null) {
+        "${"%.5f".format(Locale.US, lat)}, ${"%.5f".format(Locale.US, lng)}"
+    } else null
+
     Surface(
         onClick = onDetails,
         modifier = modifier
-            .widthIn(max = 310.dp)
+            .fillMaxWidth()
+            .widthIn(max = 380.dp)
             .testTag("identify_bubble"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = ui.cardColor,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-        shadowElevation = 10.dp
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        shadowElevation = 12.dp
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (top == null) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .background(Color.White.copy(alpha = 0.12f), CircleShape)
+                    ) {
+                        if (loading) {
+                            CircularProgressIndicator(strokeWidth = 2.4.dp, color = SayAccent, modifier = Modifier.size(20.dp))
+                        } else {
+                            Icon(Icons.Filled.Place, contentDescription = null, tint = SayAccent, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            when {
+                                loading -> "جاري التعرّف على الموقع…"
+                                failed -> "نقطة محددة على الخريطة"
+                                else -> "موقع غير مسمّى على الخريطة"
+                            },
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val metaLine = buildList {
+                            if (!distanceText.isNullOrBlank()) add(distanceText)
+                            if (!coordsLabel.isNullOrBlank()) add(coordsLabel)
+                        }.joinToString(" • ")
+                        if (metaLine.isNotBlank()) {
+                            Text(
+                                metaLine,
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (failed && !loading) {
+                            Text(
+                                "بدون اتصال — يمكنك التوجيه أو الحفظ أو إعادة المحاولة",
+                                color = SayAccent,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .background(top.color, CircleShape)
+                    ) {
+                        Icon(top.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            top.title,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!top.sub.isNullOrBlank()) {
+                            Text(
+                                top.sub,
+                                color = Color.White.copy(alpha = 0.78f),
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        val statusMeta = buildList {
+                            if (!distanceText.isNullOrBlank()) add("📍 $distanceText")
+                            when {
+                                loading -> add("جاري جلب تفاصيل أكثر…")
+                                others > 0 -> add("+ $others معالم أخرى")
+                                offlineOnly -> add("من خريطة التطبيق (بدون نت)")
+                            }
+                        }.joinToString(" • ")
+                        if (statusMeta.isNotBlank()) {
+                            Text(
+                                statusMeta,
+                                color = if (offlineOnly && !loading) SayAccent else Color(0xFF93C5FD),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(18.dp))
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                IdentifyQuickActionBtn(
+                    icon = Icons.Filled.Navigation,
+                    label = "ودّني هنا",
+                    tint = Color(0xFF07130C),
+                    bg = SayGreen,
+                    onClick = onNavigate,
+                    modifier = Modifier.weight(1.1f).testTag("identify_nav_btn")
+                )
+                IdentifyQuickActionBtn(
+                    icon = Icons.Filled.BookmarkAdd,
+                    label = "احفظ",
+                    tint = Color.White,
+                    bg = SayBlue.copy(alpha = 0.35f),
+                    border = SayBlue.copy(alpha = 0.7f),
+                    onClick = onSavePin,
+                    modifier = Modifier.weight(0.95f).testTag("identify_save_btn")
+                )
+                if (failed && top == null) {
+                    IdentifyQuickActionBtn(
+                        icon = Icons.Filled.Refresh,
+                        label = "إعادة",
+                        tint = Color.White,
+                        bg = SayAccent.copy(alpha = 0.25f),
+                        border = SayAccent.copy(alpha = 0.7f),
+                        onClick = onRetry,
+                        modifier = Modifier.weight(0.95f).testTag("identify_retry_btn")
+                    )
+                } else {
+                    IdentifyQuickActionBtn(
+                        icon = Icons.Filled.Info,
+                        label = "التفاصيل",
+                        tint = Color.White,
+                        bg = Color.White.copy(alpha = 0.10f),
+                        border = Color.White.copy(alpha = 0.22f),
+                        onClick = onDetails,
+                        modifier = Modifier.weight(0.95f).testTag("identify_details_btn")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IdentifyQuickActionBtn(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    bg: Color,
+    border: Color? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        color = bg,
+        shape = RoundedCornerShape(12.dp),
+        border = border?.let { BorderStroke(1.dp, it) },
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
         ) {
-            if (top == null) {
-                if (loading) {
-                    CircularProgressIndicator(strokeWidth = 2.4.dp, color = Color.White, modifier = Modifier.size(20.dp))
-                } else {
-                    Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, tint = Color.White.copy(alpha = 0.7f))
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    when {
-                        loading -> "جاري التعرّف على المكان…"
-                        failed -> "ما قدرت أتعرّف (النت ضعيف) — اضغط للتفاصيل"
-                        else -> "ما لقيت شي مسجّل هنا — اضغط للتفاصيل"
-                    },
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .background(top.color, CircleShape)
-                ) {
-                    Icon(top.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(top.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (!top.sub.isNullOrBlank()) {
-                        Text(top.sub, color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (others > 0 || loading) {
-                        Text(
-                            if (loading) "جاري البحث عن المزيد…" else "+ $others أشياء ثانية هنا",
-                            color = Color(0xFF93C5FD),
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-            }
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
-            }
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(
+                label,
+                color = tint,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

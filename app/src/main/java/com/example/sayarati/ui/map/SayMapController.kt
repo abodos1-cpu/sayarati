@@ -1,11 +1,31 @@
 package com.example.sayarati.ui.map
 
 import android.content.Context
+import android.graphics.RectF
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddRoad
+import androidx.compose.material.icons.filled.Apartment
+import androidx.compose.material.icons.filled.Flight
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocalCafe
+import androidx.compose.material.icons.filled.LocalGasStation
+import androidx.compose.material.icons.filled.LocalHospital
+import androidx.compose.material.icons.filled.LocalParking
+import androidx.compose.material.icons.filled.LocationCity
+import androidx.compose.material.icons.filled.Mosque
+import androidx.compose.material.icons.filled.Park
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.Water
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -15,6 +35,7 @@ import com.example.sayarati.data.CarIconConfig
 import com.example.sayarati.graphics.MapBitmaps
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.IdentifyHit
 import com.example.sayarati.model.MajorPoi
 import com.example.sayarati.model.NamedPlace
 import com.example.sayarati.model.Pin
@@ -864,6 +885,122 @@ class SayMapController {
             override fun onError(error: String) { onDone(false) }
         })
     }
+
+    /**
+     * Instant, 100% offline identification from MapLibre's currently rendered vector tiles
+     * around the tapped point (roads, POIs, neighborhoods, parks, water, buildings).
+     */
+    fun queryRenderedAt(lat: Double, lng: Double): List<IdentifyHit> {
+        val m = map ?: return emptyList()
+        return runCatching {
+            val pt = m.projection.toScreenLocation(LatLng(lat, lng))
+            val box = RectF(pt.x - 32f, pt.y - 32f, pt.x + 32f, pt.y + 32f)
+            val feats = m.queryRenderedFeatures(box)
+            if (feats.isEmpty()) return@runCatching emptyList()
+
+            val out = mutableListOf<IdentifyHit>()
+            val seen = mutableSetOf<String>()
+
+            for (f in feats) {
+                fun prop(k: String): String? = runCatching {
+                    if (f.hasProperty(k)) f.getStringProperty(k)?.trim()?.takeIf { it.isNotEmpty() } else null
+                }.getOrNull()
+
+                val name = prop("name:ar")
+                    ?: prop("name_ar")
+                    ?: prop("name")
+                    ?: prop("name:latin")
+                    ?: prop("name_en")
+                    ?: prop("ref")
+                val cls = (prop("subclass") ?: prop("class") ?: prop("type") ?: prop("kind") ?: "").lowercase()
+                val ref = prop("ref")
+
+                // Skip unnamed generic background polygons
+                if (name == null && cls !in setOf(
+                        "mosque", "fuel", "hospital", "school", "park", "water", "river",
+                        "building", "aerodrome", "airport", "parking", "motorway", "trunk", "primary"
+                    )
+                ) continue
+
+                val (label, icon, colorHex, rank) = when {
+                    cls in setOf("mosque", "place_of_worship") -> Quad("مسجد", Icons.Filled.Mosque, 0xFF0D9488L, 1)
+                    cls == "fuel" -> Quad("محطة وقود", Icons.Filled.LocalGasStation, 0xFFEA580CL, 1)
+                    cls in setOf("hospital", "clinic", "pharmacy", "doctors") -> Quad("مركز صحي / مستشفى", Icons.Filled.LocalHospital, 0xFFDC2626L, 1)
+                    cls in setOf("restaurant", "fast_food") -> Quad("مطعم", Icons.Filled.Restaurant, 0xFFD97706L, 1)
+                    cls == "cafe" -> Quad("مقهى", Icons.Filled.LocalCafe, 0xFF92400EL, 1)
+                    cls in setOf("school", "university", "college") -> Quad("مؤسسة تعليمية", Icons.Filled.School, 0xFF2563EBL, 1)
+                    cls in setOf("supermarket", "mall", "shop", "convenience", "bakery") -> Quad("متجر / تسوق", Icons.Filled.Storefront, 0xFFDB2777L, 1)
+                    cls in setOf("airport", "aerodrome") -> Quad("مطار", Icons.Filled.Flight, 0xFF4F46E5L, 1)
+                    cls == "parking" -> Quad("موقف سيارات", Icons.Filled.LocalParking, 0xFF2563EBL, 2)
+                    cls in setOf("motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "street", "track", "path", "road") ->
+                        Quad(
+                            when (cls) {
+                                "motorway" -> "طريق سريع"
+                                "trunk", "primary" -> "طريق رئيسي"
+                                "secondary", "tertiary" -> "طريق فرعي"
+                                "track", "path" -> "درب ترابي"
+                                else -> "شارع"
+                            },
+                            Icons.Filled.AddRoad,
+                            0xFF475569L,
+                            2
+                        )
+                    cls in setOf("park", "garden", "recreation_ground", "national_park", "protected_area") ->
+                        Quad("حديقة / محمية", Icons.Filled.Park, 0xFF16A34AL, 3)
+                    cls in setOf("water", "river", "stream", "lake", "pond", "ocean", "sea") ->
+                        Quad("مسطح مائي / وادي", Icons.Filled.Water, 0xFF0284C7L, 3)
+                    cls in setOf("peak", "volcano", "mountain", "saddle", "cliff", "sand", "desert", "dune", "wadi", "jabal", "fayad", "rawda") ->
+                        Quad("معلم طبيعي", Icons.Filled.Terrain, 0xFF15803DL, 2)
+                    cls in setOf("suburb", "neighbourhood", "quarter", "district", "city", "town", "village", "hamlet", "locality") ->
+                        Quad(
+                            when (cls) {
+                                "city" -> "مدينة"
+                                "town" -> "محافظة / بلدة"
+                                "village", "hamlet" -> "قرية / هجرة"
+                                else -> "حي / منطقة"
+                            },
+                            Icons.Filled.LocationCity,
+                            0xFF3B82F6L,
+                            4
+                        )
+                    cls == "building" -> Quad("مبنى", Icons.Filled.Apartment, 0xFF64748BL, 5)
+                    name != null -> Quad("معلم على الخريطة", Icons.Filled.Place, 0xFF2563EBL, 3)
+                    else -> Quad("مبنى", Icons.Filled.Home, 0xFF64748BL, 6)
+                }
+
+                val title = name ?: label
+                val sub = buildList {
+                    if (name != null) add(label)
+                    if (!ref.isNullOrBlank() && ref != name) add(ref)
+                    add("من الخريطة مباشرة")
+                }.joinToString(" • ")
+
+                val key = "${title.lowercase()}|$label"
+                if (seen.add(key)) {
+                    out.add(
+                        IdentifyHit(
+                            title = title,
+                            sub = sub,
+                            icon = icon,
+                            color = Color(colorHex),
+                            score = 4.0 + rank * 4.0,
+                            lat = lat,
+                            lng = lng
+                        )
+                    )
+                }
+                if (out.size >= 6) break
+            }
+            out.sortedBy { it.score }
+        }.getOrDefault(emptyList())
+    }
+
+    private data class Quad(
+        val label: String,
+        val icon: androidx.compose.ui.graphics.vector.ImageVector,
+        val colorHex: Long,
+        val rank: Int
+    )
 }
 
 @Composable

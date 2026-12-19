@@ -95,7 +95,9 @@ data class IdentifyUiState(
     val lng: Double? = null,
     val hits: List<IdentifyHit> = emptyList(),
     val loading: Boolean = false,
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    val offlineOnly: Boolean = false,
+    val distanceText: String? = null
 )
 
 data class SpeedUiState(
@@ -1727,34 +1729,89 @@ class SayaratiViewModel(
         val cfg = MapStyleEngine.config.value
         val carPt = if (AppPrefs.mode.value == AppMode.CAR) CarTrackingService.status.value.pos else _phone.value.car
 
-        _identify.value = IdentifyUiState(visible = true, lat = lat, lng = lng, loading = true)
+        val origin = currentUserOrigin()
+        val distText = origin?.let { (oLat, oLng) ->
+            val d = GeoMath.meters(oLat, oLng, lat, lng)
+            val dir = GeoMath.dirName(GeoMath.bearing(oLat, oLng, lat, lng))
+            "${GeoMath.fmtDist(d)} • $dir"
+        }
+
+        // Layer 1A: Instant 0ms offline identification from rendered vector tiles
+        val renderedHits = mapController.queryRenderedAt(lat, lng)
+        val convoyPins = _convoy.value.members.map { m ->
+            val statusAr = when (m.status) {
+                "stuck" -> "مغرّز / يحتاج مساعدة"
+                "stop" -> "متوقف"
+                "gather" -> "نقطة تجمع"
+                else -> "بالقافلة"
+            }
+            SmartIdentify.ConvoyPinInput(
+                name = m.displayName.ifBlank { "عضو قافلة" },
+                statusLabel = statusAr,
+                lat = m.lat,
+                lng = m.lng
+            )
+        }
+
+        _identify.value = IdentifyUiState(
+            visible = true,
+            lat = lat,
+            lng = lng,
+            hits = renderedHits,
+            loading = true,
+            failed = false,
+            offlineOnly = false,
+            distanceText = distText
+        )
+
         identifyJob = viewModelScope.launch {
+            // Layer 1B: Instant offline pins, convoy, towers, cached major POIs, and 10,643 Saudi landmarks
             val local = SmartIdentify.identifyLocal(
                 lat, lng, zoom,
                 pins = if (cfg.has("pins")) AppPrefs.pins.value else emptyList(),
                 towers = cfg.has("towers"),
                 carLat = carPt?.lat,
-                carLng = carPt?.lng
+                carLng = carPt?.lng,
+                convoyMembers = convoyPins
             )
-            _identify.value = _identify.value.copy(hits = local)
+            val instantMerged = mergeIdentifyHits(local, renderedHits)
+            _identify.value = _identify.value.copy(hits = instantMerged)
 
-            val remote = SmartIdentify.identifyRemote(lat, lng, zoom)
-            val all = buildList {
-                addAll(local)
-                if (remote != null) addAll(remote)
-            }.sortedBy { it.score }.distinctBy { "${it.title}|${it.sub}" }
+            // Layer 2: Fast parallel Nominatim + Photon + Lightweight Overpass + Android Geocoder fallback
+            val remote = SmartIdentify.identifyRemote(getApplication(), lat, lng, zoom)
+            val all = mergeIdentifyHits(local, renderedHits, remote.hits)
 
             _identify.value = _identify.value.copy(
                 hits = all,
                 loading = false,
-                failed = remote == null
+                offlineOnly = !remote.anySourceSucceeded,
+                failed = !remote.anySourceSucceeded && all.isEmpty()
             )
-            val secs = if (_followMode.value != FollowMode.FREE) 7000L else 12000L
+            val secs = if (_followMode.value != FollowMode.FREE) 10_000L else 16_000L
             identifyHideJob = viewModelScope.launch {
                 delay(secs)
                 clearIdentify()
             }
         }
+    }
+
+    fun retryIdentify() {
+        val la = _identify.value.lat ?: return
+        val lo = _identify.value.lng ?: return
+        onMapTap(la, lo)
+    }
+
+    private fun mergeIdentifyHits(vararg lists: List<IdentifyHit>): List<IdentifyHit> {
+        val combined = lists.flatMap { it }.sortedBy { it.score }
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<IdentifyHit>()
+        for (h in combined) {
+            val normTitle = h.title.trim().lowercase().replace(Regex("\\s+"), " ")
+            if (seen.add(normTitle)) {
+                out.add(h)
+            }
+        }
+        return out.take(12)
     }
 
     fun clearIdentify() {

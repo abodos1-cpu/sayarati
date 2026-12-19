@@ -1,5 +1,7 @@
 package com.example.sayarati.data
 
+import android.content.Context
+import android.location.Geocoder
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AddRoad
@@ -13,6 +15,7 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EvStation
 import androidx.compose.material.icons.filled.Fence
 import androidx.compose.material.icons.filled.Flight
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HolidayVillage
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Landscape
@@ -22,6 +25,7 @@ import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.LocalPharmacy
 import androidx.compose.material.icons.filled.LocalPolice
+import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.Mosque
 import androidx.compose.material.icons.filled.Park
 import androidx.compose.material.icons.filled.Place
@@ -53,12 +57,14 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import kotlin.math.PI
 import kotlin.math.abs
@@ -856,8 +862,68 @@ object MajorPoisRepo {
     }
 }
 
-/** Smart tap Identify (local pins/towers/desert names + remote Overpass OSM tags) */
+/** Smart tap Identify (offline pins/convoy/towers/POIs/Saudi landmarks + fast parallel Nominatim/Photon/Overpass/Geocoder) */
 object SmartIdentify {
+    data class RemoteIdentifyResult(
+        val hits: List<IdentifyHit>,
+        val anySourceSucceeded: Boolean
+    )
+
+    data class ConvoyPinInput(
+        val name: String,
+        val statusLabel: String,
+        val lat: Double,
+        val lng: Double
+    )
+
+    private data class CacheEntry(
+        val timeMs: Long,
+        val result: RemoteIdentifyResult
+    )
+
+    private val fastClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val remoteCache = object : LinkedHashMap<String, CacheEntry>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>?): Boolean = size > 40
+    }
+
+    private fun fastGet(url: String): String? = runCatching {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", HttpShared.USER_AGENT)
+            .header("Accept-Language", "ar,en;q=0.5")
+            .build()
+        fastClient.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
+    }.getOrNull()
+
+    private fun fastPostOverpass(query: String): JSONObject? {
+        val endpoints = listOf(
+            "https://overpass-api.de/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter"
+        )
+        for (ep in endpoints) {
+            val body = FormBody.Builder().add("data", query).build()
+            val req = Request.Builder()
+                .url(ep)
+                .post(body)
+                .header("User-Agent", HttpShared.USER_AGENT)
+                .build()
+            val json = runCatching {
+                fastClient.newCall(req).execute().use { r ->
+                    if (r.isSuccessful) r.body?.string()?.let { JSONObject(it) } else null
+                }
+            }.getOrNull()
+            if (json != null) return json
+        }
+        return null
+    }
+
     private fun mpp(lat: Double, zoom: Double): Double = 78271.5 * cos(lat * PI / 180.0) / 2.0.pow(zoom)
 
     private val powerLabels = mapOf(
@@ -909,66 +975,279 @@ object SmartIdentify {
         pins: List<Pin>,
         towers: Boolean,
         carLat: Double?,
-        carLng: Double?
+        carLng: Double?,
+        convoyMembers: List<ConvoyPinInput> = emptyList()
     ): List<IdentifyHit> = withContext(Dispatchers.IO) {
         val m = mpp(lat, zoom)
         val out = mutableListOf<IdentifyHit>()
 
         if (carLat != null && carLng != null) {
             val d = GeoMath.meters(lat, lng, carLat, carLng)
-            if (d <= max(25.0, 34.0 * m)) {
-                out.add(IdentifyHit("سيارتي", "موقعك الحالي", Icons.Filled.DirectionsCar, Color(0xFF2563EB), d / m - 20, carLat, carLng))
+            if (d <= max(30.0, 38.0 * m)) {
+                out.add(IdentifyHit("سيارتي", "موقع السيارة الحالي", Icons.Filled.DirectionsCar, Color(0xFF2563EB), d / m - 25, carLat, carLng))
+            }
+        }
+        for (cm in convoyMembers) {
+            val d = GeoMath.meters(lat, lng, cm.lat, cm.lng)
+            if (d <= max(35.0, 44.0 * m)) {
+                out.add(IdentifyHit(cm.name, "عضو في القافلة • ${cm.statusLabel}", Icons.Filled.Groups, Color(0xFF16A34A), d / m - 22, cm.lat, cm.lng))
             }
         }
         for (p in pins) {
             val d = GeoMath.meters(lat, lng, p.lat, p.lng)
-            if (d <= max(30.0, 40.0 * m)) {
-                out.add(IdentifyHit(p.name, "مكان محفوظ عندك", Icons.Filled.Place, Color(0xFFF97316), d / m - 10, p.lat, p.lng))
+            if (d <= max(35.0, 44.0 * m)) {
+                out.add(IdentifyHit(p.name, "مكان محفوظ عندك", Icons.Filled.Place, Color(0xFFF97316), d / m - 14, p.lat, p.lng))
             }
         }
         if (towers && TowersRepo.isDownloaded()) {
-            val tol = max(40.0, 46.0 * m)
+            val tol = max(45.0, 50.0 * m)
             val list = TowersRepo.around(lat, lng, tol / 1000.0 * 1.5, limit = 40)
             for (t in list) {
                 val d = GeoMath.meters(lat, lng, t.lat, t.lng)
                 if (d > tol) continue
                 val c = Color(android.graphics.Color.parseColor(t.colorHex))
-                val sub = if (t.isOsm) "موقع مرسوم في OpenStreetMap (دقيق)"
+                val sub = if (t.isOsm) "برج اتصالات مرسوم بدقة"
                 else "${t.gen} • الموقع تقديري${if (t.range > 0) " (±${t.range} م)" else ""}"
-                out.add(IdentifyHit("برج اتصالات ${t.operator}", sub, Icons.Filled.CellTower, c, d / m - 15, t.lat, t.lng))
+                out.add(IdentifyHit("برج اتصالات ${t.operator}", sub, Icons.Filled.CellTower, c, d / m - 16, t.lat, t.lng))
             }
         }
-        val dl = max(0.0006, 40.0 * m / 111000.0)
-        for (n in OsmNamesRepo.inBounds(lat - dl, lng - dl, lat + dl, lng + dl, zoom = 14.0)) {
-            val d = GeoMath.meters(lat, lng, n.lat, n.lng)
-            if (d > max(40.0, 44.0 * m)) continue
-            out.add(IdentifyHit(n.name, "معلم في البر (${OsmNamesRepo.kindLabelAr(n.kind)})", Icons.Filled.Terrain, Color(0xFF15803D), d / m - 5, n.lat, n.lng))
+        // Cached Major POIs (fuel, hospitals, malls, universities, airports)
+        val poiTol = max(55.0, 46.0 * m)
+        val poiDl = max(0.0008, poiTol / 111000.0)
+        for (mp in MajorPoisRepo.inBounds(lat - poiDl, lng - poiDl, lat + poiDl, lng + poiDl, limit = 40)) {
+            val d = GeoMath.meters(lat, lng, mp.lat, mp.lng)
+            if (d > poiTol) continue
+            val (kindAr, ic, col) = when (mp.kind) {
+                "fuel" -> Triple("محطة وقود", Icons.Filled.LocalGasStation, 0xFFEA580CL)
+                "hospital" -> Triple("مستشفى", Icons.Filled.LocalHospital, 0xFFDC2626L)
+                "university" -> Triple("جامعة", Icons.Filled.School, 0xFF2563EBL)
+                "mall" -> Triple("مجمع تجاري", Icons.Filled.Storefront, 0xFFDB2777L)
+                "airport" -> Triple("مطار", Icons.Filled.Flight, 0xFF4F46E5L)
+                else -> Triple("معلم رئيسي", Icons.Filled.Place, 0xFF2563EBL)
+            }
+            out.add(IdentifyHit(mp.name, "$kindAr • محفوظ بدون نت", ic, Color(col), d / m - 10, mp.lat, mp.lng))
         }
+
+        // Exact tap match against 10,643 bundled offline Saudi desert landmarks
+        val dl = max(0.0012, 50.0 * m / 111000.0)
+        var exactLandmarkFound = false
+        for (n in OsmNamesRepo.inBounds(lat - dl, lng - dl, lat + dl, lng + dl, zoom = 15.0)) {
+            val d = GeoMath.meters(lat, lng, n.lat, n.lng)
+            if (d > max(60.0, 50.0 * m)) continue
+            exactLandmarkFound = true
+            out.add(IdentifyHit(n.name, "معلم محلي (${OsmNamesRepo.kindLabelAr(n.kind)})", Icons.Filled.Terrain, Color(0xFF15803D), d / m - 6, n.lat, n.lng))
+        }
+
+        // Offline Saudi regional context fallback (always gives a helpful nearby landmark within 25 km)
+        if (!exactLandmarkFound) {
+            val wide = 0.22 // ~24 km box
+            val nearby = OsmNamesRepo.inBounds(lat - wide, lng - wide, lat + wide, lng + wide, zoom = 15.0, limit = 120)
+            val closest = nearby.minByOrNull { GeoMath.meters(lat, lng, it.lat, it.lng) }
+            if (closest != null) {
+                val distM = GeoMath.meters(lat, lng, closest.lat, closest.lng)
+                if (distM <= 25_000.0) {
+                    val brgFromLandmark = GeoMath.bearing(closest.lat, closest.lng, lat, lng)
+                    val dirAr = GeoMath.dirName(brgFromLandmark)
+                    val title = if (distM < 250.0) closest.name else "قرب ${closest.name}"
+                    val sub = "${GeoMath.fmtDist(distM)} $dirAr ${closest.name} • ${OsmNamesRepo.kindLabelAr(closest.kind)}"
+                    out.add(
+                        IdentifyHit(
+                            title = title,
+                            sub = sub,
+                            icon = Icons.Filled.Terrain,
+                            color = Color(0xFF15803D),
+                            score = 48.0, // Ranks below exact street/POI hits, above nothing
+                            lat = lat,
+                            lng = lng
+                        )
+                    )
+                }
+            }
+        }
+
         out.sortBy { it.score }
         out
     }
 
-    suspend fun identifyRemote(lat: Double, lng: Double, zoom: Double): List<IdentifyHit>? = withContext(Dispatchers.IO) {
-        val m = mpp(lat, zoom)
-        val r = (26.0 * m).coerceIn(12.0, 260.0).roundToInt()
-        val at = "$r,$lat,$lng"
-        val q = StringBuilder("[out:json][timeout:10];is_in($lat,$lng)->.a;(")
-        for (k in listOf("power", "man_made", "amenity", "shop", "tourism", "historic", "natural", "barrier")) {
-            q.append("node(around:$at)[$k];")
+    suspend fun identifyRemote(
+        context: Context,
+        lat: Double,
+        lng: Double,
+        zoom: Double
+    ): RemoteIdentifyResult = withContext(Dispatchers.IO) {
+        val cacheKey = "${"%.4f".format(Locale.US, lat)}|${"%.4f".format(Locale.US, lng)}|${zoom.roundToInt().coerceIn(8, 17)}"
+        val now = System.currentTimeMillis()
+        synchronized(remoteCache) {
+            val cached = remoteCache[cacheKey]
+            if (cached != null && now - cached.timeMs < 10 * 60_000L) {
+                return@withContext cached.result
+            }
         }
-        q.append("""node(around:$at)[highway~"^(speed_camera|bus_stop|traffic_signals|crossing|stop|give_way|turning_circle|motorway_junction|street_lamp|milestone)$"];""")
-        for (k in listOf("power", "building", "highway", "waterway", "railway", "aeroway", "barrier")) {
-            q.append("way(around:$at)[$k];")
-        }
-        q.append(")->.n;(")
-        for (k in listOf("building", "amenity", "landuse", "natural", "leisure", "tourism", "aeroway")) {
-            q.append("way(pivot.a)[$k];")
-        }
-        q.append("rel(pivot.a)[natural];rel(pivot.a)[landuse];rel(pivot.a)[leisure];rel(pivot.a)[boundary=protected_area];")
-        q.append(")->.i;.n out tags geom 60;.i out tags center 20;")
 
-        val data = httpPostOverpass(q.toString()) ?: return@withContext null
-        val els = data.optJSONArray("elements") ?: return@withContext emptyList()
+        val (nominatimRes, photonRes, overpassRes) = coroutineScope {
+            val dNom = async { queryNominatimReverse(lat, lng) }
+            val dPho = async { queryPhotonReverse(lat, lng) }
+            val dOvp = async { queryOverpassFast(lat, lng, zoom) }
+            Triple(dNom.await(), dPho.await(), dOvp.await())
+        }
+
+        var anyOk = nominatimRes != null || photonRes != null || overpassRes != null
+        val combined = mutableListOf<IdentifyHit>()
+        if (overpassRes != null) combined.addAll(overpassRes)
+        if (photonRes != null) combined.addAll(photonRes)
+        if (nominatimRes != null) combined.addAll(nominatimRes)
+
+        // 4th fallback: On-device Android Geocoder (Google Play Services) if all web APIs failed
+        if (!anyOk || combined.isEmpty()) {
+            val geoHits = queryAndroidGeocoder(context, lat, lng)
+            if (geoHits != null) {
+                anyOk = true
+                combined.addAll(geoHits)
+            }
+        }
+
+        val cleaned = combined
+            .sortedBy { it.score }
+            .distinctBy { it.title.trim().lowercase() }
+            .take(10)
+
+        val result = RemoteIdentifyResult(hits = cleaned, anySourceSucceeded = anyOk)
+        if (anyOk) {
+            synchronized(remoteCache) {
+                remoteCache[cacheKey] = CacheEntry(now, result)
+            }
+        }
+        result
+    }
+
+    private fun queryNominatimReverse(lat: Double, lng: Double): List<IdentifyHit>? {
+        val url = "https://nominatim.openstreetmap.org/reverse?lat=$lat&lon=$lng&format=jsonv2&accept-language=ar&addressdetails=1&zoom=18"
+        val txt = fastGet(url) ?: return null
+        return runCatching {
+            val obj = JSONObject(txt)
+            if (obj.has("error")) return@runCatching emptyList()
+            val out = mutableListOf<IdentifyHit>()
+            val addr = obj.optJSONObject("address") ?: JSONObject()
+
+            val placeName = obj.optString("name").trim()
+            val road = addr.optString("road").ifBlank { addr.optString("pedestrian") }.ifBlank { addr.optString("track") }.trim()
+            val neighbourhood = addr.optString("neighbourhood")
+                .ifBlank { addr.optString("suburb") }
+                .ifBlank { addr.optString("quarter") }
+                .ifBlank { addr.optString("city_district") }
+                .trim()
+            val city = addr.optString("city")
+                .ifBlank { addr.optString("town") }
+                .ifBlank { addr.optString("village") }
+                .ifBlank { addr.optString("county") }
+                .trim()
+            val state = addr.optString("state").trim()
+            val category = obj.optString("category").lowercase()
+            val type = obj.optString("type").lowercase()
+
+            val areaSub = listOf(neighbourhood, city, state)
+                .filter { it.isNotBlank() && it != placeName && it != road }
+                .distinct()
+                .joinToString("، ")
+
+            if (placeName.isNotBlank() && placeName != road) {
+                val (ic, col) = when {
+                    type == "mosque" || category == "amenity" && type == "place_of_worship" -> Icons.Filled.Mosque to 0xFF0D9488L
+                    type == "fuel" -> Icons.Filled.LocalGasStation to 0xFFEA580CL
+                    type in setOf("hospital", "clinic", "pharmacy") -> Icons.Filled.LocalHospital to 0xFFDC2626L
+                    type in setOf("restaurant", "cafe", "fast_food") -> Icons.Filled.Restaurant to 0xFFD97706L
+                    category == "shop" -> Icons.Filled.Storefront to 0xFFDB2777L
+                    category == "natural" -> Icons.Filled.Terrain to 0xFF15803DL
+                    else -> Icons.Filled.Place to 0xFF2563EBL
+                }
+                val sub = joinNonEmpty(road.takeIf { it.isNotBlank() }, areaSub.takeIf { it.isNotBlank() })
+                out.add(IdentifyHit(placeName, sub, ic, Color(col), 8.0, lat, lng))
+            }
+
+            if (road.isNotBlank()) {
+                val roadSub = areaSub.ifBlank { "طريق / شارع" }
+                out.add(IdentifyHit(road, roadSub, Icons.Filled.AddRoad, Color(0xFF475569), 14.0, lat, lng))
+            }
+
+            val regionTitle = when {
+                neighbourhood.isNotBlank() && city.isNotBlank() -> "$neighbourhood، $city"
+                neighbourhood.isNotBlank() -> neighbourhood
+                city.isNotBlank() -> city
+                state.isNotBlank() -> state
+                else -> obj.optString("display_name").substringBefore("،").substringBefore(",").trim()
+            }
+            if (regionTitle.isNotBlank()) {
+                val sub = listOf(city, state).filter { it.isNotBlank() && it !in regionTitle }.joinToString("، ")
+                    .ifBlank { "العنوان الجغرافي" }
+                out.add(IdentifyHit(regionTitle, sub, Icons.Filled.LocationCity, Color(0xFF3B82F6), 24.0, lat, lng))
+            }
+            out
+        }.getOrNull()
+    }
+
+    private fun queryPhotonReverse(lat: Double, lng: Double): List<IdentifyHit>? {
+        val url = "https://photon.komoot.io/reverse?lat=$lat&lon=$lng&limit=3"
+        val txt = fastGet(url) ?: return null
+        return runCatching {
+            val feats = JSONObject(txt).optJSONArray("features") ?: return@runCatching emptyList()
+            val out = mutableListOf<IdentifyHit>()
+            for (i in 0 until feats.length()) {
+                val f = feats.getJSONObject(i)
+                val p = f.optJSONObject("properties") ?: continue
+                val coords = f.optJSONObject("geometry")?.optJSONArray("coordinates")
+                val hl = if (coords != null && coords.length() >= 2) coords.getDouble(1) else lat
+                val hg = if (coords != null && coords.length() >= 2) coords.getDouble(0) else lng
+                val dist = GeoMath.meters(lat, lng, hl, hg)
+                if (dist > 350.0 && i > 0) continue
+
+                val name = p.optString("name").trim()
+                val street = p.optString("street").trim()
+                val district = p.optString("district").ifBlank { p.optString("locality") }.trim()
+                val city = p.optString("city").ifBlank { p.optString("county") }.trim()
+                val state = p.optString("state").trim()
+                val osmKey = p.optString("osm_key").lowercase()
+                val osmVal = p.optString("osm_value").lowercase()
+
+                val title = name.ifBlank { street }.ifBlank { district }.ifBlank { city }
+                if (title.isBlank()) continue
+                val sub = listOf(street, district, city, state)
+                    .filter { it.isNotBlank() && it != title }
+                    .distinct()
+                    .joinToString("، ")
+                    .ifBlank { amenityLabels[osmVal] ?: shopLabels[osmVal] ?: highwayLabels[osmVal] ?: "موقع على الخريطة" }
+
+                val (ic, col, rank) = when {
+                    osmVal == "mosque" -> Triple(Icons.Filled.Mosque, 0xFF0D9488L, 1)
+                    osmVal == "fuel" -> Triple(Icons.Filled.LocalGasStation, 0xFFEA580CL, 1)
+                    osmKey == "amenity" -> Triple(Icons.Filled.Place, 0xFF2563EBL, 1)
+                    osmKey == "shop" -> Triple(Icons.Filled.Storefront, 0xFFDB2777L, 1)
+                    osmKey == "highway" -> Triple(Icons.Filled.AddRoad, 0xFF475569L, 2)
+                    osmKey == "natural" -> Triple(Icons.Filled.Terrain, 0xFF15803DL, 2)
+                    else -> Triple(Icons.Filled.LocationCity, 0xFF3B82F6L, 3)
+                }
+                out.add(IdentifyHit(title, sub, ic, Color(col), 10.0 + rank * 4.0 + (dist / 50.0).coerceAtMost(8.0), hl, hg))
+            }
+            out
+        }.getOrNull()
+    }
+
+    private fun queryOverpassFast(lat: Double, lng: Double, zoom: Double): List<IdentifyHit>? {
+        val m = mpp(lat, zoom)
+        val r = (24.0 * m).coerceIn(15.0, 180.0).roundToInt()
+        // Lightweight single-pass query (NO slow is_in/pivot) — returns in ~0.4-1.5s
+        val q = "[out:json][timeout:4];(" +
+            "nwr(around:$r,$lat,$lng)[\"amenity\"];" +
+            "nwr(around:$r,$lat,$lng)[\"shop\"];" +
+            "nwr(around:$r,$lat,$lng)[\"power\"];" +
+            "nwr(around:$r,$lat,$lng)[\"man_made\"];" +
+            "nwr(around:$r,$lat,$lng)[\"natural\"];" +
+            "nwr(around:$r,$lat,$lng)[\"tourism\"];" +
+            "node(around:$r,$lat,$lng)[\"highway\"=\"speed_camera\"];" +
+            "way(around:$r,$lat,$lng)[\"highway\"][\"name\"];" +
+            ");out center tags 25;"
+
+        val data = fastPostOverpass(q) ?: return null
+        val els = data.optJSONArray("elements") ?: return emptyList()
         val best = mutableMapOf<String, IdentifyHit>()
         for (idx in 0 until els.length()) {
             val e = els.getJSONObject(idx)
@@ -981,29 +1260,54 @@ object SmartIdentify {
                     hl = e.getDouble("lat"); hg = e.getDouble("lon")
                     GeoMath.meters(lat, lng, hl, hg)
                 }
-                e.has("geometry") -> {
-                    val geom = e.getJSONArray("geometry")
-                    if (geom.length() < 2) continue
-                    val pts = (0 until geom.length()).map {
-                        val g = geom.getJSONObject(it)
-                        g.getDouble("lat") to g.getDouble("lon")
-                    }
-                    var minD = Double.POSITIVE_INFINITY
-                    for (i in 0 until pts.size - 1) {
-                        val sd = GeoMath.segDist(lat, lng, pts[i], pts[i + 1])
-                        if (sd < minD) minD = sd
-                    }
-                    minD
+                e.has("center") -> {
+                    val ctr = e.getJSONObject("center")
+                    hl = ctr.getDouble("lat"); hg = ctr.getDouble("lon")
+                    GeoMath.meters(lat, lng, hl, hg)
                 }
-                e.has("center") -> 0.0
                 else -> continue
             }
-            val hit = classify(tags, type == "node", d / m, hl, hg) ?: continue
+            val hit = classify(tags, type == "node", d / max(1.0, m), hl, hg) ?: continue
             val id = "$type${e.optLong("id")}"
             val old = best[id]
             if (old == null || hit.score < old.score) best[id] = hit
         }
-        best.values.sortedBy { it.score }
+        return best.values.sortedBy { it.score }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryAndroidGeocoder(context: Context, lat: Double, lng: Double): List<IdentifyHit>? {
+        if (!Geocoder.isPresent()) return null
+        return runCatching {
+            val geocoder = Geocoder(context.applicationContext, Locale("ar"))
+            val list = geocoder.getFromLocation(lat, lng, 2) ?: return@runCatching null
+            if (list.isEmpty()) return@runCatching emptyList()
+            val out = mutableListOf<IdentifyHit>()
+            for (a in list) {
+                val feature = a.featureName?.trim().orEmpty()
+                val road = a.thoroughfare?.trim().orEmpty()
+                val subLoc = a.subLocality?.trim().orEmpty()
+                val loc = a.locality?.trim().orEmpty()
+                val admin = a.adminArea?.trim().orEmpty()
+
+                val isRawNumber = feature.all { it.isDigit() || it == '-' || it == '+' || it == '.' }
+                val title = when {
+                    feature.isNotBlank() && !isRawNumber && feature != loc -> feature
+                    road.isNotBlank() -> road
+                    subLoc.isNotBlank() -> subLoc
+                    loc.isNotBlank() -> loc
+                    admin.isNotBlank() -> admin
+                    else -> continue
+                }
+                val sub = listOf(road, subLoc, loc, admin)
+                    .filter { it.isNotBlank() && it != title }
+                    .distinct()
+                    .joinToString("، ")
+                    .ifBlank { "العنوان من النظام" }
+                out.add(IdentifyHit(title, sub, Icons.Filled.LocationCity, Color(0xFF3B82F6), 20.0, lat, lng))
+            }
+            out
+        }.getOrNull()
     }
 
     private fun joinNonEmpty(vararg parts: String?): String? =
