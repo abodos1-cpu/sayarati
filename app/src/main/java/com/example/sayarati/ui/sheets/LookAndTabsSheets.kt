@@ -111,7 +111,7 @@ fun LookSheetContent(vm: SayaratiViewModel) {
             MapBitmaps.carModels.forEach { m ->
                 val selected = carCfg.modelId == m.id
                 val bmp = remember(m.id, carCfg.colorHex, carCfg.cone) {
-                    MapBitmaps.renderCar(m.id, carCfg.colorHex, "#2563EB", carCfg.cone, scale = 0.6f).asImageBitmap()
+                    MapBitmaps.renderCar(m.id, carCfg.colorHex, "#2563EB", carCfg.cone, scale = 0.9f).asImageBitmap()
                 }
                 Surface(
                     onClick = {
@@ -121,13 +121,13 @@ fun LookSheetContent(vm: SayaratiViewModel) {
                     shape = RoundedCornerShape(16.dp),
                     color = if (selected) SayAccent.copy(alpha = 0.22f) else SayTileBg,
                     border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.1f)),
-                    modifier = Modifier.width(86.dp)
+                    modifier = Modifier.width(96.dp)
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(8.dp)
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
                     ) {
-                        Image(bitmap = bmp, contentDescription = m.name, modifier = Modifier.size(56.dp))
+                        Image(bitmap = bmp, contentDescription = m.name, modifier = Modifier.size(68.dp))
                         Spacer(Modifier.height(4.dp))
                         Text(m.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }

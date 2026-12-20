@@ -92,22 +92,8 @@ object MapBitmaps {
         Color.argb((alpha * 255).toInt().coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 
     fun renderCar(modelId: String, hexColor: String, autoHex: String, showCone: Boolean, scale: Float = 1.5f): Bitmap {
-        val m = carModelById(modelId)
-        val body = runCatching { Color.parseColor(if (hexColor == "auto") autoHex else hexColor) }.getOrDefault(0xFF2563EB.toInt())
-        val s = 420f
-        val sizePx = (s * scale).toInt()
-        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        c.scale(scale, scale)
-        val cx = s / 2f
-        val cy = s / 2f
-
-        when (m.kind) {
-            "arrow" -> drawProNavArrow(c, cx, cy, body, showCone)
-            "puck" -> drawProNavPuck(c, cx, cy, body, showCone)
-            else -> drawProVehicle(c, cx, cy, m, body, showCone)
-        }
-        return bmp
+        val sizePx = (240f * scale).toInt().coerceIn(120, 480)
+        return Car3DRenderer.renderPreviewBitmap(modelId, hexColor, autoHex, showCone, sizePx)
     }
 
     /**

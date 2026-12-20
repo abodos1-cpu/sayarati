@@ -22,18 +22,25 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Water
+import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.CarIconConfig
+import com.example.sayarati.graphics.Car3DRenderer
 import com.example.sayarati.graphics.MapBitmaps
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.GeoMath
@@ -79,6 +86,19 @@ data class CameraSnapshot(
     val tilt: Double = 0.0
 )
 
+data class Car3DFrame(
+    val visible: Boolean = false,
+    val screenX: Float = 0f,
+    val screenY: Float = 0f,
+    val relYawDeg: Float = 0f,
+    val pitchDeg: Float = 0f,
+    val zoom: Double = 14.0,
+    val modelId: String = "arrow",
+    val colorInt: Int = 0xFF2563EB.toInt(),
+    val sizeScale: Float = 1.0f,
+    val showCone: Boolean = true
+)
+
 data class ConvoyMapPin(
     val uid: String,
     val name: String,
@@ -105,6 +125,9 @@ class SayMapController {
 
     private val _camera = MutableStateFlow(CameraSnapshot())
     val camera: StateFlow<CameraSnapshot> = _camera.asStateFlow()
+
+    private val _car3DFrame = MutableStateFlow(Car3DFrame())
+    val car3DFrame: StateFlow<Car3DFrame> = _car3DFrame.asStateFlow()
 
     var carLat: Double? = null
         private set
@@ -155,12 +178,10 @@ class SayMapController {
                 bearing = pos.bearing.toFloat(),
                 tilt = pos.tilt
             )
-            val cfg = AppPrefs.carIcon.value
-            val tiltChanged = kotlin.math.abs(pos.tilt - lastRenderedTilt) >= 1.5
-            val bearChanged = !cfg.rotate && kotlin.math.abs(pos.bearing - lastRenderedBearing) >= 1.5
-            if (tiltChanged || bearChanged) {
-                refreshCarProjection(cfg)
-            }
+            refreshCarProjection(AppPrefs.carIcon.value)
+        }
+        m.addOnCameraIdleListener {
+            refreshCarProjection(AppPrefs.carIcon.value)
         }
     }
 
@@ -185,6 +206,7 @@ class SayMapController {
         if (cachedHazards.isNotEmpty()) {
             updateHazards(cachedHazards, cachedHazardConvoyCode)
         }
+        refreshCarProjection(AppPrefs.carIcon.value)
     }
 
     fun detach() {
@@ -195,6 +217,7 @@ class SayMapController {
         style = null
         map = null
         currentCarImageKey = null
+        _car3DFrame.value = Car3DFrame(visible = false)
         addedPinImages.clear()
         addedTowerImages.clear()
         addedHazardImages.clear()
@@ -574,11 +597,11 @@ class SayMapController {
             )
             s.addLayer(
                 CircleLayer("say-user-dot", "say-user-src").withProperties(
-                    PropertyFactory.circleRadius(9f),
+                    PropertyFactory.circleRadius(8.5f),
                     PropertyFactory.circleColor("#2563EB"),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(3.5f),
-                    PropertyFactory.circlePitchAlignment(Property.CIRCLE_PITCH_ALIGNMENT_MAP)
+                    PropertyFactory.circleStrokeWidth(3.2f),
+                    PropertyFactory.circlePitchAlignment(Property.CIRCLE_PITCH_ALIGNMENT_VIEWPORT)
                 )
             )
         }
@@ -778,6 +801,7 @@ class SayMapController {
         carLng = null
         animCarLat = null
         animCarLng = null
+        _car3DFrame.value = Car3DFrame(visible = false)
         setGeoJson("say-car-src", emptyFc())
     }
 
@@ -810,34 +834,39 @@ class SayMapController {
         return delta
     }
 
-    private fun renderCarAt(lat: Double, lng: Double, hdgDeg: Double, imgKey: String, cfg: CarIconConfig) {
-        val cam = map?.cameraPosition
-        val camBearing = cam?.bearing ?: 0.0
-        val camTilt = (cam?.tilt ?: 0.0).coerceIn(0.0, 65.0)
+    private fun renderCarAt(lat: Double, lng: Double, hdgDeg: Double, cfg: CarIconConfig) {
+        val m = map ?: return
+        val cam = m.cameraPosition
+        val camBearing = cam.bearing
+        val camTilt = cam.tilt.coerceIn(0.0, 66.0)
         lastRenderedTilt = camTilt
         lastRenderedBearing = camBearing
-        // With ICON_ROTATION_ALIGNMENT_MAP + ICON_PITCH_ALIGNMENT_MAP, passing world compass heading
-        // lets MapLibre tilt and orient the car smoothly on the 3D road plane at native framerate.
-        val rot = if (cfg.rotate) {
-            ((hdgDeg % 360.0) + 360.0) % 360.0
+        val pt = runCatching { m.projection.toScreenLocation(LatLng(lat, lng)) }.getOrNull() ?: return
+        val relYaw = if (cfg.rotate) {
+            (((hdgDeg - camBearing) % 360.0) + 360.0) % 360.0
         } else {
-            ((camBearing % 360.0) + 360.0) % 360.0
+            0.0
         }
-        // Gently compensate for 3D perspective foreshortening so the marker stays crisp and bold in 3D view
-        val pitchBoost = 1.0 + (camTilt / 60.0) * 0.36
-        val props = JSONObject().apply {
-            put("img", imgKey)
-            put("size", 0.37 * cfg.size * pitchBoost)
-            put("rot", rot)
-        }
-        setGeoJson("say-car-src", pointFc(lat, lng, props))
+        val hex = if (cfg.colorHex == "auto") lastCarColor else cfg.colorHex
+        val bodyColor = runCatching { android.graphics.Color.parseColor(hex) }.getOrDefault(0xFF2563EB.toInt())
+        _car3DFrame.value = Car3DFrame(
+            visible = true,
+            screenX = pt.x,
+            screenY = pt.y,
+            relYawDeg = relYaw.toFloat(),
+            pitchDeg = camTilt.toFloat(),
+            zoom = cam.zoom,
+            modelId = cfg.modelId,
+            colorInt = bodyColor,
+            sizeScale = cfg.size,
+            showCone = cfg.cone
+        )
     }
 
     private fun refreshCarProjection(cfg: CarIconConfig = AppPrefs.carIcon.value) {
         val la = animCarLat ?: carLat ?: return
         val lo = animCarLng ?: carLng ?: return
-        val imgKey = currentCarImageKey ?: return
-        renderCarAt(la, lo, animCarHdg, imgKey, cfg)
+        renderCarAt(la, lo, animCarHdg, cfg)
     }
 
     fun updateCar(lat: Double, lng: Double, autoColor: String, hdg: Int = -1, moving: Boolean = true, cfg: CarIconConfig = AppPrefs.carIcon.value) {
@@ -853,14 +882,9 @@ class SayMapController {
             heading = GeoMath.bearing(prevLat!!, prevLng!!, lat, lng)
             prevLat = lat; prevLng = lng
         }
-        val s = style ?: return
-        val key = "car-${cfg.modelId}-${cfg.colorHex}-$autoColor-${if (cfg.cone) 1 else 0}"
-        if (currentCarImageKey != key) {
-            runCatching {
-                s.addImage(key, MapBitmaps.renderCar(cfg.modelId, cfg.colorHex, autoColor, cfg.cone))
-                currentCarImageKey = key
-            }
-        }
+        // Keep legacy flat 2D symbol layer empty — Car3DOverlay renders the real-time 3D vehicle
+        setGeoJson("say-car-src", emptyFc())
+
         val startLat = animCarLat
         val startLng = animCarLng
         val startHdg = animCarHdg
@@ -872,7 +896,7 @@ class SayMapController {
             animCarLat = lat
             animCarLng = lng
             animCarHdg = targetHdg
-            renderCarAt(lat, lng, targetHdg, key, cfg)
+            renderCarAt(lat, lng, targetHdg, cfg)
             return
         }
 
@@ -889,16 +913,16 @@ class SayMapController {
                 animCarLat = curLat
                 animCarLng = curLng
                 animCarHdg = curHdg
-                renderCarAt(curLat, curLng, curHdg, key, cfg)
+                renderCarAt(curLat, curLng, curHdg, cfg)
             }
             start()
         }
     }
 
     fun redrawCar(cfg: CarIconConfig = AppPrefs.carIcon.value) {
-        val la = carLat ?: return
-        val lo = carLng ?: return
-        updateCar(la, lo, lastCarColor, cfg = cfg)
+        val la = animCarLat ?: carLat ?: return
+        val lo = animCarLng ?: carLng ?: return
+        renderCarAt(la, lo, animCarHdg, cfg)
     }
 
     /** Strip UTF-16 surrogates (emojis) & variation selectors so MapLibre never requests invalid PBF glyph ranges (55296-56575). */
@@ -1489,4 +1513,44 @@ fun SayMapView(
             }
         }
     )
+}
+
+/**
+ * Pass-through real-time 3D vehicle & navigation pointer overlay synced frame-by-frame
+ * with MapLibre's live camera projection (pan, zoom-in/out, rotation, and 2D <-> 3D tilt).
+ */
+@Composable
+fun Car3DOverlay(
+    controller: SayMapController,
+    modifier: Modifier = Modifier
+) {
+    val frame by controller.car3DFrame.collectAsState()
+    val renderer = remember { Car3DRenderer() }
+    val density = LocalDensity.current.density
+
+    Canvas(modifier = modifier) {
+        if (!frame.visible) return@Canvas
+        val margin = 380f
+        if (frame.screenX < -margin || frame.screenX > size.width + margin ||
+            frame.screenY < -margin || frame.screenY > size.height + margin
+        ) return@Canvas
+
+        val zoomScale = Car3DRenderer.zoomScaleFactor(frame.zoom)
+        val pitchBoost = 1f + (frame.pitchDeg / 60f).coerceIn(0f, 1.1f) * 0.16f
+        val unitPx = 27.5f * density * zoomScale * pitchBoost * frame.sizeScale.coerceIn(0.5f, 2.2f)
+
+        drawIntoCanvas { canvas ->
+            renderer.draw(
+                canvas = canvas.nativeCanvas,
+                screenX = frame.screenX,
+                screenY = frame.screenY,
+                modelId = frame.modelId,
+                bodyColor = frame.colorInt,
+                relYawDeg = frame.relYawDeg,
+                pitchDeg = frame.pitchDeg,
+                unitScalePx = unitPx,
+                showCone = frame.showCone
+            )
+        }
+    }
 }

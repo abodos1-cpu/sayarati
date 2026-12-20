@@ -146,6 +146,7 @@ import com.example.sayarati.ui.components.StatusChip
 import com.example.sayarati.ui.components.StatusLine
 import com.example.sayarati.ui.components.ZoomButtons
 import com.example.sayarati.ui.components.rememberHudColors
+import com.example.sayarati.ui.map.Car3DOverlay
 import com.example.sayarati.ui.map.SayMapView
 import com.example.sayarati.ui.viewmodel.SpeedUiState
 import com.example.sayarati.ui.sheets.AboutDialog
@@ -435,6 +436,12 @@ fun MainMapScreen(
                     sheet = ActiveSheet.PLACE
                 }
             },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 1b. Real-time raised 3D vehicle / pointer overlay synced 1:1 with MapLibre 3D camera & zoom
+        Car3DOverlay(
+            controller = vm.mapController,
             modifier = Modifier.fillMaxSize()
         )
 
