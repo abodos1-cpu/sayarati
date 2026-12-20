@@ -72,6 +72,9 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,10 +82,12 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.maplibre.android.geometry.LatLngBounds
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -302,6 +307,7 @@ class SayaratiViewModel(
     private var lastSpeedFetchAt = 0L
     private var lastSpeedLat = 0.0
     private var lastSpeedLng = 0.0
+    private var lastSpeedHdg = -1.0
     private var speedCams: List<Pair<Double, Double>> = emptyList()
     private val warnedCams = mutableSetOf<String>()
     private var lastSpeedAlertAt = 0L
@@ -350,9 +356,11 @@ class SayaratiViewModel(
         AppPrefs.guardAnchor?.let { anchor ->
             _phone.value = _phone.value.copy(guard = anchor)
         }
-        // Observe style changes
+        // Pre-warm base vector style on disk & memory so theme/map taps switch in 0ms
+        MapStyleEngine.prewarmAsync()
+        // Observe style changes with collectLatest so rapid theme/map taps apply immediately
         viewModelScope.launch {
-            MapStyleEngine.config.collect { cfg ->
+            MapStyleEngine.config.collectLatest { cfg ->
                 if (cfg.styleKey != lastStyleKey) {
                     lastStyleKey = cfg.styleKey
                     val resolved = MapStyleEngine.resolveStyle(cfg)
@@ -421,7 +429,7 @@ class SayaratiViewModel(
             CarTrackingService.status.collect { st ->
                 if (AppPrefs.mode.value == AppMode.CAR && st.pos != null) {
                     applyCarFix(st.pos.lat, st.pos.lng, st.pos)
-                    updateSpeed(st.pos.lat, st.pos.lng, st.pos.spd)
+                    updateSpeed(st.pos.lat, st.pos.lng, st.pos.spd, st.pos.hdg)
                 }
             }
         }
@@ -1382,7 +1390,7 @@ class SayaratiViewModel(
                 mapController.goTo(loc.latitude, loc.longitude, 15.5)
             }
             if (fromLiveStream) {
-                updateSpeed(loc.latitude, loc.longitude, spdKmh)
+                updateSpeed(loc.latitude, loc.longitude, spdKmh, hdg)
                 if (_nav.value.active) {
                     updateNavProgress(loc.latitude, loc.longitude, loc.accuracy.roundToInt())
                 }
@@ -1406,9 +1414,13 @@ class SayaratiViewModel(
                         lastPhoneSelfPt = pt
                         viewModelScope.launch(Dispatchers.IO) {
                             FileStore.append(CarTrackingService.TRAIL_FILE, pt.toJson())
-                            FileStore.append(CarTrackingService.QUEUE_FILE, pt.toJson())
-                            if (activeUid.isNotBlank()) {
-                                fsRepo.appendTrailPoint("pt_${pt.t}", pt.lat, pt.lng, pt.spd, pt.t)
+                            val uploaded = if (activeUid.isNotBlank()) {
+                                fsRepo.appendTrailPoint("pt_${pt.t}", pt.lat, pt.lng, pt.spd, pt.t).isSuccess
+                            } else {
+                                false
+                            }
+                            if (!uploaded) {
+                                FileStore.append(CarTrackingService.QUEUE_FILE, pt.toJson())
                             }
                         }
                         loadLocalTrail()
@@ -1677,6 +1689,9 @@ class SayaratiViewModel(
     // ---- Sync Places & Trips Across Both Devices ----
     fun syncNow(showSuccess: Boolean = false) {
         viewModelScope.launch {
+            if (showSuccess && activeUid.isNotBlank()) {
+                emitToast("☁️ جاري مزامنة الأماكن والرحلات…")
+            }
             val c = activeCloud()
             if (c != null) {
                 val changed = AppPrefs.syncPinsAndLook(c)
@@ -1694,22 +1709,43 @@ class SayaratiViewModel(
                     val r = fsRepo.deletePin(delId)
                     if (r.isSuccess) deletedLocalPinIds.remove(delId)
                 }
-                // 2. Push any local pins (idempotent upsert) so offline places sync to the other device
-                AppPrefs.pins.value.forEach { p ->
-                    val r = fsRepo.createPin(p.id, p.name, p.icon, p.lat, p.lng, p.t)
-                    if (r.isSuccess) pendingLocalPinIds.remove(p.id) else allOk = false
+                // 2. Push local pins in fast parallel batches (idempotent existence-checked upsert)
+                AppPrefs.pins.value.chunked(10).forEach { batch ->
+                    val results = coroutineScope {
+                        batch.map { p ->
+                            async { p.id to fsRepo.createPin(p.id, p.name, p.icon, p.lat, p.lng, p.t) }
+                        }.awaitAll()
+                    }
+                    results.forEach { (id, r) ->
+                        if (r.isSuccess) pendingLocalPinIds.remove(id) else allOk = false
+                    }
                 }
-                // 3. Flush queued offline trail points so all trips sync to the other device
+                // 3. Flush queued offline trail points in parallel batches (already-existing points succeed cleanly)
                 val queued = withContext(Dispatchers.IO) { FileStore.readAll(CarTrackingService.QUEUE_FILE) }
-                var uploadedPts = 0
-                for (row in queued.take(150)) {
-                    val pt = Pt.fromJson(row)
-                    val r = fsRepo.appendTrailPoint("pt_${pt.t}", pt.lat, pt.lng, pt.spd, pt.t)
-                    if (r.isSuccess) uploadedPts++ else { allOk = false; break }
-                }
-                if (uploadedPts > 0) {
-                    withContext(Dispatchers.IO) {
-                        FileStore.writeAll(CarTrackingService.QUEUE_FILE, queued.drop(uploadedPts))
+                if (queued.isNotEmpty()) {
+                    val remaining = mutableListOf<JSONObject>()
+                    val toProcess = queued.take(150)
+                    toProcess.chunked(15).forEach { batch ->
+                        val results = coroutineScope {
+                            batch.map { row ->
+                                async {
+                                    val pt = Pt.fromJson(row)
+                                    row to fsRepo.appendTrailPoint("pt_${pt.t}", pt.lat, pt.lng, pt.spd, pt.t)
+                                }
+                            }.awaitAll()
+                        }
+                        results.forEach { (row, r) ->
+                            if (r.isFailure) {
+                                remaining.add(row)
+                                allOk = false
+                            }
+                        }
+                    }
+                    remaining.addAll(queued.drop(toProcess.size))
+                    if (remaining.size != queued.size) {
+                        withContext(Dispatchers.IO) {
+                            FileStore.writeAll(CarTrackingService.QUEUE_FILE, remaining)
+                        }
                     }
                 }
                 // 4. Flush any offline community mesh sightings collected while driving
@@ -1723,7 +1759,7 @@ class SayaratiViewModel(
                     val tripCount = _trips.value.size
                     emitToast(
                         if (allOk) "تمت مزامنة الأماكن ($pinCount) والرحلات ($tripCount) بين الجهازين ✅"
-                        else "تعذّرت المزامنة — تأكد من الإنترنت (تم حفظ بياناتك محلياً)"
+                        else "تعذّرت مزامنة بعض البيانات — تأكد من استقرار الإنترنت (تم حفظها محلياً)"
                     )
                 }
             } else if (showSuccess) {
@@ -1816,26 +1852,32 @@ class SayaratiViewModel(
             mapController.updateHazards(if (cfg.has("hazards")) _roadHazards.value else emptyList(), _convoy.value.code)
             mapController.updateTracks(cfg.has("tracks"))
             lastFreshUserLoc?.let { mapController.updateUserLocation(it.latitude, it.longitude) }
-            if (cfg.has("towers")) refreshTowers() else mapController.updateTowers(emptyList())
-            if (cfg.has("names")) refreshNames(fetch = false) else mapController.updateNames(emptyList(), cfg.isDarkBase, cfg.themeId)
-            if (cfg.has("nolabels")) mapController.updateMajorPois(emptyList()) else refreshMajor(fetch = false)
+            // Run heavy overlays concurrently so toggling one layer never waits on another
+            if (cfg.has("names")) launch { refreshNames(fetch = false) }
+            else mapController.updateNames(emptyList(), cfg.isDarkBase, cfg.themeId)
+            if (cfg.has("towers")) launch { refreshTowers() }
+            else mapController.updateTowers(emptyList())
+            if (cfg.has("nolabels")) mapController.updateMajorPois(emptyList())
+            else launch { refreshMajor(fetch = false) }
         }
     }
 
     fun onMapIdle() {
         idleJob?.cancel()
         idleJob = viewModelScope.launch {
-            delay(500L)
+            delay(250L)
             val cfg = MapStyleEngine.config.value
-            if (cfg.has("towers")) refreshTowers()
-            if (!cfg.has("nolabels")) refreshMajor(fetch = true)
             if (cfg.has("names")) {
-                val msg = refreshNames(fetch = true)
-                if (msg != null && msg != lastMsg) {
-                    lastMsg = msg
-                    emitToast(msg)
+                launch {
+                    val msg = refreshNames(fetch = true)
+                    if (msg != null && msg != lastMsg) {
+                        lastMsg = msg
+                        emitToast(msg)
+                    }
                 }
             }
+            if (cfg.has("towers")) launch { refreshTowers() }
+            if (!cfg.has("nolabels")) launch { refreshMajor(fetch = true) }
         }
     }
 
@@ -1846,11 +1888,12 @@ class SayaratiViewModel(
             if (!MapStyleEngine.config.value.has("towers")) {
                 MapStyleEngine.setOverlay("towers", true)
             }
-            refreshTowers()
+            refreshTowers(fetchRemote = false)
+            refreshTowers(fetchRemote = true)
         }
     }
 
-    private suspend fun refreshTowers() {
+    private suspend fun refreshTowers(fetchRemote: Boolean = true) {
         val cam = mapController.camera.value
         val opFilter = _towerOperatorFilter.value
         val bounds = mapController.visibleBounds()
@@ -1859,12 +1902,13 @@ class SayaratiViewModel(
             val w = bounds.longitudeWest
             val n = bounds.latitudeNorth
             val e = bounds.longitudeEast
-            // 1. Instant draw from local cache across full visible viewport
+            // 1. Instant 0ms draw from local cache across full visible viewport
             val cached = TowersRepo.inBounds(s, w, n, e, cam.lat, cam.lng, opFilter, limit = 550, fetchRemote = false)
             mapController.updateTowers(cached)
-            // 2. Stream fresh PMTiles + multi-source towers for visible viewport & re-draw seamlessly
-            val fresh = TowersRepo.inBounds(s, w, n, e, cam.lat, cam.lng, opFilter, limit = 550, fetchRemote = true)
-            mapController.updateTowers(fresh)
+            if (fetchRemote) {
+                val fresh = TowersRepo.inBounds(s, w, n, e, cam.lat, cam.lng, opFilter, limit = 550, fetchRemote = true)
+                mapController.updateTowers(fresh)
+            }
         } else {
             val radiusKm = when {
                 cam.zoom < 8.5 -> 90.0
@@ -1873,8 +1917,10 @@ class SayaratiViewModel(
             }
             val cached = TowersRepo.around(cam.lat, cam.lng, radiusKm, opFilter, limit = 500, fetchRemote = false)
             mapController.updateTowers(cached)
-            val fresh = TowersRepo.around(cam.lat, cam.lng, radiusKm, opFilter, limit = 500, fetchRemote = true)
-            mapController.updateTowers(fresh)
+            if (fetchRemote) {
+                val fresh = TowersRepo.around(cam.lat, cam.lng, radiusKm, opFilter, limit = 500, fetchRemote = true)
+                mapController.updateTowers(fresh)
+            }
         }
         _towersMetaRev.value++
     }
@@ -1883,12 +1929,15 @@ class SayaratiViewModel(
         if (_towersSyncing.value) return
         viewModelScope.launch {
             _towersSyncing.value = true
-            emitToast("📡 جاري جلب أحدث أبراج الاتصالات (STC / موبايلي / زين) من جميع المصادر…")
+            MapStyleEngine.setOverlay("towers", true)
+            // Instant local draw first at 0ms
+            refreshTowers(fetchRemote = false)
+            emitToast("📡 جاري جلب أحدث أبراج الاتصالات (STC / موبايلي / زين)…")
             try {
                 val cam = mapController.camera.value
                 val (_, msg) = TowersRepo.forceRefreshAround(cam.lat, cam.lng, getApplication())
-                MapStyleEngine.setOverlay("towers", true)
-                refreshTowers()
+                // Draw fresh towers straight from updated local store (no redundant second network pass!)
+                refreshTowers(fetchRemote = false)
                 _towersMetaRev.value++
                 emitToast(msg)
             } finally {
@@ -1897,20 +1946,53 @@ class SayaratiViewModel(
         }
     }
 
+    /** Pre-fetches & persists Arabic desert names for an offline downloaded region so they stay 100% offline. */
+    fun prefetchDesertNamesForBounds(bounds: LatLngBounds) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                OsmNamesRepo.ensure(
+                    bounds.latitudeSouth,
+                    bounds.longitudeWest,
+                    bounds.latitudeNorth,
+                    bounds.longitudeEast
+                )
+            }
+            withContext(Dispatchers.Main) {
+                if (MapStyleEngine.config.value.has("names")) {
+                    refreshNames(fetch = false)
+                }
+            }
+        }
+    }
+
     suspend fun refreshNames(fetch: Boolean): String? {
-        val bounds = mapController.visibleBounds() ?: return null
-        val zoom = mapController.camera.value.zoom
+        val cam = mapController.camera.value
+        val zoom = cam.zoom
         val cfg = MapStyleEngine.config.value
         val dark = cfg.isDarkBase
-        val s = bounds.latitudeSouth; val w = bounds.longitudeWest
-        val n = bounds.latitudeNorth; val e = bounds.longitudeEast
+        val bounds = mapController.visibleBounds()
+        val s: Double; val w: Double; val n: Double; val e: Double
+        if (bounds != null && bounds.latitudeNorth > bounds.latitudeSouth && bounds.longitudeEast > bounds.longitudeWest) {
+            s = bounds.latitudeSouth; w = bounds.longitudeWest
+            n = bounds.latitudeNorth; e = bounds.longitudeEast
+        } else {
+            // Fallback viewport around current camera so desert names ALWAYS render immediately after style load
+            val span = (360.0 / Math.pow(2.0, zoom.coerceIn(4.0, 16.0))).coerceIn(0.05, 8.0)
+            s = cam.lat - span; n = cam.lat + span
+            w = cam.lng - span; e = cam.lng + span
+        }
+        val cap = when {
+            zoom < 7.0 -> 450
+            zoom < 10.0 -> 700
+            else -> 950
+        }
         // Always draw bundled 10,600+ offline Saudi desert names immediately across all zooms
-        val preList = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = if (zoom < 8.5) 300 else 550)
+        val preList = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = cap)
         mapController.updateNames(preList, darkBase = dark, themeId = cfg.themeId)
         if (!fetch || zoom < 8.5) return null
         val msg = OsmNamesRepo.ensure(s, w, n, e)
         if (msg != null) {
-            val updated = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = 550)
+            val updated = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = cap)
             mapController.updateNames(updated, darkBase = dark, themeId = cfg.themeId)
         }
         return msg
@@ -1934,7 +2016,7 @@ class SayaratiViewModel(
             _towersMetaRev.value++
             if (TowersRepo.isDownloaded()) {
                 MapStyleEngine.setOverlay("towers", true)
-                refreshTowers()
+                refreshTowers(fetchRemote = false)
             }
         }
     }
@@ -1946,19 +2028,36 @@ class SayaratiViewModel(
                 emitToast("ننتظر إشارة الـ GPS")
                 return@launch
             }
-            emitToast("📡 جاري البحث عن أقرب برج اتصال من جميع المصادر…")
-            val t = TowersRepo.nearest(pos.first, pos.second, _towerOperatorFilter.value, getApplication())
-            if (t == null) {
+            MapStyleEngine.setOverlay("towers", true)
+            // 1. Instant 0ms local lookup so tapping the tower icon reacts immediately
+            val cachedBest = TowersRepo.nearestCached(pos.first, pos.second, _towerOperatorFilter.value)
+            if (cachedBest != null) {
+                val d = GeoMath.meters(pos.first, pos.second, cachedBest.lat, cachedBest.lng)
+                val b = GeoMath.bearing(pos.first, pos.second, cachedBest.lat, cachedBest.lng)
+                pauseFollow()
+                mapController.goTo(cachedBest.lat, cachedBest.lng, 13.0)
+                refreshTowers(fetchRemote = false)
+                emitToast("📡 أقرب برج: ${cachedBest.displayLabel} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}")
+            } else {
+                emitToast("📡 جاري البحث السريع عن أقرب برج اتصال…")
+            }
+            // 2. Refresh live sources in background (capped at 4s) and update if a closer tower is discovered
+            val freshBest = TowersRepo.nearest(pos.first, pos.second, _towerOperatorFilter.value, getApplication())
+            refreshTowers(fetchRemote = false)
+            if (freshBest == null && cachedBest == null) {
                 emitToast("ما فيه أبراج معروفة قريبة في هذي المنطقة")
                 return@launch
             }
-            val d = GeoMath.meters(pos.first, pos.second, t.lat, t.lng)
-            val b = GeoMath.bearing(pos.first, pos.second, t.lat, t.lng)
-            pauseFollow()
-            MapStyleEngine.setOverlay("towers", true)
-            mapController.goTo(t.lat, t.lng, 13.0)
-            refreshTowers()
-            emitToast("📡 أقرب برج: ${t.displayLabel} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}")
+            if (freshBest != null && (cachedBest == null ||
+                    GeoMath.meters(pos.first, pos.second, freshBest.lat, freshBest.lng) + 50.0 <
+                    GeoMath.meters(pos.first, pos.second, cachedBest.lat, cachedBest.lng))
+            ) {
+                val d = GeoMath.meters(pos.first, pos.second, freshBest.lat, freshBest.lng)
+                val b = GeoMath.bearing(pos.first, pos.second, freshBest.lat, freshBest.lng)
+                pauseFollow()
+                mapController.goTo(freshBest.lat, freshBest.lng, 13.0)
+                emitToast("📡 أقرب برج محدّث: ${freshBest.displayLabel} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}")
+            }
         }
     }
 
@@ -2616,15 +2715,25 @@ class SayaratiViewModel(
         _speed.value = _speed.value.copy(fallback = AppPrefs.speedFallback)
     }
 
-    private fun updateSpeed(lat: Double, lng: Double, kmh: Int) {
+    private fun updateSpeed(lat: Double, lng: Double, kmh: Int, hdg: Int = -1) {
         val now = System.currentTimeMillis()
         val moved = if (lastSpeedLat == 0.0) 9999.0 else GeoMath.meters(lat, lng, lastSpeedLat, lastSpeedLng)
-        if (kmh >= 5 && now - lastSpeedFetchAt > 20_000L && (moved >= 150.0 || now - lastSpeedFetchAt > 90_000L)) {
-            lastSpeedFetchAt = now; lastSpeedLat = lat; lastSpeedLng = lng
+        val headingDeg = if (hdg >= 0) hdg.toDouble() else mapController.heading.takeIf { it >= 0.0 }
+        val turnedSignificantly = headingDeg != null && lastSpeedHdg >= 0.0 &&
+            kotlin.math.abs(((headingDeg - lastSpeedHdg) % 360.0 + 540.0) % 360.0 - 180.0) >= 45.0 &&
+            moved >= 35.0
+        val due = now - lastSpeedFetchAt > 10_000L && (moved >= 80.0 || turnedSignificantly || now - lastSpeedFetchAt > 45_000L)
+        if (kmh >= 5 && due) {
+            lastSpeedFetchAt = now
+            lastSpeedLat = lat
+            lastSpeedLng = lng
+            if (headingDeg != null) lastSpeedHdg = headingDeg
             viewModelScope.launch {
-                val res = SpeedLookup.query(lat, lng) ?: return@launch
+                val res = SpeedLookup.query(lat, lng, headingDeg = headingDeg, speedKmh = kmh) ?: return@launch
                 speedCams = res.cameras
-                _speed.value = _speed.value.copy(limit = res.limit)
+                if (res.limit != null) {
+                    _speed.value = _speed.value.copy(limit = res.limit)
+                }
             }
         }
         var nearestCam: Double? = null

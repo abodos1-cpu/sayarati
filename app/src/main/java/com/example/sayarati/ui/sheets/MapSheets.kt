@@ -1204,6 +1204,8 @@ fun OfflinePickerSheetContent(vm: SayaratiViewModel, onDone: () -> Unit) {
                         val kindLabel = if (includeSatellite) "ستلايت" else "خريطة البر"
                         statusText = "جاري تجهيز التنزيل (${p.name} • $kindLabel)…"
                         val styleUri = MapStyleEngine.prepareOfflineStyleUri(includeSatellite)
+                        // Also save Arabic desert wadi/sha'ib/nafud/jabal names permanently for this offline area
+                        vm.prefetchDesertNamesForBounds(bounds)
                         vm.mapController.downloadOfflineRegion(
                             context = context,
                             name = p.name,

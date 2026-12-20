@@ -254,7 +254,7 @@ class SayMapController {
                 )
             )
         }
-        // 3. Desert names (circle + two-tier zoom-adaptive bold Arabic text with clean decluttering)
+        // 3. Desert names (high-contrast Saudi desert cartographic styling with variable anchor auto-placement)
         if (s.getSource("say-names-src") == null) {
             s.addSource(GeoJsonSource("say-names-src", emptyFc()))
             s.addLayer(
@@ -262,107 +262,131 @@ class SayMapController {
                     PropertyFactory.circleRadius(
                         Expression.interpolate(
                             Expression.linear(), Expression.zoom(),
-                            Expression.stop(5, 1.8f),
-                            Expression.stop(8, 2.8f),
-                            Expression.stop(12, 4.0f),
+                            Expression.stop(5, 2.0f),
+                            Expression.stop(8, 3.0f),
+                            Expression.stop(12, 4.2f),
                             Expression.stop(16, 5.5f)
                         )
                     ),
                     PropertyFactory.circleColor(Expression.get("dotColor")),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(1.3f)
+                    PropertyFactory.circleStrokeWidth(1.5f)
                 )
             )
-            // Tier A: Major deserts, reserves, plateaus, iconic peaks & cities (rank <= 2)
+            // Tier A: Major deserts, nafuds, reserves, iconic wadis & mountains (rank <= 2)
             s.addLayer(
                 SymbolLayer("say-names-major-txt", "say-names-src").apply {
                     setFilter(Expression.lte(Expression.get("rank"), Expression.literal(2)))
                     setProperties(
                         PropertyFactory.textField(Expression.get("name")),
                         PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                        PropertyFactory.symbolSortKey(Expression.get("rank")),
                         PropertyFactory.textSize(
                             Expression.interpolate(
                                 Expression.linear(), Expression.zoom(),
-                                Expression.stop(4.5, 11.5f),
-                                Expression.stop(7, 14.5f),
-                                Expression.stop(10, 17.5f),
-                                Expression.stop(13, 20.0f),
-                                Expression.stop(16, 22.5f)
+                                Expression.stop(4.5, 12.5f),
+                                Expression.stop(7, 15.5f),
+                                Expression.stop(10, 18.5f),
+                                Expression.stop(13, 21.0f),
+                                Expression.stop(16, 23.0f)
                             )
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(3.0f),
-                        PropertyFactory.textHaloBlur(0.25f),
-                        PropertyFactory.textOffset(arrayOf(0f, 0.7f)),
-                        PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
-                        PropertyFactory.textMaxWidth(12f),
-                        PropertyFactory.textPadding(4f),
+                        PropertyFactory.textHaloWidth(3.2f),
+                        PropertyFactory.textHaloBlur(0.2f),
+                        PropertyFactory.textRadialOffset(0.65f),
+                        PropertyFactory.textVariableAnchor(
+                            arrayOf(
+                                Property.TEXT_ANCHOR_TOP,
+                                Property.TEXT_ANCHOR_BOTTOM,
+                                Property.TEXT_ANCHOR_RIGHT,
+                                Property.TEXT_ANCHOR_LEFT
+                            )
+                        ),
+                        PropertyFactory.textMaxWidth(13f),
+                        PropertyFactory.textPadding(1.5f),
                         PropertyFactory.textAllowOverlap(false),
                         PropertyFactory.textIgnorePlacement(false),
-                        PropertyFactory.textOptional(true)
+                        PropertyFactory.textOptional(false)
                     )
                 }
             )
-            // Tier B: Prominent wadis, 3rooq, rawdas, dahls, hijras & famous fayads (rank == 3)
+            // Tier B: Prominent wadis, sha'ibs, 3rooq, rawdas, dahls, hijras & famous fayads (rank == 3)
             s.addLayer(
                 SymbolLayer("say-names-mid-txt", "say-names-src").apply {
                     setFilter(Expression.eq(Expression.get("rank"), Expression.literal(3)))
                     setProperties(
                         PropertyFactory.textField(Expression.get("name")),
                         PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                        PropertyFactory.symbolSortKey(Expression.get("rank")),
                         PropertyFactory.textSize(
                             Expression.interpolate(
                                 Expression.linear(), Expression.zoom(),
-                                Expression.stop(7, 10.5f),
-                                Expression.stop(9.5, 13.0f),
-                                Expression.stop(12, 15.5f),
-                                Expression.stop(15, 18.0f),
-                                Expression.stop(18, 20.0f)
+                                Expression.stop(6.5, 11.2f),
+                                Expression.stop(9, 13.8f),
+                                Expression.stop(12, 16.5f),
+                                Expression.stop(15, 18.8f),
+                                Expression.stop(18, 20.5f)
                             )
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.8f),
-                        PropertyFactory.textHaloBlur(0.25f),
-                        PropertyFactory.textOffset(arrayOf(0f, 0.7f)),
-                        PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
-                        PropertyFactory.textMaxWidth(11f),
-                        PropertyFactory.textPadding(3.5f),
+                        PropertyFactory.textHaloWidth(2.9f),
+                        PropertyFactory.textHaloBlur(0.2f),
+                        PropertyFactory.textRadialOffset(0.6f),
+                        PropertyFactory.textVariableAnchor(
+                            arrayOf(
+                                Property.TEXT_ANCHOR_TOP,
+                                Property.TEXT_ANCHOR_BOTTOM,
+                                Property.TEXT_ANCHOR_RIGHT,
+                                Property.TEXT_ANCHOR_LEFT
+                            )
+                        ),
+                        PropertyFactory.textMaxWidth(12f),
+                        PropertyFactory.textPadding(1.5f),
                         PropertyFactory.textAllowOverlap(false),
                         PropertyFactory.textIgnorePlacement(false),
-                        PropertyFactory.textOptional(true)
+                        PropertyFactory.textOptional(false)
                     )
                 }
             )
-            // Tier C: Fine desert micro-landmarks — sha'ibs, small dunes, wells, qaras, fayads (rank >= 4)
+            // Tier C: Fine desert micro-landmarks — sha'ibs, dunes/ta3s, jibals, wells, qaras, fayads (rank >= 4)
             s.addLayer(
                 SymbolLayer("say-names-txt", "say-names-src").apply {
                     setFilter(Expression.gte(Expression.get("rank"), Expression.literal(4)))
                     setProperties(
                         PropertyFactory.textField(Expression.get("name")),
                         PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                        PropertyFactory.symbolSortKey(Expression.get("rank")),
                         PropertyFactory.textSize(
                             Expression.interpolate(
                                 Expression.linear(), Expression.zoom(),
-                                Expression.stop(9, 9.8f),
-                                Expression.stop(11, 11.8f),
-                                Expression.stop(13.5, 14.0f),
-                                Expression.stop(16, 16.5f),
-                                Expression.stop(18.5, 18.5f)
+                                Expression.stop(8, 10.6f),
+                                Expression.stop(10.5, 12.8f),
+                                Expression.stop(13, 15.0f),
+                                Expression.stop(16, 17.2f),
+                                Expression.stop(18.5, 19.0f)
                             )
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.5f),
-                        PropertyFactory.textHaloBlur(0.25f),
-                        PropertyFactory.textOffset(arrayOf(0f, 0.65f)),
-                        PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
-                        PropertyFactory.textMaxWidth(10f),
-                        PropertyFactory.textPadding(3f),
+                        PropertyFactory.textHaloWidth(2.6f),
+                        PropertyFactory.textHaloBlur(0.2f),
+                        PropertyFactory.textRadialOffset(0.55f),
+                        PropertyFactory.textVariableAnchor(
+                            arrayOf(
+                                Property.TEXT_ANCHOR_TOP,
+                                Property.TEXT_ANCHOR_BOTTOM,
+                                Property.TEXT_ANCHOR_RIGHT,
+                                Property.TEXT_ANCHOR_LEFT
+                            )
+                        ),
+                        PropertyFactory.textMaxWidth(11f),
+                        PropertyFactory.textPadding(1.2f),
                         PropertyFactory.textAllowOverlap(false),
                         PropertyFactory.textIgnorePlacement(false),
-                        PropertyFactory.textOptional(true)
+                        PropertyFactory.textOptional(false)
                     )
                 }
             )
@@ -800,10 +824,10 @@ class SayMapController {
             ((camBearing % 360.0) + 360.0) % 360.0
         }
         // Gently compensate for 3D perspective foreshortening so the marker stays crisp and bold in 3D view
-        val pitchBoost = 1.0 + (camTilt / 60.0) * 0.34
+        val pitchBoost = 1.0 + (camTilt / 60.0) * 0.36
         val props = JSONObject().apply {
             put("img", imgKey)
-            put("size", 0.38 * cfg.size * pitchBoost)
+            put("size", 0.37 * cfg.size * pitchBoost)
             put("rot", rot)
         }
         setGeoJson("say-car-src", pointFc(lat, lng, props))

@@ -94,7 +94,7 @@ object MapBitmaps {
     fun renderCar(modelId: String, hexColor: String, autoHex: String, showCone: Boolean, scale: Float = 1.5f): Bitmap {
         val m = carModelById(modelId)
         val body = runCatching { Color.parseColor(if (hexColor == "auto") autoHex else hexColor) }.getOrDefault(0xFF2563EB.toInt())
-        val s = 280f
+        val s = 420f
         val sizePx = (s * scale).toInt()
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
@@ -111,31 +111,44 @@ object MapBitmaps {
     }
 
     /**
-     * Pro split-facet 3D navigation arrow (sleek sunlit left facet + deep shaded right facet,
-     * crisp white rim, grounded ambient shadow, and subtle center ridge gleam).
+     * Pro sculpted 3D split-facet navigation arrow (3D extruded underside thickness,
+     * sunlit left facet + deep shaded right facet, luminous ridge, and large directional beam).
      */
     private fun drawProNavArrow(c: Canvas, cx: Float, cy: Float, body: Int, showCone: Boolean) {
-        if (showCone) drawCone(c, cx, cy - 58f, body)
+        if (showCone) drawCone(c, cx, cy - 52f, body, spreadDeg = 82f)
 
-        val tipY = cy - 72f
-        val wingY = cy + 62f
-        val wingX = 58f
-        val notchY = cy + 32f
+        val tipY = cy - 78f
+        val wingY = cy + 68f
+        val wingX = 64f
+        val notchY = cy + 34f
 
-        // Soft ambient ground shadow
+        // 1. Soft directional 3D ground shadow
         val shadowPath = Path().apply {
-            moveTo(cx, tipY + 12f)
-            lineTo(cx + wingX + 4f, wingY + 11f)
-            lineTo(cx, notchY + 11f)
-            lineTo(cx - wingX - 4f, wingY + 11f)
+            moveTo(cx + 3f, tipY + 18f)
+            lineTo(cx + wingX + 10f, wingY + 18f)
+            lineTo(cx + 3f, notchY + 18f)
+            lineTo(cx - wingX - 4f, wingY + 18f)
             close()
         }
         c.drawPath(shadowPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x38050C1A
+            color = 0x52030712
             style = Paint.Style.FILL
         })
 
-        // Full arrow silhouette for crisp white outer halo
+        // 2. 3D extruded lower bevel thickness (gives solid floating 3D object depth)
+        val extrudePath = Path().apply {
+            moveTo(cx, tipY + 9f)
+            lineTo(cx + wingX, wingY + 9f)
+            lineTo(cx, notchY + 9f)
+            lineTo(cx - wingX, wingY + 9f)
+            close()
+        }
+        c.drawPath(extrudePath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = shiftLightness(body, -0.34f)
+            style = Paint.Style.FILL
+        })
+
+        // 3. Crisp white high-contrast rim
         val full = Path().apply {
             moveTo(cx, tipY)
             lineTo(cx + wingX, wingY)
@@ -148,10 +161,10 @@ object MapBitmaps {
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
             strokeWidth = 11f
-            color = 0xF7FFFFFF.toInt()
+            color = 0xFAFFFFFF.toInt()
         })
 
-        // Left lit 3D facet
+        // 4. Left sunlit 3D facet
         val leftFacet = Path().apply {
             moveTo(cx, tipY)
             lineTo(cx, notchY)
@@ -161,13 +174,13 @@ object MapBitmaps {
         c.drawPath(leftFacet, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 cx - wingX, wingY, cx, tipY,
-                intArrayOf(shiftLightness(body, 0.10f), shiftLightness(body, 0.24f)),
+                intArrayOf(shiftLightness(body, 0.14f), shiftLightness(body, 0.30f)),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
         })
 
-        // Right deeper 3D facet
+        // 5. Right shaded 3D facet
         val rightFacet = Path().apply {
             moveTo(cx, tipY)
             lineTo(cx + wingX, wingY)
@@ -177,288 +190,393 @@ object MapBitmaps {
         c.drawPath(rightFacet, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 cx, tipY, cx + wingX, wingY,
-                intArrayOf(shiftLightness(body, -0.04f), shiftLightness(body, -0.24f)),
+                intArrayOf(shiftLightness(body, -0.02f), shiftLightness(body, -0.26f)),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
         })
 
-        // Subtle luminous specular spine ridge down the center
-        c.drawLine(cx, tipY + 6f, cx, notchY - 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x80FFFFFF.toInt()
+        // 6. Luminous central 3D ridge gleam
+        c.drawLine(cx, tipY + 7f, cx, notchY - 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xA8FFFFFF.toInt()
+            strokeWidth = 3.0f
+            strokeCap = Paint.Cap.ROUND
+        })
+    }
+
+    /**
+     * Pro 3D circular navigation puck (extruded metallic bezel disc + 3D raised directional chevron + large beam).
+     */
+    private fun drawProNavPuck(c: Canvas, cx: Float, cy: Float, body: Int, showCone: Boolean) {
+        if (showCone) drawCone(c, cx, cy - 42f, body, spreadDeg = 84f)
+
+        val outerR = 64f
+        // Directional 3D ground shadow
+        c.drawCircle(cx + 2f, cy + 12f, outerR + 5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                cx + 2f, cy + 12f, outerR + 10f,
+                intArrayOf(0x66030712, 0x26030712, 0x00030712),
+                floatArrayOf(0f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        })
+        // 3D metallic rim extrusion beneath disc
+        c.drawCircle(cx, cy + 6f, outerR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF94A3B8.toInt()
+        })
+
+        // Crisp porcelain-white top disc
+        c.drawCircle(cx, cy, outerR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                cx - outerR, cy - outerR, cx + outerR, cy + outerR,
+                intArrayOf(0xFFFFFFFF.toInt(), 0xFFE2E8F0.toInt()),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        })
+        c.drawCircle(cx, cy, outerR - 2.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3.5f
+            color = withAlpha(body, 0.42f)
+        })
+
+        // Raised 3D chevron shadow + facets inside disc
+        val chevShadow = Path().apply {
+            moveTo(cx, cy - 35f)
+            lineTo(cx + 35f, cy + 37f)
+            lineTo(cx, cy + 20f)
+            lineTo(cx - 35f, cy + 37f)
+            close()
+        }
+        c.drawPath(chevShadow, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x330F172A })
+
+        val chevLeft = Path().apply {
+            moveTo(cx, cy - 40f)
+            lineTo(cx, cy + 16f)
+            lineTo(cx - 35f, cy + 34f)
+            close()
+        }
+        val chevRight = Path().apply {
+            moveTo(cx, cy - 40f)
+            lineTo(cx + 35f, cy + 34f)
+            lineTo(cx, cy + 16f)
+            close()
+        }
+        c.drawPath(chevLeft, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = shiftLightness(body, 0.16f) })
+        c.drawPath(chevRight, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = shiftLightness(body, -0.16f) })
+        c.drawLine(cx, cy - 36f, cx, cy + 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x99FFFFFF.toInt()
             strokeWidth = 2.4f
             strokeCap = Paint.Cap.ROUND
         })
     }
 
     /**
-     * Pro circular navigation puck (crisp white medallion disc + subtle silver bezel +
-     * glowing directional chevron inside + grounded drop shadow).
-     */
-    private fun drawProNavPuck(c: Canvas, cx: Float, cy: Float, body: Int, showCone: Boolean) {
-        if (showCone) drawCone(c, cx, cy - 52f, body)
-
-        val outerR = 58f
-        // Ground shadow
-        c.drawCircle(cx, cy + 7f, outerR + 3f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(
-                cx, cy + 7f, outerR + 8f,
-                intArrayOf(0x4D050C1A, 0x1F050C1A, 0x00050C1A),
-                floatArrayOf(0f, 0.72f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        })
-
-        // Crisp white disc with subtle metallic sheen
-        c.drawCircle(cx, cy, outerR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                cx - outerR, cy - outerR, cx + outerR, cy + outerR,
-                intArrayOf(0xFFFFFFFF.toInt(), 0xFFF1F5F9.toInt()),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        })
-        // Refined accent ring border
-        c.drawCircle(cx, cy, outerR - 1.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 3f
-            color = withAlpha(body, 0.32f)
-        })
-
-        // Directional chevron inside disc
-        val chevLeft = Path().apply {
-            moveTo(cx, cy - 36f)
-            lineTo(cx, cy + 16f)
-            lineTo(cx - 32f, cy + 32f)
-            close()
-        }
-        val chevRight = Path().apply {
-            moveTo(cx, cy - 36f)
-            lineTo(cx + 32f, cy + 32f)
-            lineTo(cx, cy + 16f)
-            close()
-        }
-        c.drawPath(chevLeft, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = shiftLightness(body, 0.14f)
-        })
-        c.drawPath(chevRight, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = shiftLightness(body, -0.14f)
-        })
-        c.drawLine(cx, cy - 32f, cx, cy + 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x70FFFFFF.toInt()
-            strokeWidth = 2f
-            strokeCap = Paint.Cap.ROUND
-        })
-    }
-
-    /**
-     * Studio-shaded top-down automotive renderer for SUV, 4x4, Pickup, Sedan, Sport, Compact.
+     * High-definition 3D sculptural automotive renderer (SUV, 4x4, Pickup, Sedan, Sport, Compact)
+     * with real 3D chassis thickness extrusion, directional cast shadow, elevated 3D cabin & roof,
+     * sculpted A/B/C pillars, recessed front grille, metallic fenders, and vivid LED optics.
      */
     private fun drawProVehicle(c: Canvas, cx: Float, cy: Float, m: CarModelDef, body: Int, showCone: Boolean) {
-        val l = m.len
-        val w = m.wid
+        val l = m.len * 1.06f
+        val w = m.wid * 1.06f
         val top = cy - l / 2f
         val bottom = cy + l / 2f
         val cornerR = when (m.kind) {
             "sedan" -> w * 0.34f
             "small" -> w * 0.38f
-            "sport" -> w * 0.32f
-            "suv" -> w * 0.22f
+            "sport" -> w * 0.31f
+            "suv" -> w * 0.21f
             "x4" -> w * 0.15f
             "pickup" -> w * 0.17f
-            else -> w * 0.26f
+            else -> w * 0.25f
         }
 
-        if (showCone) drawCone(c, cx, top - 2f, body)
+        // Large, luminous directional radar beam flowing ahead of the nose
+        if (showCone) drawCone(c, cx, top + 8f, body, spreadDeg = 86f)
 
-        // 1. Soft grounded under-chassis ambient shadow
-        val shadowRect = RectF(cx - w * 0.56f, top + 6f, cx + w * 0.56f, bottom + 10f)
-        c.drawRoundRect(shadowRect, cornerR + 4f, cornerR + 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x45040A14
+        // 1. Multi-layer 3D ground contact + directional elevation shadow
+        val softShadow = RectF(cx - w * 0.58f, top + 10f, cx + w * 0.64f, bottom + 22f)
+        c.drawRoundRect(softShadow, cornerR + 8f, cornerR + 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x3D020617
+        })
+        val contactShadow = RectF(cx - w * 0.54f, top + 6f, cx + w * 0.56f, bottom + 14f)
+        c.drawRoundRect(contactShadow, cornerR + 4f, cornerR + 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x6B020617
         })
 
-        // 2. Sculpted tires (chunkier treaded look on x4 & pickup)
+        // 2. Chunky 3D wheels with tread bevels (deeply grounded beneath fenders)
         val rugged = m.kind in setOf("x4", "pickup")
         val bigTire = rugged || m.kind == "suv"
-        val tireW = if (rugged) 14f else if (bigTire) 11f else 9f
-        val tireH = if (rugged) 30f else if (bigTire) 26f else 22f
-        val tirePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF111827.toInt() }
+        val tireW = if (rugged) 16f else if (bigTire) 12.5f else 10f
+        val tireH = if (rugged) 33f else if (bigTire) 28f else 24f
+        val tirePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF090D16.toInt() }
         val tireHighlight = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF334155.toInt() }
-        for (dy in listOf(-l * 0.29f, l * 0.29f)) {
+        for (dy in listOf(-l * 0.28f, l * 0.30f)) {
             for (side in listOf(-1f, 1f)) {
                 val wx = cx + side * (w / 2f - 0.5f)
-                val wy = cy + dy
+                val wy = cy + dy + 2f
                 val tr = RectF(wx - tireW / 2f, wy - tireH / 2f, wx + tireW / 2f, wy + tireH / 2f)
-                c.drawRoundRect(tr, 4f, 4f, tirePaint)
-                c.drawRoundRect(RectF(tr.left + 2f, tr.top + 3f, tr.right - 2f, tr.bottom - 3f), 2f, 2f, tireHighlight)
+                c.drawRoundRect(tr, 4.5f, 4.5f, tirePaint)
+                c.drawRoundRect(RectF(tr.left + 2.5f, tr.top + 3.5f, tr.right - 2.5f, tr.bottom - 3.5f), 2f, 2f, tireHighlight)
             }
         }
 
-        // 3. Side wing mirrors
-        val mirrorY = top + l * (m.hood + 0.055f)
-        val mirrorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = shiftLightness(body, -0.10f) }
-        val mirrorStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2.2f
-            color = 0xE6FFFFFF.toInt()
-        }
-        for (side in listOf(-1f, 1f)) {
-            val mx = cx + side * (w / 2f + 5.5f)
-            val mRect = RectF(mx - 5.5f, mirrorY - 3.8f, mx + 5.5f, mirrorY + 3.8f)
-            c.drawRoundRect(mRect, 3f, 3f, mirrorStroke)
-            c.drawRoundRect(mRect, 3f, 3f, mirrorPaint)
-        }
-
-        // 4. Rugged front steel bullbar on 4x4
-        if (m.kind == "x4") {
-            val bullRect = RectF(cx - w * 0.40f, top - 6f, cx + w * 0.40f, top + 3f)
-            c.drawRoundRect(bullRect, 3.5f, 3.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1F2937.toInt() })
-            c.drawRoundRect(
-                RectF(cx - w * 0.28f, top - 7.5f, cx + w * 0.28f, top - 2.5f),
-                2f, 2f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF475569.toInt() }
-            )
-        }
-
-        // 5. Rear-mounted spare tire on 4x4 tailgate
-        if (m.kind == "x4") {
-            val spareRect = RectF(cx - 15f, bottom - 3f, cx + 15f, bottom + 9f)
-            c.drawRoundRect(spareRect, 4.5f, 4.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0F172A.toInt() })
-            c.drawRoundRect(
-                RectF(cx - 10f, bottom - 1f, cx + 10f, bottom + 7f),
-                3f, 3f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = shiftLightness(body, -0.15f) }
-            )
-        }
-
-        // 6. Main sculpted vehicle body with crisp white map-contrast contour
-        val bodyRect = RectF(cx - w / 2f, top, cx + w / 2f, bottom)
-        c.drawRoundRect(bodyRect, cornerR, cornerR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // 3. 3D Lower Chassis Extrusion Skirt (visible vertical height/depth at rear bumper & lower flanks)
+        val skirtRect = RectF(cx - w * 0.505f, top + 4f, cx + w * 0.505f, bottom + 9.5f)
+        c.drawRoundRect(skirtRect, cornerR, cornerR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 6.5f
-            color = 0xF2FFFFFF.toInt()
+            color = 0xEEFFFFFF.toInt()
         })
-
-        // Multi-stop studio metallic body paint gradient
-        c.drawRoundRect(bodyRect, cornerR, cornerR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        c.drawRoundRect(skirtRect, cornerR, cornerR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
-                cx - w / 2f, cy, cx + w / 2f, cy,
+                cx - w / 2f, bottom, cx + w / 2f, bottom,
                 intArrayOf(
-                    shiftLightness(body, -0.22f),
-                    shiftLightness(body, 0.16f),
-                    shiftLightness(body, 0.24f),
-                    body,
-                    shiftLightness(body, -0.26f)
+                    shiftLightness(body, -0.40f),
+                    shiftLightness(body, -0.24f),
+                    shiftLightness(body, -0.44f)
                 ),
-                floatArrayOf(0f, 0.22f, 0.42f, 0.68f, 1f),
-                Shader.TileMode.CLAMP
-            )
-        })
-
-        // Subtle longitudinal body highlight & fender crease lines
-        val creasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 1.6f
-            color = withAlpha(shiftLightness(body, 0.34f), 0.50f)
-        }
-        val cabTop = top + l * m.hood
-        val cabH = l * m.cab
-        val hoodEnd = cabTop - 3f
-        // Sculpted twin hood power-dome lines
-        c.drawLine(cx - w * 0.21f, top + 11f, cx - w * 0.26f, hoodEnd, creasePaint)
-        c.drawLine(cx + w * 0.21f, top + 11f, cx + w * 0.26f, hoodEnd, creasePaint)
-
-        // Hood vents for Sport & 4x4
-        if (m.kind == "sport" || m.kind == "x4") {
-            val ventPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x990F172A.toInt() }
-            val vy = top + l * 0.11f
-            c.drawRoundRect(RectF(cx - w * 0.15f, vy, cx - w * 0.04f, vy + 10f), 2f, 2f, ventPaint)
-            c.drawRoundRect(RectF(cx + w * 0.04f, vy, cx + w * 0.15f, vy + 10f), 2f, 2f, ventPaint)
-        }
-
-        // 7. Pickup textured cargo bed + chrome roll-bar + tucked spare
-        if (m.kind == "pickup") {
-            val bedTop = cabTop + cabH + 3f
-            val bedBottom = bottom - 7f
-            val bedRect = RectF(cx - w * 0.40f, bedTop, cx + w * 0.40f, bedBottom)
-            c.drawRoundRect(bedRect, 4.5f, 4.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    cx - w * 0.40f, bedTop, cx + w * 0.40f, bedTop,
-                    intArrayOf(0xFF111827.toInt(), 0xFF1F2937.toInt(), 0xFF111827.toInt()),
-                    floatArrayOf(0f, 0.5f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            })
-            // Bed floor ribs
-            val ribPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0x55334155
-                strokeWidth = 1.6f
-            }
-            for (rx in listOf(-0.24f, -0.12f, 0f, 0.12f, 0.24f)) {
-                c.drawLine(cx + w * rx, bedTop + 5f, cx + w * rx, bedBottom - 4f, ribPaint)
-            }
-            // Steel roll bar right behind the cab
-            c.drawRoundRect(
-                RectF(cx - w * 0.41f, bedTop - 1f, cx + w * 0.41f, bedTop + 5.5f),
-                2.5f, 2.5f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFCBD5E1.toInt() }
-            )
-            // Tucked spare wheel in pickup bed
-            c.drawCircle(cx, bedBottom - 15f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF090D14.toInt() })
-            c.drawCircle(cx, bedBottom - 15f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF64748B.toInt() })
-        }
-
-        // 8. Curved smoked glass cabin canopy + realistic diagonal glass reflection
-        val glassRect = RectF(cx - w * 0.40f, cabTop, cx + w * 0.40f, cabTop + cabH)
-        val glassR = w * 0.18f
-        c.drawRoundRect(glassRect, glassR, glassR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                cx, cabTop, cx, cabTop + cabH,
-                intArrayOf(0xFF1E3A5F.toInt(), 0xFF0F172A.toInt(), 0xFF172554.toInt()),
                 floatArrayOf(0f, 0.45f, 1f),
                 Shader.TileMode.CLAMP
             )
         })
-        // Specular windshield reflection strip
+
+        // 4. Side wing mirrors (3D shaded with crisp edge)
+        val mirrorY = top + l * (m.hood + 0.055f)
+        val mirrorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = shiftLightness(body, -0.06f) }
+        val mirrorStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.4f
+            color = 0xF0FFFFFF.toInt()
+        }
+        for (side in listOf(-1f, 1f)) {
+            val mx = cx + side * (w / 2f + 6f)
+            c.drawRoundRect(RectF(mx - 6f, mirrorY - 2f, mx + 6f, mirrorY + 6f), 3f, 3f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55020617 })
+            val mRect = RectF(mx - 6f, mirrorY - 4.2f, mx + 6f, mirrorY + 3.8f)
+            c.drawRoundRect(mRect, 3.2f, 3.2f, mirrorStroke)
+            c.drawRoundRect(mRect, 3.2f, 3.2f, mirrorPaint)
+        }
+
+        // 5. Rugged steel 3D bullbar & skid plate on 4x4
+        if (m.kind == "x4") {
+            val bullRect = RectF(cx - w * 0.43f, top - 7.5f, cx + w * 0.43f, top + 3.5f)
+            c.drawRoundRect(bullRect, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF111827.toInt() })
+            c.drawRoundRect(
+                RectF(cx - w * 0.30f, top - 9f, cx + w * 0.30f, top - 3f),
+                2.5f, 2.5f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF64748B.toInt() }
+            )
+        }
+
+        // 6. 3D Rear-mounted spare tire on 4x4 tailgate
+        if (m.kind == "x4") {
+            val spareRect = RectF(cx - 17f, bottom - 1f, cx + 17f, bottom + 13.5f)
+            c.drawRoundRect(spareRect, 5f, 5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF090D16.toInt() })
+            c.drawRoundRect(
+                RectF(cx - 11.5f, bottom + 1.5f, cx + 11.5f, bottom + 11f),
+                3.5f, 3.5f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = shiftLightness(body, -0.10f) }
+            )
+        }
+
+        // 7. Main 3D sculpted upper body shell with high-contrast outer contour
+        val bodyRect = RectF(cx - w / 2f, top, cx + w / 2f, bottom)
+        c.drawRoundRect(bodyRect, cornerR, cornerR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5.5f
+            color = 0xF5FFFFFF.toInt()
+        })
+        // Cylindrical metallic cross-body paint shader
+        c.drawRoundRect(bodyRect, cornerR, cornerR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                cx - w / 2f, cy, cx + w / 2f, cy,
+                intArrayOf(
+                    shiftLightness(body, -0.28f),
+                    shiftLightness(body, 0.14f),
+                    shiftLightness(body, 0.28f),
+                    body,
+                    shiftLightness(body, -0.32f)
+                ),
+                floatArrayOf(0f, 0.20f, 0.42f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        })
+        // Subtle front-to-back 3D vertical light falloff (brighter nose/hood, deeper tail)
+        c.drawRoundRect(bodyRect, cornerR, cornerR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                cx, top, cx, bottom,
+                intArrayOf(0x28FFFFFF, 0x00FFFFFF, 0x30020617),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        })
+
+        // 8. Recessed 3D front grille & bumper lip
+        val grilleW = w * 0.44f
+        c.drawRoundRect(
+            RectF(cx - grilleW / 2f, top + 1.5f, cx + grilleW / 2f, top + 7f),
+            3f, 3f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC0B1120.toInt() }
+        )
+        c.drawLine(
+            cx - grilleW * 0.42f, top + 4.2f,
+            cx + grilleW * 0.42f, top + 4.2f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xAA94A3B8.toInt(); strokeWidth = 1.6f }
+        )
+
+        // 9. Sculpted 3D hood character ridges & power-dome
+        val cabTop = top + l * m.hood
+        val cabH = l * m.cab
+        val hoodEnd = cabTop - 3f
+        val ridgeHighlight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.2f
+            color = withAlpha(shiftLightness(body, 0.42f), 0.72f)
+            strokeCap = Paint.Cap.ROUND
+        }
+        val ridgeShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f
+            color = withAlpha(shiftLightness(body, -0.35f), 0.45f)
+            strokeCap = Paint.Cap.ROUND
+        }
+        c.drawLine(cx - w * 0.21f, top + 11f, cx - w * 0.27f, hoodEnd, ridgeHighlight)
+        c.drawLine(cx - w * 0.19f, top + 11f, cx - w * 0.25f, hoodEnd, ridgeShadow)
+        c.drawLine(cx + w * 0.21f, top + 11f, cx + w * 0.27f, hoodEnd, ridgeHighlight)
+        c.drawLine(cx + w * 0.23f, top + 11f, cx + w * 0.29f, hoodEnd, ridgeShadow)
+
+        // Sculpted side fender shoulder creases
+        val shoulderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.8f
+            color = withAlpha(shiftLightness(body, 0.36f), 0.42f)
+        }
+        c.drawLine(cx - w * 0.43f, top + l * 0.18f, cx - w * 0.43f, bottom - l * 0.16f, shoulderPaint)
+        c.drawLine(cx + w * 0.43f, top + l * 0.18f, cx + w * 0.43f, bottom - l * 0.16f, shoulderPaint)
+
+        // Hood vents for Sport & 4x4
+        if (m.kind == "sport" || m.kind == "x4") {
+            val ventPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xBB090D16.toInt() }
+            val vy = top + l * 0.11f
+            c.drawRoundRect(RectF(cx - w * 0.16f, vy, cx - w * 0.04f, vy + 11f), 2.5f, 2.5f, ventPaint)
+            c.drawRoundRect(RectF(cx + w * 0.04f, vy, cx + w * 0.16f, vy + 11f), 2.5f, 2.5f, ventPaint)
+        }
+
+        // 10. Pickup deep 3D cargo bed + chrome roll-bar + spare tire
+        if (m.kind == "pickup") {
+            val bedTop = cabTop + cabH + 3f
+            val bedBottom = bottom - 7f
+            val bedRect = RectF(cx - w * 0.41f, bedTop, cx + w * 0.41f, bedBottom)
+            // Recessed 3D inner bed depth shadow
+            c.drawRoundRect(bedRect, 5f, 5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    cx - w * 0.41f, bedTop, cx + w * 0.41f, bedTop,
+                    intArrayOf(0xFF090D16.toInt(), 0xFF1E293B.toInt(), 0xFF090D16.toInt()),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            })
+            val ribPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x66475569
+                strokeWidth = 1.8f
+            }
+            for (rx in listOf(-0.24f, -0.12f, 0f, 0.12f, 0.24f)) {
+                c.drawLine(cx + w * rx, bedTop + 5f, cx + w * rx, bedBottom - 4f, ribPaint)
+            }
+            // Metallic 3D roll bar
+            c.drawRoundRect(
+                RectF(cx - w * 0.42f, bedTop - 1f, cx + w * 0.42f, bedTop + 6f),
+                3f, 3f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(
+                        cx, bedTop - 1f, cx, bedTop + 6f,
+                        intArrayOf(0xFFF8FAFC.toInt(), 0xFF64748B.toInt()),
+                        floatArrayOf(0f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+            )
+            c.drawCircle(cx, bedBottom - 16f, 13f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF090D14.toInt() })
+            c.drawCircle(cx, bedBottom - 16f, 6.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF94A3B8.toInt() })
+        }
+
+        // 11. 3D Curved smoked glass greenhouse + sloped windshield reflection
+        val glassRect = RectF(cx - w * 0.41f, cabTop, cx + w * 0.41f, cabTop + cabH)
+        val glassR = w * 0.18f
+        c.drawRoundRect(glassRect, glassR, glassR, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                cx, cabTop, cx, cabTop + cabH,
+                intArrayOf(0xFF254B7A.toInt(), 0xFF0A1222.toInt(), 0xFF172554.toInt()),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        })
+        // Specular curved windshield reflection
         val glare = Path().apply {
-            moveTo(cx - w * 0.30f, cabTop + 4f)
-            lineTo(cx + w * 0.24f, cabTop + 4f)
-            lineTo(cx + w * 0.16f, cabTop + cabH * 0.22f)
-            lineTo(cx - w * 0.34f, cabTop + cabH * 0.22f)
+            moveTo(cx - w * 0.31f, cabTop + 3.5f)
+            lineTo(cx + w * 0.26f, cabTop + 3.5f)
+            lineTo(cx + w * 0.17f, cabTop + cabH * 0.23f)
+            lineTo(cx - w * 0.34f, cabTop + cabH * 0.23f)
             close()
         }
         c.drawPath(glare, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
-                cx, cabTop + 4f, cx, cabTop + cabH * 0.22f,
-                intArrayOf(0x52FFFFFF, 0x05FFFFFF),
+                cx, cabTop + 3.5f, cx, cabTop + cabH * 0.23f,
+                intArrayOf(0x78FFFFFF, 0x08FFFFFF),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
         })
 
-        // 9. Sculpted roof panel + panoramic sunroof / roof rails
+        // 12. Elevated 3D Roof Panel (shifted slightly up for true 3D cabin elevation + roof drop shadow & pillars)
         val roofTop = cabTop + cabH * when (m.kind) {
-            "sport" -> 0.33f
-            "pickup" -> 0.28f
-            else -> 0.24f
-        }
+            "sport" -> 0.31f
+            "pickup" -> 0.26f
+            else -> 0.23f
+        } - 2.5f
         val roofH = cabH * when (m.kind) {
             "sport" -> 0.38f
             "suv", "x4" -> 0.59f
             "pickup" -> 0.56f
             else -> 0.48f
         }
-        val roofRect = RectF(cx - w * 0.34f, roofTop, cx + w * 0.34f, roofTop + roofH)
+        val roofRect = RectF(cx - w * 0.335f, roofTop, cx + w * 0.335f, roofTop + roofH)
+
+        // 3D A-pillars & C-pillars connecting elevated roof down to lower body shoulders
+        val pillarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = shiftLightness(body, -0.05f)
+            strokeWidth = 4.2f
+            strokeCap = Paint.Cap.ROUND
+        }
+        c.drawLine(roofRect.left + 3f, roofRect.top + 3f, glassRect.left + 2f, cabTop + 5f, pillarPaint)
+        c.drawLine(roofRect.right - 3f, roofRect.top + 3f, glassRect.right - 2f, cabTop + 5f, pillarPaint)
+        c.drawLine(roofRect.left + 3f, roofRect.bottom - 3f, glassRect.left + 2f, cabTop + cabH - 5f, pillarPaint)
+        c.drawLine(roofRect.right - 3f, roofRect.bottom - 3f, glassRect.right - 2f, cabTop + cabH - 5f, pillarPaint)
+
+        // Roof elevation rim shadow (makes roof visibly float above glass!)
+        c.drawRoundRect(
+            RectF(roofRect.left + 1f, roofRect.top + 4f, roofRect.right + 2f, roofRect.bottom + 5f),
+            w * 0.10f, w * 0.10f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66020617 }
+        )
+
+        // Sculpted glossy 3D roof surface
         c.drawRoundRect(roofRect, w * 0.10f, w * 0.10f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 cx - w * 0.34f, roofTop, cx + w * 0.34f, roofTop,
-                intArrayOf(shiftLightness(body, 0.04f), shiftLightness(body, 0.18f), shiftLightness(body, -0.06f)),
-                floatArrayOf(0f, 0.45f, 1f),
+                intArrayOf(shiftLightness(body, 0.08f), shiftLightness(body, 0.28f), shiftLightness(body, -0.08f)),
+                floatArrayOf(0f, 0.42f, 1f),
                 Shader.TileMode.CLAMP
             )
         })
+        // Crisp sunlit roof front-edge specular highlight
+        c.drawRoundRect(roofRect, w * 0.10f, w * 0.10f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f
+            color = 0x55FFFFFF
+        })
 
-        // Panoramic glass sunroof on Luxury SUV & Sedan
+        // Panoramic tinted 3D sunroof on Luxury SUV & Sedan
         if (m.kind == "suv" || m.kind == "sedan") {
             val sunRect = RectF(
                 cx - w * 0.23f,
@@ -466,14 +584,21 @@ object MapBitmaps {
                 cx + w * 0.23f,
                 roofTop + roofH * 0.62f
             )
-            c.drawRoundRect(sunRect, 5f, 5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC0F172A.toInt() })
+            c.drawRoundRect(sunRect, 5.5f, 5.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    cx, sunRect.top, cx, sunRect.bottom,
+                    intArrayOf(0xE61E3A5F.toInt(), 0xEE090D16.toInt()),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            })
         }
 
-        // Silver roof luggage rails on SUV & rugged rack crossbars on 4x4
+        // Raised metallic roof rails on SUV & overland rack crossbars on 4x4
         if (m.kind == "suv" || m.kind == "x4") {
             val railPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (m.kind == "x4") 0xFF334155.toInt() else 0xFFE2E8F0.toInt()
-                strokeWidth = if (m.kind == "x4") 3.2f else 2.6f
+                color = if (m.kind == "x4") 0xFF1E293B.toInt() else 0xFFF1F5F9.toInt()
+                strokeWidth = if (m.kind == "x4") 3.6f else 2.8f
                 strokeCap = Paint.Cap.ROUND
             }
             c.drawLine(cx - w * 0.29f, roofTop + 5f, cx - w * 0.29f, roofTop + roofH - 5f, railPaint)
@@ -486,60 +611,132 @@ object MapBitmaps {
             }
         }
 
-        // Rear sport wing on Sport Coupe
+        // 3D Carbon rear wing on Sport Coupe
         if (m.kind == "sport") {
             c.drawRoundRect(
-                RectF(cx - w * 0.44f, bottom - 12f, cx + w * 0.44f, bottom - 5f),
-                2.5f, 2.5f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0F172A.toInt() }
+                RectF(cx - w * 0.45f, bottom - 11f, cx + w * 0.45f, bottom - 3.5f),
+                3f, 3f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF090D16.toInt() }
+            )
+            c.drawLine(
+                cx - w * 0.42f, bottom - 9.5f,
+                cx + w * 0.42f, bottom - 9.5f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55FFFFFF; strokeWidth = 1.4f }
             )
         }
 
-        // 10. Crystal LED Headlights with subtle warm forward glow
-        val headGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x45FEF08A }
-        val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFBEB.toInt() }
+        // 13. High-Intensity Crystal LED Headlights with luminous forward glow
+        val headGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x70FEF08A }
+        val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
         val drlPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFDE047.toInt() }
         val hy = top + if (m.kind == "x4") 7.5f else 6.5f
         for (side in listOf(-1f, 1f)) {
-            val hx = cx + side * w * 0.28f
-            // Subtle headlight beam halo
-            c.drawOval(RectF(hx - 11f, hy - 12f, hx + 11f, hy + 4f), headGlowPaint)
-            c.drawRoundRect(RectF(hx - 8f, hy - 2.6f, hx + 8f, hy + 2.8f), 2.5f, 2.5f, headPaint)
+            val hx = cx + side * w * 0.29f
+            c.drawOval(RectF(hx - 14f, hy - 16f, hx + 14f, hy + 5f), headGlowPaint)
+            c.drawRoundRect(RectF(hx - 9f, hy - 2.8f, hx + 9f, hy + 3.0f), 2.8f, 2.8f, headPaint)
             if (m.kind == "x4" || m.kind == "suv") {
-                c.drawCircle(hx + side * 6.5f, hy + 1f, 2.2f, drlPaint)
+                c.drawCircle(hx + side * 7f, hy + 1f, 2.4f, drlPaint)
             }
         }
 
-        // 11. Modern Crimson LED Taillights (full-width lightbar on SUV & Sedan!)
+        // 14. Glowing 3D Crimson LED Taillights (full-width lightbar on SUV & Sedan)
+        val tailGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55EF4444 }
         val tailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEF4444.toInt() }
-        val tailCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFCA5A5.toInt() }
+        val tailCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFECACA.toInt() }
         val ty = bottom - 4.8f
         if (m.kind == "suv" || m.kind == "sedan") {
-            c.drawRoundRect(RectF(cx - w * 0.36f, ty - 2.3f, cx + w * 0.36f, ty + 2.3f), 2.2f, 2.2f, tailPaint)
-            c.drawRoundRect(RectF(cx - w * 0.30f, ty - 1.0f, cx + w * 0.30f, ty + 1.0f), 1f, 1f, tailCorePaint)
+            c.drawOval(RectF(cx - w * 0.42f, ty - 6f, cx + w * 0.42f, ty + 8f), tailGlowPaint)
+            c.drawRoundRect(RectF(cx - w * 0.37f, ty - 2.5f, cx + w * 0.37f, ty + 2.5f), 2.4f, 2.4f, tailPaint)
+            c.drawRoundRect(RectF(cx - w * 0.31f, ty - 1.1f, cx + w * 0.31f, ty + 1.1f), 1.1f, 1.1f, tailCorePaint)
         } else {
             for (side in listOf(-1f, 1f)) {
-                val tx = cx + side * w * 0.28f
-                c.drawRoundRect(RectF(tx - 8f, ty - 2.4f, tx + 8f, ty + 2.4f), 2f, 2f, tailPaint)
-                c.drawRoundRect(RectF(tx - 4.5f, ty - 1.0f, tx + 4.5f, ty + 1.0f), 1f, 1f, tailCorePaint)
+                val tx = cx + side * w * 0.29f
+                c.drawOval(RectF(tx - 11f, ty - 5f, tx + 11f, ty + 7f), tailGlowPaint)
+                c.drawRoundRect(RectF(tx - 8.5f, ty - 2.6f, tx + 8.5f, ty + 2.6f), 2.2f, 2.2f, tailPaint)
+                c.drawRoundRect(RectF(tx - 5f, ty - 1.1f, tx + 5f, ty + 1.1f), 1.1f, 1.1f, tailCorePaint)
             }
         }
     }
 
-    /** Sleek soft radial heading beam aligned with the 3D road plane (no harsh flat top cut-off). */
-    private fun drawCone(c: Canvas, cx: Float, frontY: Float, body: Int) {
-        val radius = (frontY - 6f).coerceAtLeast(48f)
-        val arcRect = RectF(cx - radius, frontY - radius, cx + radius, frontY + radius)
-        val path = Path().apply {
+    /**
+     * Large, high-visibility luminous 3D heading radar beam aligned with the map road plane.
+     * Uses a vivid multi-layer fan (wide outer radar aura + intense bright inner core + crisp luminous edge rays)
+     * so vehicle/pointer direction is unmistakably visible on bright desert sand AND dark satellite maps.
+     */
+    private fun drawCone(c: Canvas, cx: Float, frontY: Float, body: Int, spreadDeg: Float = 84f) {
+        val radius = (frontY - 4f).coerceIn(115f, 165f)
+        val beamColor = shiftLightness(body, 0.14f)
+        val coreTint = 0xFF38BDF8.toInt() // Crisp sky-cyan blend for instant contrast on sand & dark maps
+        val blendedCore = ColorUtils.blendARGB(beamColor, coreTint, 0.38f)
+
+        // Layer 1: Wide luminous outer heading sector
+        val outerArc = RectF(cx - radius, frontY - radius, cx + radius, frontY + radius)
+        val outerPath = Path().apply {
             moveTo(cx, frontY)
-            arcTo(arcRect, -124f, 68f)
+            arcTo(outerArc, -90f - spreadDeg / 2f, spreadDeg)
             close()
         }
-        c.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        c.drawPath(outerPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 cx, frontY, radius,
-                intArrayOf(withAlpha(body, 0.58f), withAlpha(body, 0.24f), withAlpha(body, 0f)),
-                floatArrayOf(0f, 0.55f, 1f),
+                intArrayOf(
+                    withAlpha(blendedCore, 0.78f),
+                    withAlpha(blendedCore, 0.48f),
+                    withAlpha(beamColor, 0.20f),
+                    withAlpha(beamColor, 0f)
+                ),
+                floatArrayOf(0f, 0.38f, 0.74f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        })
+
+        // Layer 2: Focused intense inner directional beam (bright white-tinted core)
+        val innerR = radius * 0.88f
+        val innerSpread = spreadDeg * 0.56f
+        val innerArc = RectF(cx - innerR, frontY - innerR, cx + innerR, frontY + innerR)
+        val innerPath = Path().apply {
+            moveTo(cx, frontY)
+            arcTo(innerArc, -90f - innerSpread / 2f, innerSpread)
+            close()
+        }
+        c.drawPath(innerPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                cx, frontY, innerR,
+                intArrayOf(
+                    0xCCFFFFFF.toInt(),
+                    withAlpha(blendedCore, 0.58f),
+                    withAlpha(blendedCore, 0.16f),
+                    0x00FFFFFF
+                ),
+                floatArrayOf(0f, 0.28f, 0.68f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        })
+
+        // Layer 3: Crisp luminous side boundary rays so the cone edges pop even in bright sunlight
+        val halfRad = Math.toRadians((spreadDeg / 2.0))
+        val rayLen = radius * 0.90f
+        for (side in listOf(-1.0, 1.0)) {
+            val endX = cx + (side * kotlin.math.sin(halfRad) * rayLen).toFloat()
+            val endY = frontY - (kotlin.math.cos(halfRad) * rayLen).toFloat()
+            c.drawLine(cx, frontY, endX, endY, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                strokeWidth = 3.0f
+                strokeCap = Paint.Cap.ROUND
+                shader = LinearGradient(
+                    cx, frontY, endX, endY,
+                    intArrayOf(0xB8FFFFFF.toInt(), withAlpha(blendedCore, 0.52f), 0x00FFFFFF),
+                    floatArrayOf(0f, 0.45f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            })
+        }
+
+        // Layer 4: Soft luminous apex flare right in front of vehicle nose / pointer tip
+        c.drawCircle(cx, frontY - 4f, 22f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                cx, frontY - 4f, 22f,
+                intArrayOf(0x99FFFFFF.toInt(), withAlpha(blendedCore, 0.35f), 0x00FFFFFF),
+                floatArrayOf(0f, 0.50f, 1f),
                 Shader.TileMode.CLAMP
             )
         })

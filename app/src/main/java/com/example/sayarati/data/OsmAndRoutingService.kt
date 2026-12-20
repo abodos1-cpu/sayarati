@@ -58,6 +58,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -956,20 +957,20 @@ object TowersRepo {
         updates
     }
 
-    /** Explicit 1-tap full refresh from ALL 5 sources around the given coordinates */
+    /** Explicit 1-tap full refresh from ALL 5 sources around the given coordinates (4s per-source cap for snappy response) */
     suspend fun forceRefreshAround(lat: Double, lng: Double, context: Context? = null): Pair<Int, String> = withContext(Dispatchers.IO) {
         loadMulti()
         val (pmNew, liveNew, osmNew, ocidAreaNew, wikiNew) = coroutineScope {
-            val a = async { runCatching { fetchPmTilesBounds(lat - 0.22, lng - 0.22, lat + 0.22, lng + 0.22, force = true) }.getOrDefault(0) }
-            val b = async { if (context != null) runCatching { scanLiveModemTowers(context) }.getOrDefault(0) else 0 }
-            val c = async { runCatching { fetchOsmTile(lat, lng, force = true) }.getOrDefault(0) }
-            val d = async { runCatching { fetchOpenCellIdArea(lat, lng, force = true) }.getOrDefault(0) }
-            val e = async { runCatching { fetchWikidataTowers(lat, lng, force = true) }.getOrDefault(0) }
+            val a = async { withTimeoutOrNull(4_500L) { runCatching { fetchPmTilesBounds(lat - 0.22, lng - 0.22, lat + 0.22, lng + 0.22, force = true) }.getOrDefault(0) } ?: 0 }
+            val b = async { withTimeoutOrNull(3_500L) { if (context != null) runCatching { scanLiveModemTowers(context) }.getOrDefault(0) else 0 } ?: 0 }
+            val c = async { withTimeoutOrNull(4_500L) { runCatching { fetchOsmTile(lat, lng, force = true) }.getOrDefault(0) } ?: 0 }
+            val d = async { withTimeoutOrNull(4_000L) { runCatching { fetchOpenCellIdArea(lat, lng, force = true) }.getOrDefault(0) } ?: 0 }
+            val e = async { withTimeoutOrNull(4_000L) { runCatching { fetchWikidataTowers(lat, lng, force = true) }.getOrDefault(0) } ?: 0 }
             listOf(a.await(), b.await(), c.await(), d.await(), e.await())
         }
         var ocidMsg = ""
         if (Keys.isSet(Keys.openCellId) && System.currentTimeMillis() - AppPrefs.towersOcidSyncMs >= 12L * 3600L * 1000L) {
-            ocidMsg = download()
+            ocidMsg = withTimeoutOrNull(6_000L) { download() }.orEmpty()
         }
         val nearbyCount = around(lat, lng, 35.0, limit = 600, fetchRemote = false).size
         val totalNew = pmNew + liveNew + osmNew + ocidAreaNew + wikiNew
@@ -1003,10 +1004,10 @@ object TowersRepo {
         loadMulti()
         if (fetchRemote) {
             coroutineScope {
-                val j1 = async { runCatching { fetchPmTilesBounds(s, w, n, e, force = false) } }
-                val j2 = async { runCatching { fetchOsmTile(centerLat, centerLng, force = false) } }
-                val j3 = async { runCatching { fetchOpenCellIdArea(centerLat, centerLng, force = false) } }
-                val j4 = async { runCatching { fetchWikidataTowers(centerLat, centerLng, force = false) } }
+                val j1 = async { withTimeoutOrNull(4_000L) { runCatching { fetchPmTilesBounds(s, w, n, e, force = false) } } }
+                val j2 = async { withTimeoutOrNull(4_000L) { runCatching { fetchOsmTile(centerLat, centerLng, force = false) } } }
+                val j3 = async { withTimeoutOrNull(3_500L) { runCatching { fetchOpenCellIdArea(centerLat, centerLng, force = false) } } }
+                val j4 = async { withTimeoutOrNull(3_500L) { runCatching { fetchWikidataTowers(centerLat, centerLng, force = false) } } }
                 j1.await(); j2.await(); j3.await(); j4.await()
             }
         }
@@ -1051,16 +1052,13 @@ object TowersRepo {
         )
     }
 
-    suspend fun nearest(lat: Double, lng: Double, operatorFilter: Int = 0, context: Context? = null): Tower? = withContext(Dispatchers.IO) {
+    /** Instant 0ms local lookup of the nearest cached tower so UI never lags on tap */
+    suspend fun nearestCached(lat: Double, lng: Double, operatorFilter: Int = 0): Tower? = withContext(Dispatchers.IO) {
         loadMulti()
-        coroutineScope {
-            val j1 = async { runCatching { fetchPmTilesBounds(lat - 0.18, lng - 0.18, lat + 0.18, lng + 0.18, force = false) } }
-            val j2 = async { if (context != null) runCatching { scanLiveModemTowers(context) } }
-            val j3 = async { runCatching { fetchOsmTile(lat, lng, force = false) } }
-            val j4 = async { runCatching { fetchOpenCellIdArea(lat, lng, force = false) } }
-            val j5 = async { runCatching { fetchWikidataTowers(lat, lng, force = false) } }
-            j1.await(); j2.await(); j3.await(); j4.await(); j5.await()
-        }
+        findNearestFromLocal(lat, lng, operatorFilter)
+    }
+
+    private fun findNearestFromLocal(lat: Double, lng: Double, operatorFilter: Int): Tower? {
         var best: Tower? = null
         var bd = Double.POSITIVE_INFINITY
         val multiSnap = synchronized(multiLock) { multiList.toList() }
@@ -1074,7 +1072,20 @@ object TowersRepo {
                 best = t
             }
         }
-        best
+        return best
+    }
+
+    suspend fun nearest(lat: Double, lng: Double, operatorFilter: Int = 0, context: Context? = null): Tower? = withContext(Dispatchers.IO) {
+        loadMulti()
+        coroutineScope {
+            val j1 = async { withTimeoutOrNull(4_000L) { runCatching { fetchPmTilesBounds(lat - 0.18, lng - 0.18, lat + 0.18, lng + 0.18, force = false) } } }
+            val j2 = async { withTimeoutOrNull(3_000L) { if (context != null) runCatching { scanLiveModemTowers(context) } } }
+            val j3 = async { withTimeoutOrNull(4_000L) { runCatching { fetchOsmTile(lat, lng, force = false) } } }
+            val j4 = async { withTimeoutOrNull(3_500L) { runCatching { fetchOpenCellIdArea(lat, lng, force = false) } } }
+            val j5 = async { withTimeoutOrNull(3_500L) { runCatching { fetchWikidataTowers(lat, lng, force = false) } } }
+            j1.await(); j2.await(); j3.await(); j4.await(); j5.await()
+        }
+        findNearestFromLocal(lat, lng, operatorFilter)
     }
 }
 
@@ -1172,9 +1183,21 @@ object OsmNamesRepo {
         val list = mutableListOf<NamedPlace>()
         grid.clear()
         majorList.clear()
-        // 1. Load compressed offline Saudi Arabic gazetteer (10,600+ GeoNames SA + curated desert places)
+        // 1. Load curated iconic Saudi desert landmarks FIRST (highest-priority wadis, sha'ibs, nafuds, jibals, fayads)
         FileStore.appContext?.let { ctx ->
-            var loadedGz = false
+            runCatching {
+                val raw = ctx.assets.open("saudi_desert_names.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val p = NamedPlace.fromJson(arr.getJSONObject(i))
+                    val k = "${p.name}|${"%.2f".format(Locale.US, p.lat)}|${"%.2f".format(Locale.US, p.lng)}"
+                    if (seen.add(k)) {
+                        list.add(p)
+                        indexPlace(p)
+                    }
+                }
+            }
+            // 2. Merge full compressed offline Saudi Arabic gazetteer (10,600+ GeoNames SA desert places)
             runCatching {
                 GZIPInputStream(ctx.assets.open("saudi_gazetteer.tsv.gz")).bufferedReader(Charsets.UTF_8).useLines { lines ->
                     lines.forEach { line ->
@@ -1184,27 +1207,11 @@ object OsmNamesRepo {
                             val lo = c[3].toDoubleOrNull() ?: return@forEach
                             val r = c[4].toIntOrNull() ?: 4
                             val p = NamedPlace(c[0], c[1], la, lo, r)
-                            val k = "${p.name}|${"%.1f".format(Locale.US, p.lat)}|${"%.1f".format(Locale.US, p.lng)}"
+                            val k = "${p.name}|${"%.2f".format(Locale.US, p.lat)}|${"%.2f".format(Locale.US, p.lng)}"
                             if (seen.add(k)) {
                                 list.add(p)
                                 indexPlace(p)
                             }
-                        }
-                    }
-                }
-                loadedGz = list.isNotEmpty()
-            }
-            // Fallback to JSON if gzipped asset unavailable
-            if (!loadedGz) {
-                runCatching {
-                    val raw = ctx.assets.open("saudi_desert_names.json").bufferedReader().use { it.readText() }
-                    val arr = JSONArray(raw)
-                    for (i in 0 until arr.length()) {
-                        val p = NamedPlace.fromJson(arr.getJSONObject(i))
-                        val k = "${p.name}|${"%.1f".format(Locale.US, p.lat)}|${"%.1f".format(Locale.US, p.lng)}"
-                        if (seen.add(k)) {
-                            list.add(p)
-                            indexPlace(p)
                         }
                     }
                 }
@@ -1315,10 +1322,10 @@ object OsmNamesRepo {
     ): List<NamedPlace> = withContext(Dispatchers.IO) {
         load()
         val maxRank = when {
-            zoom < 6.0 -> 1
-            zoom < 7.6 -> 2
-            zoom < 9.2 -> 3
-            zoom < 10.8 -> 4
+            zoom < 5.2 -> 1
+            zoom < 6.5 -> 2
+            zoom < 8.0 -> 3
+            zoom < 9.4 -> 4
             else -> 5
         }
         val cy = (s + n) / 2.0
@@ -1971,30 +1978,208 @@ object SmartIdentify {
     }
 }
 
-/** Road speed limit & Saher camera lookup via Overpass */
+/**
+ * High-precision Road Speed Limit & Saher camera lookup via Overpass.
+ * Matches the EXACT road segment the car is driving on using perpendicular distance,
+ * travel heading alignment, one-way carriageway direction, road-class consistency
+ * (prevents nearby 60 km/h frontage/service roads from overriding 80/100/120 km/h arteries),
+ * directional maxspeed:forward/backward tags, and accurate Saudi statutory defaults.
+ */
 object SpeedLookup {
-    data class SpeedData(val limit: Int?, val cameras: List<Pair<Double, Double>>)
+    data class SpeedData(val limit: Int?, val cameras: List<Pair<Double, Double>>, val roadName: String = "")
 
-    suspend fun query(lat: Double, lng: Double): SpeedData? = withContext(Dispatchers.IO) {
-        val q = "[out:json][timeout:15];(" +
-            """way(around:30,$lat,$lng)["highway"]["maxspeed"];""" +
+    private val fastClient: OkHttpClient by lazy {
+        HttpShared.client.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val DRIVABLE_HIGHWAYS = setOf(
+        "motorway", "motorway_link", "trunk", "trunk_link",
+        "primary", "primary_link", "secondary", "secondary_link",
+        "tertiary", "tertiary_link", "unclassified", "residential",
+        "living_street", "service"
+    )
+
+    private fun angleDiffDeg(a: Double, b: Double): Double {
+        val d = abs(((a - b) % 360.0 + 540.0) % 360.0 - 180.0)
+        return d
+    }
+
+    private fun parseSpeedVal(raw: String?): Int? {
+        if (raw.isNullOrBlank()) return null
+        val s = raw.trim().lowercase(Locale.US)
+        when (s) {
+            "sa:motorway", "motorway" -> return 120
+            "sa:rural", "rural" -> return 100
+            "sa:urban", "urban" -> return 80
+            "none", "signals", "variable" -> return null
+        }
+        val n = Regex("\\d+").find(s)?.value?.toIntOrNull() ?: return null
+        val kmh = if ("mph" in s) (n * 1.609).roundToInt() else n
+        return kmh.takeIf { it in 20..160 }
+    }
+
+    private fun saudiDefaultLimit(highway: String, tags: JSONObject): Int? {
+        val lanes = tags.optString("lanes").toIntOrNull() ?: 0
+        val oneway = tags.optString("oneway").lowercase(Locale.US)
+        val isDual = oneway == "yes" || oneway == "1" || tags.optString("dual_carriageway") == "yes"
+        return when (highway) {
+            "motorway" -> 120
+            "motorway_link" -> 80
+            "trunk" -> if (isDual || lanes >= 3) 100 else 90
+            "trunk_link" -> 70
+            "primary" -> if (lanes >= 4 && isDual) 90 else 80
+            "primary_link" -> 60
+            "secondary" -> if (lanes >= 3 && isDual) 80 else 70
+            "secondary_link" -> 60
+            "tertiary", "tertiary_link", "unclassified" -> 60
+            "residential" -> 50
+            "living_street", "service" -> 30
+            else -> null
+        }
+    }
+
+    private fun postOverpassFast(query: String): JSONObject? {
+        val endpoints = listOf(
+            "https://overpass-api.de/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter",
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
+        )
+        for (ep in endpoints) {
+            val body = FormBody.Builder().add("data", query).build()
+            val req = Request.Builder().url(ep).post(body).header("User-Agent", HttpShared.USER_AGENT).build()
+            val json = runCatching {
+                fastClient.newCall(req).execute().use { r ->
+                    if (r.isSuccessful) r.body?.string()?.let { JSONObject(it) } else null
+                }
+            }.getOrNull()
+            if (json != null) return json
+        }
+        return null
+    }
+
+    suspend fun query(
+        lat: Double,
+        lng: Double,
+        headingDeg: Double? = null,
+        speedKmh: Int = 0
+    ): SpeedData? = withContext(Dispatchers.IO) {
+        val q = "[out:json][timeout:10];(" +
+            """way(around:45,$lat,$lng)["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service)$"];""" +
             """node(around:1500,$lat,$lng)["highway"="speed_camera"];""" +
-            ");out center tags 40;"
-        val data = httpPostOverpass(q) ?: return@withContext null
+            ");out body geom;"
+        val data = postOverpassFast(q) ?: return@withContext null
         val els = data.optJSONArray("elements") ?: return@withContext SpeedData(null, emptyList())
-        var limit: Int? = null
+
         val cams = mutableListOf<Pair<Double, Double>>()
+        val hasHeading = headingDeg != null && headingDeg in 0.0..360.0 && speedKmh >= 10
+
+        var bestScore = Double.POSITIVE_INFINITY
+        var bestLimit: Int? = null
+        var bestRoadName = ""
+
         for (i in 0 until els.length()) {
             val m = els.getJSONObject(i)
+            val type = m.optString("type")
             val tags = m.optJSONObject("tags") ?: continue
-            if (m.optString("type") == "node" && tags.optString("highway") == "speed_camera") {
+
+            if (type == "node" && tags.optString("highway") == "speed_camera") {
                 cams.add(m.getDouble("lat") to m.getDouble("lon"))
-            } else if (tags.has("maxspeed") && limit == null) {
-                val s = tags.optString("maxspeed")
-                val n = Regex("^\\d+").find(s)?.value?.toIntOrNull()
-                if (n != null) limit = if ("mph" in s) (n * 1.609).roundToInt() else n
+                continue
+            }
+            if (type != "way") continue
+            val hw = tags.optString("highway").lowercase(Locale.US)
+            if (hw !in DRIVABLE_HIGHWAYS) continue
+
+            val geom = m.optJSONArray("geometry") ?: continue
+            if (geom.length() < 2) continue
+
+            // Find exact closest segment along this road way & its bearing
+            var minDistM = Double.POSITIVE_INFINITY
+            var segBearing = 0.0
+            for (k in 0 until geom.length() - 1) {
+                val p1 = geom.getJSONObject(k)
+                val p2 = geom.getJSONObject(k + 1)
+                val a = p1.getDouble("lat") to p1.getDouble("lon")
+                val b = p2.getDouble("lat") to p2.getDouble("lon")
+                val d = GeoMath.segDist(lat, lng, a, b)
+                if (d < minDistM) {
+                    minDistM = d
+                    segBearing = GeoMath.bearing(a.first, a.second, b.first, b.second)
+                }
+            }
+            if (minDistM > 48.0) continue
+
+            val oneway = tags.optString("oneway").lowercase(Locale.US)
+            val isImplicitOneway = hw == "motorway" || hw == "motorway_link"
+            val isFwdOneway = oneway == "yes" || oneway == "1" || (isImplicitOneway && oneway != "no" && oneway != "-1")
+            val isRevOneway = oneway == "-1"
+
+            var score = minDistM
+            var travelingForward = true
+
+            if (hasHeading && headingDeg != null) {
+                val fwdDiff = angleDiffDeg(headingDeg, segBearing)
+                val revDiff = angleDiffDeg(headingDeg, (segBearing + 180.0) % 360.0)
+                travelingForward = fwdDiff <= revDiff
+
+                when {
+                    isFwdOneway -> {
+                        // Strongly reject opposite-direction divided carriageway
+                        score += when {
+                            fwdDiff <= 25.0 -> -6.0
+                            fwdDiff <= 45.0 -> 4.0
+                            fwdDiff <= 95.0 -> 38.0
+                            else -> 80.0
+                        }
+                    }
+                    isRevOneway -> {
+                        score += when {
+                            revDiff <= 25.0 -> -6.0
+                            revDiff <= 45.0 -> 4.0
+                            revDiff <= 95.0 -> 38.0
+                            else -> 80.0
+                        }
+                    }
+                    else -> {
+                        val bestAlign = minOf(fwdDiff, revDiff)
+                        // Strongly reject perpendicular cross-streets
+                        score += when {
+                            bestAlign <= 25.0 -> -5.0
+                            bestAlign <= 45.0 -> 4.0
+                            bestAlign <= 65.0 -> 24.0
+                            else -> 50.0
+                        }
+                    }
+                }
+            }
+
+            // Road-hierarchy consistency: prevent adjacent 60 km/h service/frontage roads from overriding 80/100/120 arteries
+            val isMainArtery = hw in setOf("motorway", "trunk", "primary", "secondary")
+            val isSideOrService = hw in setOf("service", "living_street", "residential")
+            if (speedKmh >= 62 && isSideOrService) score += 34.0
+            else if (speedKmh >= 78 && hw in setOf("tertiary", "unclassified")) score += 16.0
+            else if (speedKmh >= 50 && isMainArtery && minDistM <= 24.0) score -= 5.0
+
+            // Resolve directional maxspeed first, then general maxspeed, then accurate Saudi statutory default
+            val dirTag = if (travelingForward) "maxspeed:forward" else "maxspeed:backward"
+            val parsedLimit = parseSpeedVal(tags.optString(dirTag))
+                ?: parseSpeedVal(tags.optString("maxspeed"))
+                ?: parseSpeedVal(tags.optString("maxspeed:advisory"))
+                ?: parseSpeedVal(tags.optString("maxspeed:variable"))
+                ?: saudiDefaultLimit(hw, tags)
+
+            // Slight tie-break bonus if the road has an explicit OSM maxspeed tag on a matching road
+            if (tags.has("maxspeed") || tags.has(dirTag)) score -= 2.5
+
+            if (parsedLimit != null && score < bestScore) {
+                bestScore = score
+                bestLimit = parsedLimit
+                bestRoadName = tags.optString("name:ar").ifBlank { tags.optString("name") }
             }
         }
-        SpeedData(limit, cams)
+        SpeedData(bestLimit, cams, bestRoadName)
     }
 }

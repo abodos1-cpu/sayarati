@@ -135,15 +135,22 @@ private fun isReleaseNewer(tag: String): Boolean {
 
 private val updateHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
         .followRedirects(false)
         .build()
 }
 
-private suspend fun fetchLatestRelease(repoSlug: String): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
+@Volatile private var cachedReleaseSlug: String = ""
+@Volatile private var cachedReleaseAt: Long = 0L
+@Volatile private var cachedReleaseInfo: ReleaseInfo? = null
+
+private suspend fun fetchLatestRelease(repoSlug: String, forceRefresh: Boolean = false): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
     if (!REPO_SLUG_REGEX.matches(repoSlug)) {
         return@withContext Result.failure(IllegalArgumentException("صيغة المستودع غير صحيحة"))
+    }
+    if (!forceRefresh && repoSlug == cachedReleaseSlug && System.currentTimeMillis() - cachedReleaseAt < 120_000L) {
+        cachedReleaseInfo?.let { return@withContext Result.success(it) }
     }
     try {
         val req = Request.Builder()
@@ -184,16 +191,18 @@ private suspend fun fetchLatestRelease(repoSlug: String): Result<ReleaseInfo> = 
                         directUrl = "https://github.com/$repoSlug/releases/latest/download/sayarati-latest.apk"
                     }
 
-                    Result.success(
-                        ReleaseInfo(
-                            tag = tag,
-                            title = title,
-                            notes = notes,
-                            htmlUrl = htmlUrl,
-                            directDownloadUrl = directUrl,
-                            hasNewer = isReleaseNewer(tag)
-                        )
+                    val info = ReleaseInfo(
+                        tag = tag,
+                        title = title,
+                        notes = notes,
+                        htmlUrl = htmlUrl,
+                        directDownloadUrl = directUrl,
+                        hasNewer = isReleaseNewer(tag)
                     )
+                    cachedReleaseSlug = repoSlug
+                    cachedReleaseAt = System.currentTimeMillis()
+                    cachedReleaseInfo = info
+                    Result.success(info)
                 }
                 404 -> Result.failure(IllegalStateException("لا يوجد إصدار منشور بعد، أو المستودع خاص (استخدم زر التحميل بالأسفل)."))
                 else -> Result.failure(IllegalStateException("تعذّر التحقق الآن (رمز ${resp.code}). يمكنك التحميل مباشرة."))
@@ -304,7 +313,7 @@ fun AppUpdateSheetContent() {
 
     val normalizedRepo = remember(repoInput) { normalizeRepoInput(repoInput) }
 
-    fun runCheck(slug: String) {
+    fun runCheck(slug: String, forceRefresh: Boolean = false) {
         checkPlayStoreUpdate()
         if (slug.isBlank()) {
             checkState = UpdateCheckState.Idle
@@ -314,7 +323,7 @@ fun AppUpdateSheetContent() {
         repoInput = slug
         checkState = UpdateCheckState.Checking
         scope.launch {
-            val res = fetchLatestRelease(slug)
+            val res = fetchLatestRelease(slug, forceRefresh = forceRefresh)
             checkState = res.fold(
                 onSuccess = { UpdateCheckState.Ready(it) },
                 onFailure = { UpdateCheckState.Error(it.message ?: "تعذّر التحقق من التحديث.") }
@@ -609,7 +618,7 @@ fun AppUpdateSheetContent() {
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedButton(
-                onClick = { runCheck(normalizedRepo) },
+                onClick = { runCheck(normalizedRepo, forceRefresh = true) },
                 enabled = checkState !is UpdateCheckState.Checking,
                 border = BorderStroke(1.dp, SayBlue.copy(alpha = 0.7f)),
                 shape = RoundedCornerShape(14.dp),

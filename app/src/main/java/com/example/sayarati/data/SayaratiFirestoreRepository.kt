@@ -204,6 +204,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
     )
 
     private val auth = Firebase.auth
+    private val carDocKnownExists = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
@@ -340,19 +341,38 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                 "motionAlertAt" to motionAlertAt.coerceAtLeast(0L),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            // Fast single-round-trip path: try update() directly; only set() if doc doesn't exist yet
-            try {
-                ref.update(updateFields).await()
-            } catch (e: FirebaseFirestoreException) {
-                if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
-                    val createFields = HashMap<String, Any>(updateFields).apply {
-                        put("userId", uid)
-                        put("createdAt", FieldValue.serverTimestamp())
+            val createFields = HashMap<String, Any>(updateFields).apply {
+                put("userId", uid)
+                put("createdAt", FieldValue.serverTimestamp())
+            }
+            val cacheKey = "$uid/$safeId"
+            if (carDocKnownExists.contains(cacheKey)) {
+                try {
+                    ref.update(updateFields).await()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.NOT_FOUND ||
+                        e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                    ) {
+                        carDocKnownExists.remove(cacheKey)
+                        val exists = runCatching { ref.get().await().exists() }.getOrDefault(false)
+                        if (exists) {
+                            ref.update(updateFields).await()
+                        } else {
+                            ref.set(createFields).await()
+                        }
+                        carDocKnownExists.add(cacheKey)
+                    } else {
+                        throw e
                     }
-                    ref.set(createFields).await()
-                } else {
-                    throw e
                 }
+            } else {
+                val exists = runCatching { ref.get().await().exists() }.getOrDefault(false)
+                if (exists) {
+                    ref.update(updateFields).await()
+                } else {
+                    ref.set(createFields).await()
+                }
+                carDocKnownExists.add(cacheKey)
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -381,7 +401,8 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
             val safeLng = lng.coerceIn(-180.0, 180.0)
             val ref = db.collection("users").document(uid).collection("pins").document(safeId)
             docPath = ref.path
-            try {
+            val snap = ref.get().await()
+            if (snap.exists()) {
                 ref.update(
                     mapOf(
                         "name" to safeName,
@@ -391,23 +412,19 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
-            } catch (e: FirebaseFirestoreException) {
-                if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
-                    ref.set(
-                        mapOf(
-                            "userId" to uid,
-                            "name" to safeName,
-                            "icon" to safeIcon,
-                            "lat" to safeLat,
-                            "lng" to safeLng,
-                            "recordedAt" to recordedAt.coerceAtLeast(0L),
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                } else {
-                    throw e
-                }
+            } else {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "name" to safeName,
+                        "icon" to safeIcon,
+                        "lat" to safeLat,
+                        "lng" to safeLng,
+                        "recordedAt" to recordedAt.coerceAtLeast(0L),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -521,16 +538,27 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
             val safeId = sanitizeId(pointId)
             val ref = db.collection("users").document(uid).collection("trail").document(safeId)
             docPath = ref.path
-            ref.set(
-                mapOf(
-                    "userId" to uid,
-                    "lat" to lat.coerceIn(-90.0, 90.0),
-                    "lng" to lng.coerceIn(-180.0, 180.0),
-                    "spd" to spd.coerceIn(0, 400).toLong(),
-                    "recordedAt" to recordedAt.coerceAtLeast(0L),
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            try {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "lat" to lat.coerceIn(-90.0, 90.0),
+                        "lng" to lng.coerceIn(-180.0, 180.0),
+                        "spd" to spd.coerceIn(0, 400).toLong(),
+                        "recordedAt" to recordedAt.coerceAtLeast(0L),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } catch (e: FirebaseFirestoreException) {
+                // Trail points are immutable (allow update: if false); if already uploaded, treat as synced!
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                    e.code == FirebaseFirestoreException.Code.ALREADY_EXISTS
+                ) {
+                    val alreadySynced = runCatching { ref.get().await().exists() }.getOrDefault(false)
+                    if (alreadySynced) return Result.success(Unit)
+                }
+                throw e
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -1,9 +1,12 @@
 package com.example.sayarati.data
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
@@ -12,6 +15,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 data class Palette(
     val land: String,
@@ -61,19 +66,33 @@ data class MapConfigState(
     val offlineUrl: String get() = MapStyleEngine.BASE_URL
     val isDarkBase: Boolean
         get() = nightDim || (baseId == "theme" && themeId == "night") ||
-            baseId in setOf("google_hybrid", "google_sat", "esrimax", "esri", "clarity", "eox", "nasa", "nasamodis", "nasa_veg", "maptiler", "hybrid", "sentinel")
+            baseId in setOf("google_hybrid", "google_sat", "esrimax", "esri", "clarity", "carto_dark", "eox", "nasa", "nasamodis", "nasa_veg", "maptiler", "hybrid", "sentinel")
 }
 
 object MapStyleEngine {
     const val BASE_URL = "https://tiles.openfreemap.org/styles/liberty"
     private const val GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf"
+    private const val LIBERTY_CACHE_FILE = "style_liberty_raw.json"
+    private const val LIBERTY_REFRESH_MS = 24L * 3600L * 1000L
 
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val fastHttpClient by lazy {
+        HttpShared.client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
+
+    @Volatile private var libertyMemoryJson: String? = null
+    @Volatile private var libertyRefreshedAt: Long = 0L
     @Volatile private var cachedRadarPath: String? = null
     @Volatile private var cachedRadarAt: Long = 0L
+    private val resolvedStyleCache = ConcurrentHashMap<String, String>()
 
+    /** Clean, deduplicated catalog of 7 distinct high-craft themes */
     val themes = listOf(
         SayTheme(
-            "sahara", "ثيم الصحراء (البر)",
+            "sahara", "ثيم الصحراء 3D",
             Palette("#F2E5C9", "#72B4D4", "#A9CF92", "#B9DAA4", "#E4C796", "#D9C8AC", "#FFFDF6", "#EAB354", "#B59564", "#111827", "#FFFFFF"),
             relief = true, wadi = "#1E88E5", peaks = true
         ),
@@ -88,61 +107,59 @@ object MapStyleEngine {
             relief = true, wadi = "#2B8CBE", peaks = true
         ),
         SayTheme(
-            "desert", "صحراء سعودية",
-            Palette("#F5F2EB", "#8FC1D4", "#CFD6A8", "#DDE3BF", "#E6D5B8", "#D9CDB5", "#FFFFFF", "#F2C879", "#C9B58E", "#3E2F1C", "#FFFFFF"),
-            relief = true, wadi = "#4DB8D1", peaks = true
-        ),
-        SayTheme(
-            "sand", "رمال",
-            Palette("#F3E6C8", "#8FC1D4", "#B9C98C", "#CFDBA4", "#EAD7A5", "#E2CFA3", "#FFF9EA", "#F6C26B", "#C9A66B", "#5B3A1A", "#FFF3D6")
-        ),
-        SayTheme(
-            "night", "ليلي",
-            Palette("#111A24", "#0B3954", "#14301F", "#173524", "#2A2A22", "#1C2733", "#3B4A5A", "#5B7089", "#1B2530", "#E5E7EB", "#0F1720")
-        ),
-        SayTheme(
-            "oasis", "واحة",
-            Palette("#EAF2DF", "#7BB8D6", "#6FAF6A", "#A8D08D", "#E6DDB5", "#D9E4C8", "#FFFFFF", "#F4D77B", "#BFCFA6", "#1F3D1F", "#F4FAEC")
-        ),
-        SayTheme(
-            "topo", "طبوغرافي",
+            "topo", "طبوغرافي جبلي",
             Palette("#E9E1CF", "#9CC3D5", "#A9B98B", "#C5CFA1", "#E0CF9F", "#D8CDB4", "#F7EBD2", "#E3A857", "#B07A3A", "#4A3B2A", "#F3EBDA"),
-            relief = true, peaks = true
+            relief = true, wadi = "#0284C7", peaks = true
         ),
         SayTheme(
-            "osmand", "بر وجبال",
-            Palette("#F4F1E8", "#8DB9E0", "#C8D7A8", "#D9E4B8", "#EFE3C0", "#E0D8C8", "#FFFFFF", "#F2D16B", "#BDB39A", "#3B2F6B", "#FFFFFF"),
-            relief = true, peaks = true
+            "oasis", "واحة وربيع",
+            Palette("#EAF2DF", "#7BB8D6", "#6FAF6A", "#A8D08D", "#E6DDB5", "#D9E4C8", "#FFFFFF", "#F4D77B", "#BFCFA6", "#1F3D1F", "#F4FAEC"),
+            wadi = "#0EA5E9"
         ),
         SayTheme(
-            "relief", "تضاريس",
-            Palette("#EFE9DA", "#8DB9E0", "#C3D3A0", "#D5E0B2", "#EADDB4", "#DDD3BE", "#FFFFFF", "#EFC96A", "#B8AC90", "#3A2B5C", "#FFFFFF"),
-            relief = true
-        ),
-        SayTheme(
-            "bar", "البر والمسميات",
-            Palette("#EFE9DA", "#8DB9E0", "#C3D3A0", "#D5E0B2", "#EADDB4", "#DDD3BE", "#FFFFFF", "#EFC96A", "#B8AC90", "#3A2B5C", "#FFFFFF"),
-            relief = true, wadi = "#2B8CBE", peaks = true
-        ),
-        SayTheme(
-            "clear", "طريق واضح",
+            "clear", "طريق واضح (مدن)",
             Palette("#F4F4EE", "#5BA3E0", "#9BCB7A", "#BFE0A0", "#F0E2A8", "#E4E0D6", "#FFFFFF", "#FFB300", "#7A6A3A", "#000000", "#FFFFFF")
+        ),
+        SayTheme(
+            "night", "ليلي تكتيكي",
+            Palette("#0F1722", "#0B3954", "#14301F", "#173524", "#262822", "#1B2634", "#475569", "#60A5FA", "#1E293B", "#F1F5F9", "#090F17")
         )
     )
 
+    /** Clean, zero-duplicate catalog of distinct high-value satellite, street, terrain & tactical base maps */
     val builtinBaseMaps = listOf(
         BaseMapDef("google_hybrid", "ستلايت فائق الدقة + أسماء عربية", "أعلى دقة (زوم 20) مع شوارع ومسميات بالعربي", maxzoom = 20),
-        BaseMapDef("google_sat", "ستلايت فائق الدقة (صافي)", "أقمار صناعية عالية الدقة جداً (زوم 20)", maxzoom = 20),
-        BaseMapDef("esrimax", "ستلايت Esri أقصى دقة + أسماء", "صور Maxar عالية الوضوح مع أسماء البر", maxzoom = 19),
-        BaseMapDef("clarity", "ستلايت Clarity (أوضح أرشيف)", "صور نقية بدون غيوم للبر والصحراء", maxzoom = 18),
-        BaseMapDef("google_terrain", "تضاريس وجبال عربية", "جبال ومرتفعات وخطوط كنتور بالعربي", maxzoom = 17),
-        BaseMapDef("esri_topo", "طوبوغرافي Esri الشامل", "تضاريس ووديان وطرق دقيقة", maxzoom = 19),
-        BaseMapDef("opentopo", "طبوغرافي بخطوط كنتور", "خطوط الارتفاعات للرحلات الجبلية", maxzoom = 17),
-        BaseMapDef("eox", "سنتينل-2 الصافي (كشف الربيع)", "تجميع سنوي صافي لإظهار الغطاء الأخضر", maxzoom = 14),
-        BaseMapDef("nasa_veg", "كشف الربيع والمياه (ناسا VIIRS)", "يبرز الغطاء النباتي بالأخضر والمياه بالأزرق", maxzoom = 9),
-        BaseMapDef("nasa", "ناسا آخر يوم (NOAA-21)", "تحديث يومي لمتابعة السيول والسحب والربيع", maxzoom = 9),
-        BaseMapDef("nasamodis", "ناسا آخر يوم (NOAA-20)", "قمر صناعي يومي بديل لمتابعة الطقس والأرض", maxzoom = 9)
+        BaseMapDef("google_sat", "ستلايت فائق الدقة (صافي)", "أقمار صناعية عالية الدقة بدون كتابات (زوم 20)", maxzoom = 20),
+        BaseMapDef("google_road", "خريطة الشوارع العربية (واضحة جداً)", "شوارع وأحياء ومعالم بالعربي بخط واضح للقيادة", maxzoom = 20),
+        BaseMapDef("clarity", "ستلايت Maxar Clarity (أوضح أرشيف)", "أرشيف صور فضائية بديل نقي بدون غيوم للصحراء", maxzoom = 18),
+        BaseMapDef("google_terrain", "تضاريس وجبال عربية", "جبال ومرتفعات وخطوط كنتور مع أسماء عربية", maxzoom = 17),
+        BaseMapDef("opentopo", "طبوغرافي بخطوط كنتور", "خطوط الارتفاعات التفصيلية للرحلات الجبلية والأودية", maxzoom = 17),
+        BaseMapDef("carto_voyager", "خريطة فويجر الحديثة", "تصميم عصري مريح للعين للقيادة النهارية والسفر", maxzoom = 19),
+        BaseMapDef("carto_dark", "خريطة ليلية تكتيكية (Carto Dark)", "خريطة ليلية داكنة فائقة الوضوح لشاشة السيارة", maxzoom = 19),
+        BaseMapDef("eox", "سنتينل-2 الصافي (كشف الربيع)", "تجميع سنوي صافي لإظهار الغطاء الأخضر والفياض", maxzoom = 14),
+        BaseMapDef("nasa_veg", "كشف الربيع والمياه (ناسا VIIRS)", "يبرز الغطاء النباتي بالأخضر والسيول والمياه بالأزرق", maxzoom = 9),
+        BaseMapDef("nasa", "ناسا مباشر يومي (السيول والسحب)", "تحديث قمر صناعي يومي لمتابعة السيول والسحب والربيع", maxzoom = 9)
     )
+
+    private fun normalizeThemeId(id: String): String = when (id) {
+        "desert", "sand", "bar", "relief" -> "sahara"
+        "osmand" -> "topo"
+        else -> if (themes.any { it.id == id }) id else "sahara"
+    }
+
+    private fun normalizeBaseId(id: String): String = when (id) {
+        "nasamodis" -> "nasa"
+        "esrimax", "esri" -> "clarity"
+        "esri_topo" -> "google_terrain"
+        else -> id
+    }
+
+    /** Pre-warms the OpenFreeMap base vector style on disk & memory so theme/map switches take 0ms. */
+    fun prewarmAsync() {
+        bgScope.launch {
+            loadLibertyRaw(allowBackgroundRefresh = true)
+        }
+    }
 
     private val _config = MutableStateFlow(loadInitial())
     val config: StateFlow<MapConfigState> = _config.asStateFlow()
@@ -150,8 +167,8 @@ object MapStyleEngine {
     private fun loadInitial(): MapConfigState {
         return runCatching {
             MapConfigState(
-                themeId = AppPrefs.mapTheme,
-                baseId = AppPrefs.mapBase,
+                themeId = normalizeThemeId(AppPrefs.mapTheme),
+                baseId = normalizeBaseId(AppPrefs.mapBase),
                 overlays = AppPrefs.mapOverlays,
                 customMaps = loadCustomMaps()
             )
@@ -205,17 +222,17 @@ object MapStyleEngine {
     }
 
     fun setTheme(id: String) {
+        val normId = normalizeThemeId(id)
         val cur = _config.value
-        val nextOverlays = when (id) {
-            "sahara", "rahal", "kashta" -> cur.overlays + setOf("names", "tracks", "relief")
-            "bar" -> cur.overlays + "names"
+        val nextOverlays = when (normId) {
+            "sahara", "rahal", "kashta", "topo" -> cur.overlays + setOf("names", "tracks", "relief")
             else -> cur.overlays
         }
-        AppPrefs.mapTheme = id
-        if (id != "night") AppPrefs.dayMapTheme = id
+        AppPrefs.mapTheme = normId
+        if (normId != "night") AppPrefs.dayMapTheme = normId
         AppPrefs.mapBase = "theme"
         AppPrefs.mapOverlays = nextOverlays
-        _config.value = cur.copy(themeId = id, baseId = "theme", overlays = nextOverlays)
+        _config.value = cur.copy(themeId = normId, baseId = "theme", overlays = nextOverlays)
     }
 
     /** Automatically applies night theme or night raster eye-comfort dimming without losing the user's daytime theme. */
@@ -264,30 +281,59 @@ object MapStyleEngine {
         _config.value = cur.copy(customMaps = nextCustom, baseId = nextBase)
     }
 
-    suspend fun resolveStyle(cfg: MapConfigState = _config.value): String = withContext(Dispatchers.IO) {
-        if (cfg.baseId == "theme") {
-            buildThemeStyle(cfg.themeId, cfg.styleOpts)
-        } else {
-            val base = buildBaseStyle(cfg.baseId, labels = !cfg.has("nolabels"), nightDim = cfg.nightDim)
-            if ("rain" in cfg.styleOpts && base.trimStart().startsWith("{")) {
-                runCatching {
-                    val st = JSONObject(base)
-                    addRainRadar(st)
-                    st.toString()
-                }.getOrDefault(base)
-            } else base
+    suspend fun resolveStyle(cfg: MapConfigState = _config.value): String {
+        val key = cfg.styleKey
+        // Instant 0ms memory-cache hit for non-radar styles
+        if ("rain" !in cfg.styleOpts) {
+            resolvedStyleCache[key]?.let { return it }
+        }
+        return withContext(Dispatchers.IO) {
+            val result = if (cfg.baseId == "theme") {
+                buildThemeStyle(normalizeThemeId(cfg.themeId), cfg.styleOpts)
+            } else {
+                val base = buildBaseStyle(normalizeBaseId(cfg.baseId), labels = !cfg.has("nolabels"), nightDim = cfg.nightDim)
+                if ("rain" in cfg.styleOpts && base.trimStart().startsWith("{")) {
+                    runCatching {
+                        val st = JSONObject(base)
+                        addRainRadar(st)
+                        st.toString()
+                    }.getOrDefault(base)
+                } else base
+            }
+            if ("rain" !in cfg.styleOpts && result.trimStart().startsWith("{")) {
+                resolvedStyleCache[key] = result
+            }
+            result
         }
     }
 
-    /** Returns a MapLibre-compatible style URI for OfflineManager (vector theme or cached satellite file URI). */
+    /** Returns a MapLibre-compatible style URI for OfflineManager (vector theme or cached satellite file URI with Arabic glyphs preserved). */
     fun prepareOfflineStyleUri(includeSatellite: Boolean): String {
         if (!includeSatellite) return BASE_URL
-        val satJson = rasterStyle(
-            "google_hybrid",
-            "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}",
-            "Google Satellite Hybrid",
-            17
-        )
+        val satJson = JSONObject(
+            rasterStyle(
+                "google_hybrid",
+                "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}",
+                "Google Satellite Hybrid",
+                17
+            )
+        ).apply {
+            // Embed a lightweight Arabic glyph-referencing layer so OfflineManager caches Arabic PBF fonts for offline desert names
+            optJSONObject("sources")?.put("say-offline-glyph-seed", JSONObject().apply {
+                put("type", "geojson")
+                put("data", JSONObject().put("type", "FeatureCollection").put("features", JSONArray()))
+            })
+            optJSONArray("layers")?.put(JSONObject().apply {
+                put("id", "say-offline-glyph-seed-layer")
+                put("type", "symbol")
+                put("source", "say-offline-glyph-seed")
+                put("layout", JSONObject().apply {
+                    put("text-field", "وادي شعيب جبل نفود فيضة روضة")
+                    put("text-font", JSONArray().put("Noto Sans Bold").put("Noto Sans Regular"))
+                    put("text-size", 12)
+                })
+            })
+        }.toString()
         val file = FileStore.file("offline_sat_hybrid_style.json")
         runCatching { file.writeText(satJson) }
         return android.net.Uri.fromFile(file).toString()
@@ -295,22 +341,58 @@ object MapStyleEngine {
 
     private fun httpGetString(url: String): String? = runCatching {
         val req = Request.Builder().url(url).header("User-Agent", HttpShared.USER_AGENT).build()
-        HttpShared.client.newCall(req).execute().use { r ->
+        fastHttpClient.newCall(req).execute().use { r ->
             if (r.isSuccessful) r.body?.string() else null
         }
     }.getOrNull()
 
-    private fun loadLibertyRaw(): JSONObject? {
-        val cache = FileStore.file("style_liberty_raw.json")
+    /**
+     * Cache-first loader for OpenFreeMap Liberty base vector style:
+     * 1. Returns instant in-memory copy (<1ms)
+     * 2. Falls back to disk cache (<5ms)
+     * 3. Only hits network synchronously on first-ever cold boot; refreshes stale cache silently in background.
+     */
+    private fun loadLibertyRaw(allowBackgroundRefresh: Boolean = true): JSONObject? {
+        val now = System.currentTimeMillis()
+        val mem = libertyMemoryJson
+        if (!mem.isNullOrBlank()) {
+            if (allowBackgroundRefresh && now - libertyRefreshedAt > LIBERTY_REFRESH_MS) {
+                refreshLibertyInBackground()
+            }
+            return runCatching { JSONObject(mem) }.getOrNull()
+        }
+        val cache = FileStore.file(LIBERTY_CACHE_FILE)
+        if (cache.exists()) {
+            val cachedText = runCatching { cache.readText() }.getOrNull()
+            if (!cachedText.isNullOrBlank()) {
+                libertyMemoryJson = cachedText
+                val ageMs = now - cache.lastModified()
+                if (allowBackgroundRefresh && ageMs > LIBERTY_REFRESH_MS) {
+                    refreshLibertyInBackground()
+                }
+                return runCatching { JSONObject(cachedText) }.getOrNull()
+            }
+        }
         val fresh = httpGetString(BASE_URL)
         if (!fresh.isNullOrBlank()) {
+            libertyMemoryJson = fresh
+            libertyRefreshedAt = now
             runCatching { cache.writeText(fresh) }
             return runCatching { JSONObject(fresh) }.getOrNull()
         }
-        if (cache.exists()) {
-            return runCatching { JSONObject(cache.readText()) }.getOrNull()
-        }
         return null
+    }
+
+    private fun refreshLibertyInBackground() {
+        libertyRefreshedAt = System.currentTimeMillis()
+        bgScope.launch {
+            val fresh = httpGetString(BASE_URL)
+            if (!fresh.isNullOrBlank()) {
+                libertyMemoryJson = fresh
+                resolvedStyleCache.clear()
+                runCatching { FileStore.file(LIBERTY_CACHE_FILE).writeText(fresh) }
+            }
+        }
     }
 
     private fun buildThemeStyle(themeId: String, opts: Set<String>): String {
@@ -323,9 +405,10 @@ object MapStyleEngine {
             val isDesertFlagship = t.id in setOf("sahara", "rahal", "kashta")
             val styled = applyPalette(raw, t.p, borders = "borders" in opts || isDesertFlagship, wadi = t.wadi, peaks = t.peaks)
             if (t.relief || "relief" in opts) addRelief(styled)
-            if ("contours" in opts || isDesertFlagship) {
+            if ("contours" in opts || isDesertFlagship || t.id == "topo") {
                 val op = when {
                     "contours" in opts -> 0.52
+                    t.id == "topo" -> 0.45
                     t.id == "rahal" -> 0.22
                     else -> 0.30
                 }
@@ -333,7 +416,7 @@ object MapStyleEngine {
             }
             if ("rain" in opts) addRainRadar(styled)
             val out = styled.toString()
-            runCatching { cache.writeText(out) }
+            bgScope.launch { runCatching { cache.writeText(out) } }
             return out
         }
         if (cache.exists()) {
@@ -711,15 +794,25 @@ object MapStyleEngine {
                 "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
                 "Google Satellite", 20, nightDim
             )
+            "google_road" -> rasterStyle(
+                "google_road",
+                "https://mt1.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}",
+                "Google Arabic Streets", 20, nightDim
+            )
             "google_terrain" -> rasterStyle(
                 "google_terrain",
                 "https://mt1.google.com/vt/lyrs=p&hl=ar&x={x}&y={y}&z={z}",
                 "Google Terrain", 17, nightDim
             )
-            "esri_topo" -> rasterStyle(
-                "esri_topo",
-                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
-                "Esri World Topo", 19, nightDim
+            "carto_voyager" -> rasterStyle(
+                "carto_voyager",
+                "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+                "© OpenStreetMap, © CARTO", 19, nightDim
+            )
+            "carto_dark" -> rasterStyle(
+                "carto_dark",
+                "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+                "© OpenStreetMap, © CARTO Dark", 19, nightDim = false
             )
             "clarity" -> rasterStyle(
                 "clarity",
@@ -746,10 +839,9 @@ object MapStyleEngine {
             }
             "nasa", "nasamodis" -> {
                 val day = utcDateDaysAgo(2)
-                val layer = if (id == "nasa") "VIIRS_NOAA21_CorrectedReflectance_TrueColor" else "VIIRS_NOAA20_CorrectedReflectance_TrueColor"
                 rasterStyle(
-                    id,
-                    "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/$layer/default/$day/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",
+                    "nasa",
+                    "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA21_CorrectedReflectance_TrueColor/default/$day/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",
                     "NASA GIBS $day", 9, nightDim
                 )
             }
@@ -775,20 +867,15 @@ object MapStyleEngine {
             } else {
                 rasterStyle("eox", "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg", "Sentinel-2 cloudless", 14, nightDim)
             }
-            "esrimax" -> rasterStyle(
-                "esrimax",
-                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-                "Esri, Maxar, Earthstar Geographics", 19, nightDim
-            )
             else -> rasterStyle(
-                "esri",
-                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                "clarity",
+                "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
                 "Esri, Maxar, Earthstar Geographics", 18, nightDim
             )
         }
 
-        // Google Hybrid & Google Terrain already include crisp native Arabic labels
-        if (!labels || id in setOf("opentopo", "google_hybrid", "google_terrain", "esri_topo", "google_sat")) return raw
+        // Maps that already include crisp native labels (or pure satellite) return instantly with zero extra work
+        if (!labels || id in setOf("opentopo", "google_hybrid", "google_road", "google_terrain", "google_sat", "carto_voyager", "carto_dark")) return raw
         if (raw.trimStart().startsWith("{")) return withLabels(raw)
         if (raw.startsWith("http") && (id == "hybrid" || id == "maptiler")) {
             val body = httpGetString(raw)
