@@ -118,6 +118,27 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
       },
       "required": ["uid", "convoyCode", "displayName", "lat", "lng", "spd", "hdg", "status", "statusNote", "recordedAt", "updatedAt"]
+    },
+    "RoadHazard": {
+      "title": "RoadHazard",
+      "description": "Community-shared road & desert hazard marker (bumps, potholes, radars, soft sand, camels, floods, checkpoints) with convoy relay and community confirmation votes",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Creator Firebase Auth UID" },
+        "reporterName": { "type": "string", "description": "Display name of the reporting driver (1..40 chars)" },
+        "type": { "type": "string", "enum": ["bump", "pothole", "radar", "sand", "camel", "flood", "police"], "description": "Road or desert hazard category" },
+        "note": { "type": "string", "description": "Optional short note (0..80 chars)" },
+        "lat": { "type": "number", "description": "Latitude (-90..90)" },
+        "lng": { "type": "number", "description": "Longitude (-180..180)" },
+        "hdg": { "type": "integer", "description": "Travel heading when reported (-1..360)" },
+        "convoyCode": { "type": "string", "description": "Optional 6-char uppercase convoy room code or empty string" },
+        "confirmCount": { "type": "integer", "description": "Number of drivers confirming this hazard still exists (1..100000)" },
+        "goneCount": { "type": "integer", "description": "Number of drivers reporting this hazard is gone (0..100000)" },
+        "recordedAt": { "type": "integer", "description": "Client epoch ms when reported" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "reporterName", "type", "note", "lat", "lng", "hdg", "convoyCode", "confirmCount", "goneCount", "recordedAt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -148,6 +169,10 @@
     "/convoys/{code}/members/{memberUid}": {
       "schema": { "$ref": "#/entities/ConvoyMember" },
       "description": "Live location and status alerts for each member in convoy {code}"
+    },
+    "/road_hazards/{hazardId}": {
+      "schema": { "$ref": "#/entities/RoadHazard" },
+      "description": "Shared community road and desert hazard warnings visible to all signed-in drivers"
     }
   }
 }

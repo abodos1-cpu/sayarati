@@ -3,6 +3,7 @@ package com.example.sayarati.ui.sheets
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,9 @@ import androidx.compose.ui.unit.sp
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.ConvoyMemberDoc
 import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.RoadHazardType
+import com.example.sayarati.ui.components.hazardColor
+import com.example.sayarati.ui.components.hazardIcon
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBlue
 import com.example.sayarati.ui.theme.SayGreen
@@ -285,6 +289,38 @@ fun ConvoySheetContent(
                                     Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+            // 1-Tap Convoy Road Hazard Broadcast (instantly saved on map & voiced to all convoy teammates!)
+            Text("⚠️ بلّغ القافلة عن عائق بالطريق (تنبيه صوتي فوري للجميع)", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RoadHazardType.entries.forEach { type ->
+                    val col = hazardColor(type)
+                    Surface(
+                        onClick = { vm.reportRoadHazard(type, note = noteText) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = col.copy(alpha = 0.22f),
+                        border = BorderStroke(1.2.dp, col),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("convoy_hazard_drop_${type.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(hazardIcon(type), contentDescription = type.label, tint = col, modifier = Modifier.size(18.dp))
+                            Text(type.shortLabel, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Black)
                         }
                     }
                 }

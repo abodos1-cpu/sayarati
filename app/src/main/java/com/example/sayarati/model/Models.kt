@@ -422,6 +422,88 @@ data class IdentifyHit(
     val lng: Double? = null
 )
 
+enum class RoadHazardType(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val voicePhrase: String,
+    val colorHex: String,
+    val isTransient: Boolean = false
+) {
+    BUMP("bump", "مطب قوي", "مطب", "مطب قوي", "#F59E0B"),
+    POTHOLE("pothole", "حفرة / طريق وعر", "حفرة", "حفرة في الطريق", "#EA580C"),
+    RADAR("radar", "رادار / ساهر", "رادار", "رادار ساهر", "#EF4444"),
+    SAND("sand", "تغريز / رمل ناعم", "تغريز", "منطقة تغريز ورمل ناعم", "#CA8A04"),
+    CAMEL("camel", "إبل / حيوانات", "إبل", "انتبه، إبل أو حيوانات على الطريق", "#9333EA", isTransient = true),
+    FLOOD("flood", "سيل / قطع طريق", "سيل", "سيل أو قطع طريق أمامك", "#0284C7", isTransient = true),
+    POLICE("police", "نقطة تفتيش", "تفتيش", "نقطة تفتيش أمامك", "#2563EB", isTransient = true);
+
+    companion object {
+        fun fromId(id: String): RoadHazardType =
+            entries.firstOrNull { it.id == id } ?: BUMP
+    }
+}
+
+data class RoadHazard(
+    val id: String,
+    val userId: String,
+    val reporterName: String,
+    val type: RoadHazardType,
+    val note: String = "",
+    val lat: Double,
+    val lng: Double,
+    val hdg: Int = -1,
+    val convoyCode: String = "",
+    val confirmCount: Int = 1,
+    val goneCount: Int = 0,
+    val recordedAt: Long = System.currentTimeMillis()
+) {
+    /** Hide debunked hazards (gone votes clearly outnumber confirmations) or stale transient hazards (>24h) */
+    fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (goneCount >= confirmCount + 2) return false
+        if (type.isTransient && nowMs - recordedAt > 24L * 3600L * 1000L && confirmCount < 3) return false
+        return true
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("u", userId)
+        put("rn", reporterName)
+        put("t", type.id)
+        put("n", note)
+        put("la", lat)
+        put("lo", lng)
+        put("h", hdg)
+        put("cc", convoyCode)
+        put("cf", confirmCount)
+        put("gn", goneCount)
+        put("at", recordedAt)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): RoadHazard = RoadHazard(
+            id = o.getString("id"),
+            userId = o.optString("u", ""),
+            reporterName = o.optString("rn", "سائق"),
+            type = RoadHazardType.fromId(o.optString("t", "bump")),
+            note = o.optString("n", ""),
+            lat = o.getDouble("la"),
+            lng = o.getDouble("lo"),
+            hdg = o.optInt("h", -1),
+            convoyCode = o.optString("cc", ""),
+            confirmCount = o.optInt("cf", 1),
+            goneCount = o.optInt("gn", 0),
+            recordedAt = o.optLong("at", 0L)
+        )
+    }
+}
+
+data class ActiveHazardWarning(
+    val hazard: RoadHazard,
+    val distanceM: Int,
+    val fromConvoy: Boolean = false
+)
+
 object GeoMath {
     private const val EARTH_RADIUS_M = 6371000.0
 

@@ -42,6 +42,7 @@ import com.example.sayarati.model.MajorPoi
 import com.example.sayarati.model.NamedPlace
 import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Pt
+import com.example.sayarati.model.RoadHazard
 import com.example.sayarati.model.Tower
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -122,8 +123,11 @@ class SayMapController {
     private var currentCarImageKey: String? = null
     private var routePts: List<Pair<Double, Double>>? = null
     private var cachedConvoyPins: List<ConvoyMapPin> = emptyList()
+    private var cachedHazards: List<RoadHazard> = emptyList()
+    private var cachedHazardConvoyCode: String = ""
     private val addedPinImages = mutableSetOf<String>()
     private val addedTowerImages = mutableSetOf<String>()
+    private val addedHazardImages = mutableSetOf<String>()
 
     // 60 FPS smooth marker animators (prevents choppy jumping during navigation)
     private var carAnimator: ValueAnimator? = null
@@ -133,6 +137,8 @@ class SayMapController {
     private var animCarHdg: Double = 0.0
     private var animUserLat: Double? = null
     private var animUserLng: Double? = null
+    private var lastRenderedTilt: Double = 0.0
+    private var lastRenderedBearing: Double = 0.0
     private val linearInterpolator = LinearInterpolator()
 
     fun attach(m: MapLibreMap) {
@@ -149,6 +155,12 @@ class SayMapController {
                 bearing = pos.bearing.toFloat(),
                 tilt = pos.tilt
             )
+            val cfg = AppPrefs.carIcon.value
+            val tiltChanged = kotlin.math.abs(pos.tilt - lastRenderedTilt) >= 1.5
+            val bearChanged = !cfg.rotate && kotlin.math.abs(pos.bearing - lastRenderedBearing) >= 1.5
+            if (tiltChanged || bearChanged) {
+                refreshCarProjection(cfg)
+            }
         }
     }
 
@@ -157,6 +169,7 @@ class SayMapController {
         currentCarImageKey = null
         addedPinImages.clear()
         addedTowerImages.clear()
+        addedHazardImages.clear()
         ensureBaseSourcesAndLayers(s)
         if (altRoutePts.isNotEmpty()) updateAlternativeRoutes(altRoutePts)
         routePts?.let { updateRoute(it) }
@@ -168,6 +181,9 @@ class SayMapController {
         }
         if (cachedConvoyPins.isNotEmpty()) {
             updateConvoyMembers(cachedConvoyPins)
+        }
+        if (cachedHazards.isNotEmpty()) {
+            updateHazards(cachedHazards, cachedHazardConvoyCode)
         }
     }
 
@@ -181,6 +197,7 @@ class SayMapController {
         currentCarImageKey = null
         addedPinImages.clear()
         addedTowerImages.clear()
+        addedHazardImages.clear()
     }
 
     private fun emptyFc(): String = """{"type":"FeatureCollection","features":[]}"""
@@ -444,6 +461,58 @@ class SayMapController {
                 )
             )
         }
+        // 6b. Shared Community & Convoy Road Hazards ("نقاط التحذير على الطريق")
+        if (s.getSource("say-hazards-src") == null) {
+            s.addSource(GeoJsonSource("say-hazards-src", emptyFc()))
+            s.addLayer(
+                CircleLayer("say-hazards-glow", "say-hazards-src").withProperties(
+                    PropertyFactory.circleRadius(
+                        Expression.interpolate(
+                            Expression.linear(), Expression.zoom(),
+                            Expression.stop(7, 8f),
+                            Expression.stop(11, 14f),
+                            Expression.stop(14, 19f),
+                            Expression.stop(17, 24f)
+                        )
+                    ),
+                    PropertyFactory.circleColor(Expression.get("color")),
+                    PropertyFactory.circleOpacity(0.24f)
+                )
+            )
+            s.addLayer(
+                SymbolLayer("say-hazards-layer", "say-hazards-src").withProperties(
+                    PropertyFactory.iconImage(Expression.get("img")),
+                    PropertyFactory.iconSize(
+                        Expression.interpolate(
+                            Expression.linear(), Expression.zoom(),
+                            Expression.stop(7, 0.36f),
+                            Expression.stop(10, 0.48f),
+                            Expression.stop(13, 0.62f),
+                            Expression.stop(16, 0.78f)
+                        )
+                    ),
+                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
+                    PropertyFactory.textField(Expression.get("label")),
+                    PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                    PropertyFactory.textSize(
+                        Expression.interpolate(
+                            Expression.linear(), Expression.zoom(),
+                            Expression.stop(12.5, 0f),
+                            Expression.stop(13.2, 11.5f),
+                            Expression.stop(16, 13.5f)
+                        )
+                    ),
+                    PropertyFactory.textColor("#FFFFFF"),
+                    PropertyFactory.textHaloColor("#0F172A"),
+                    PropertyFactory.textHaloWidth(2.4f),
+                    PropertyFactory.textOffset(arrayOf(0f, 1.85f)),
+                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textOptional(true)
+                )
+            )
+        }
         // 7. Start marker (green dot for BackGuide)
         if (s.getSource("say-start-src") == null) {
             s.addSource(GeoJsonSource("say-start-src", emptyFc()))
@@ -468,14 +537,15 @@ class SayMapController {
                 )
             )
         }
-        // 8b. User GPS live dot (Phone Mode primary marker & Car pre-fix marker)
+        // 8b. User GPS live dot (Phone Mode primary marker & Car pre-fix marker — pitch-aligned to 3D map plane)
         if (s.getSource("say-user-src") == null) {
             s.addSource(GeoJsonSource("say-user-src", emptyFc()))
             s.addLayer(
                 CircleLayer("say-user-halo", "say-user-src").withProperties(
                     PropertyFactory.circleRadius(22f),
                     PropertyFactory.circleColor("#3B82F6"),
-                    PropertyFactory.circleOpacity(0.26f)
+                    PropertyFactory.circleOpacity(0.26f),
+                    PropertyFactory.circlePitchAlignment(Property.CIRCLE_PITCH_ALIGNMENT_MAP)
                 )
             )
             s.addLayer(
@@ -483,7 +553,8 @@ class SayMapController {
                     PropertyFactory.circleRadius(9f),
                     PropertyFactory.circleColor("#2563EB"),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(3.5f)
+                    PropertyFactory.circleStrokeWidth(3.5f),
+                    PropertyFactory.circlePitchAlignment(Property.CIRCLE_PITCH_ALIGNMENT_MAP)
                 )
             )
         }
@@ -519,7 +590,7 @@ class SayMapController {
                 )
             )
         }
-        // 10. Car marker
+        // 10. Car marker (adaptive 3D map-plane pitch & world-bearing rotation)
         if (s.getSource("say-car-src") == null) {
             s.addSource(GeoJsonSource("say-car-src", emptyFc()))
             s.addLayer(
@@ -527,6 +598,8 @@ class SayMapController {
                     PropertyFactory.iconImage(Expression.get("img")),
                     PropertyFactory.iconSize(Expression.get("size")),
                     PropertyFactory.iconRotate(Expression.get("rot")),
+                    PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP),
+                    PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(true)
@@ -714,14 +787,33 @@ class SayMapController {
     }
 
     private fun renderCarAt(lat: Double, lng: Double, hdgDeg: Double, imgKey: String, cfg: CarIconConfig) {
-        val camBearing = map?.cameraPosition?.bearing ?: 0.0
-        val rot = if (cfg.rotate) hdgDeg - camBearing else 0.0
+        val cam = map?.cameraPosition
+        val camBearing = cam?.bearing ?: 0.0
+        val camTilt = (cam?.tilt ?: 0.0).coerceIn(0.0, 65.0)
+        lastRenderedTilt = camTilt
+        lastRenderedBearing = camBearing
+        // With ICON_ROTATION_ALIGNMENT_MAP + ICON_PITCH_ALIGNMENT_MAP, passing world compass heading
+        // lets MapLibre tilt and orient the car smoothly on the 3D road plane at native framerate.
+        val rot = if (cfg.rotate) {
+            ((hdgDeg % 360.0) + 360.0) % 360.0
+        } else {
+            ((camBearing % 360.0) + 360.0) % 360.0
+        }
+        // Gently compensate for 3D perspective foreshortening so the marker stays crisp and bold in 3D view
+        val pitchBoost = 1.0 + (camTilt / 60.0) * 0.34
         val props = JSONObject().apply {
             put("img", imgKey)
-            put("size", 0.36 * cfg.size)
+            put("size", 0.38 * cfg.size * pitchBoost)
             put("rot", rot)
         }
         setGeoJson("say-car-src", pointFc(lat, lng, props))
+    }
+
+    private fun refreshCarProjection(cfg: CarIconConfig = AppPrefs.carIcon.value) {
+        val la = animCarLat ?: carLat ?: return
+        val lo = animCarLng ?: carLng ?: return
+        val imgKey = currentCarImageKey ?: return
+        renderCarAt(la, lo, animCarHdg, imgKey, cfg)
     }
 
     fun updateCar(lat: Double, lng: Double, autoColor: String, hdg: Int = -1, moving: Boolean = true, cfg: CarIconConfig = AppPrefs.carIcon.value) {
@@ -811,6 +903,37 @@ class SayMapController {
             feats.put(pointFeature(p.lat, p.lng, JSONObject().put("img", imgKey).put("name", sanitizeMapLabel(p.name))))
         }
         setGeoJson("say-pins-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
+    }
+
+    fun updateHazards(hazards: List<RoadHazard>, activeConvoyCode: String = "") {
+        cachedHazards = hazards
+        cachedHazardConvoyCode = activeConvoyCode
+        val s = style ?: return
+        if (hazards.isEmpty()) {
+            setGeoJson("say-hazards-src", emptyFc())
+            return
+        }
+        val feats = JSONArray()
+        for (h in hazards) {
+            val isConvoy = activeConvoyCode.isNotEmpty() && h.convoyCode.equals(activeConvoyCode, ignoreCase = true)
+            val imgKey = "haz-${h.type.id}-${if (isConvoy) 1 else 0}"
+            if (addedHazardImages.add(imgKey)) {
+                runCatching { s.addImage(imgKey, MapBitmaps.renderHazard(h.type.id, isConvoy)) }
+            }
+            val labelText = if (isConvoy) "قافلة • ${h.type.shortLabel}" else h.type.shortLabel
+            feats.put(
+                pointFeature(
+                    h.lat,
+                    h.lng,
+                    JSONObject()
+                        .put("id", h.id)
+                        .put("img", imgKey)
+                        .put("color", h.type.colorHex)
+                        .put("label", sanitizeMapLabel(labelText))
+                )
+            )
+        }
+        setGeoJson("say-hazards-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
     }
 
     fun updateTowers(towers: List<Tower>) {

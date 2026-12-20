@@ -50,7 +50,7 @@ data class BaseMapDef(
 data class MapConfigState(
     val themeId: String = "kashta",
     val baseId: String = "google_hybrid",
-    val overlays: Set<String> = setOf("trail", "pins", "names", "tracks"),
+    val overlays: Set<String> = setOf("trail", "pins", "names", "tracks", "hazards"),
     val customMaps: List<BaseMapDef> = emptyList(),
     val nightDim: Boolean = false
 ) {

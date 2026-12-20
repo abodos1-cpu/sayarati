@@ -57,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,10 +65,13 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,8 +94,82 @@ import com.example.sayarati.ui.theme.SayTileBg
 import com.example.sayarati.ui.viewmodel.NavUiState
 import com.example.sayarati.ui.viewmodel.SpeedUiState
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/** Whether the main map HUD should use Night (dark) styling or Day (crisp white) styling. */
+val LocalHudDark = staticCompositionLocalOf { false }
+
+/** Whether the underlying map tiles are dark (satellite / night theme) for transparent overlay legibility. */
+val LocalMapDark = staticCompositionLocalOf { false }
+
+data class HudSurfaceColors(
+    val isDark: Boolean,
+    val surface: Color,
+    val border: Color,
+    val divider: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val iconTint: Color,
+    val activeBg: Color,
+    val activeIconTint: Color,
+    val chipBg: Color
+)
+
+@Composable
+fun rememberHudColors(): HudSurfaceColors {
+    val isDark = LocalHudDark.current
+    val ui by AppPrefs.ui.collectAsState()
+    return if (isDark) {
+        HudSurfaceColors(
+            isDark = true,
+            surface = ui.cardColor,
+            border = Color.White.copy(alpha = 0.16f),
+            divider = Color.White.copy(alpha = 0.16f),
+            textPrimary = Color.White,
+            textSecondary = SayTextSecondary,
+            iconTint = Color.White,
+            activeBg = SayBlue,
+            activeIconTint = Color.White,
+            chipBg = Color.White.copy(alpha = 0.08f)
+        )
+    } else {
+        HudSurfaceColors(
+            isDark = false,
+            surface = Color(0xFAFFFFFF),
+            border = Color(0xFFCBD5E1),
+            divider = Color(0xFFE2E8F0),
+            textPrimary = Color(0xFF0F172A),
+            textSecondary = Color(0xFF475569),
+            iconTint = Color(0xFF1E293B),
+            activeBg = SayBlue,
+            activeIconTint = Color.White,
+            chipBg = Color(0xFFF1F5F9)
+        )
+    }
+}
+
+/**
+ * Formats geographic coordinates in clean Degrees Decimal Minutes (DDM):
+ * e.g. `N24°45.214 E046°44.627`
+ */
+fun formatCoordsDdm(lat: Double, lng: Double): String {
+    val latHem = if (lat >= 0.0) "N" else "S"
+    val lngHem = if (lng >= 0.0) "E" else "W"
+    val absLat = abs(lat)
+    val absLng = abs(lng)
+    val latDeg = absLat.toInt()
+    val latMin = (absLat - latDeg) * 60.0
+    val lngDeg = absLng.toInt()
+    val lngMin = (absLng - lngDeg) * 60.0
+    return String.format(
+        Locale.US,
+        "%s%02d°%06.3f  %s%03d°%06.3f",
+        latHem, latDeg, latMin,
+        lngHem, lngDeg, lngMin
+    )
+}
 
 @Composable
 fun GlassCard(
@@ -99,13 +177,13 @@ fun GlassCard(
     padding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val ui by AppPrefs.ui.collectAsState()
+    val hc = rememberHudColors()
     Surface(
         modifier = modifier,
-        color = ui.cardColor,
+        color = hc.surface,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-        shadowElevation = 8.dp
+        border = BorderStroke(1.dp, hc.border),
+        shadowElevation = if (hc.isDark) 8.dp else 6.dp
     ) {
         Column(modifier = Modifier.padding(padding), content = content)
     }
@@ -113,19 +191,22 @@ fun GlassCard(
 
 @Composable
 fun StatusLine(icon: String, text: String) {
+    val hc = rememberHudColors()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.padding(vertical = 2.dp)
     ) {
         Text(icon, fontSize = 15.sp)
         Spacer(Modifier.width(8.dp))
-        Text(text, color = SayTextSecondary, fontSize = 14.sp)
+        Text(text, color = hc.textSecondary, fontSize = 14.sp)
     }
 }
 
 @Composable
 fun StatusChip(text: String, color: Color? = null, compact: Boolean = false) {
-    val bg = color?.copy(alpha = 0.25f) ?: Color.White.copy(alpha = 0.08f)
+    val hc = rememberHudColors()
+    val bg = color?.copy(alpha = if (hc.isDark) 0.25f else 0.16f) ?: hc.chipBg
+    val txtColor = if (hc.isDark) Color.White else (color ?: hc.textPrimary)
     Box(
         modifier = Modifier
             .background(bg, RoundedCornerShape(20.dp))
@@ -136,7 +217,7 @@ fun StatusChip(text: String, color: Color? = null, compact: Boolean = false) {
     ) {
         Text(
             text,
-            color = Color.White,
+            color = txtColor,
             fontSize = if (compact) 11.sp else 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -155,23 +236,23 @@ fun SideBtn(
     compact: Boolean = false,
     tag: String? = null
 ) {
-    val ui by AppPrefs.ui.collectAsState()
+    val hc = rememberHudColors()
     Surface(
         onClick = onClick,
         modifier = modifier
             .size(if (compact) 48.dp else 52.dp)
             .let { if (tag != null) it.testTag(tag) else it },
         shape = CircleShape,
-        color = if (active) SayAccent else ui.cardColor,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-        shadowElevation = 6.dp
+        color = if (active) hc.activeBg else hc.surface,
+        border = BorderStroke(1.dp, if (active) hc.activeBg else hc.border),
+        shadowElevation = if (hc.isDark) 6.dp else 5.dp
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 icon,
                 contentDescription = contentDescription,
-                tint = Color.White,
-                modifier = Modifier.size(if (compact) 22.dp else 26.dp)
+                tint = if (active) hc.activeIconTint else hc.iconTint,
+                modifier = Modifier.size(if (compact) 22.dp else 25.dp)
             )
         }
     }
@@ -238,7 +319,7 @@ fun SayNavBar(
     includeNavPadding: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val ui by AppPrefs.ui.collectAsState()
+    val hc = rememberHudColors()
     Surface(
         modifier = modifier
             .then(if (includeNavPadding) Modifier.navigationBarsPadding() else Modifier)
@@ -246,9 +327,9 @@ fun SayNavBar(
             .fillMaxWidth()
             .testTag("say_nav_bar"),
         shape = RoundedCornerShape(if (compact) 22.dp else 26.dp),
-        color = ui.cardColor,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-        shadowElevation = 10.dp
+        color = hc.surface,
+        border = BorderStroke(1.dp, hc.border),
+        shadowElevation = if (hc.isDark) 10.dp else 8.dp
     ) {
         Row(
             modifier = Modifier.padding(
@@ -272,13 +353,13 @@ fun SayNavBar(
                     Icon(
                         item.icon,
                         contentDescription = item.label,
-                        tint = Color.White,
-                        modifier = Modifier.size(if (compact) 22.dp else 25.dp)
+                        tint = hc.iconTint,
+                        modifier = Modifier.size(if (compact) 22.dp else 24.dp)
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         item.label,
-                        color = Color.White,
+                        color = hc.textPrimary,
                         fontSize = if (compact) 11.sp else 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -313,10 +394,13 @@ fun CompassButton(
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val ui by AppPrefs.ui.collectAsState()
+    val hc = rememberHudColors()
     val normDeg = (((bearing % 360f) + 360f) % 360f).roundToInt() % 360
-    val dialSize = if (compact) 62.dp else 72.dp
-    val canvasSize = if (compact) 52.dp else 62.dp
+    val dialSize = if (compact) 60.dp else 70.dp
+    val canvasSize = if (compact) 50.dp else 60.dp
+
+    val dialBg = if (hc.isDark) hc.surface else Color(0xFF0E4D8A)
+    val dialRingBorder = if (hc.isDark) SayAccent.copy(alpha = 0.55f) else Color.White
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -331,9 +415,9 @@ fun CompassButton(
                     onLongClick = { onOpenProCompass?.invoke() }
                 ),
             shape = CircleShape,
-            color = ui.cardColor,
-            border = BorderStroke(1.5.dp, SayAccent.copy(alpha = 0.55f)),
-            shadowElevation = 8.dp
+            color = dialBg,
+            border = BorderStroke(if (hc.isDark) 1.5.dp else 2.5.dp, dialRingBorder),
+            shadowElevation = if (hc.isDark) 8.dp else 6.dp
         ) {
             Box(contentAlignment = Alignment.Center) {
                 // Rotating precision degree dial + diamond needle
@@ -343,9 +427,9 @@ fun CompassButton(
                         val cy = size.height / 2f
                         val outerR = size.minDimension / 2f - 2f
 
-                        // Subtle inner tactical ring
+                        // Subtle inner ring
                         drawCircle(
-                            color = Color.White.copy(alpha = 0.14f),
+                            color = Color.White.copy(alpha = if (hc.isDark) 0.14f else 0.24f),
                             radius = outerR - 6f,
                             style = Stroke(width = 1.2f)
                         )
@@ -356,15 +440,15 @@ fun CompassButton(
                             val isCardinal = i % 6 == 0
                             val isInter = i % 3 == 0 && !isCardinal
                             val tickLen = when {
-                                isCardinal -> 6.5f
-                                isInter -> 4.5f
-                                else -> 2.8f
+                                isCardinal -> 6.0f
+                                isInter -> 4.2f
+                                else -> 2.6f
                             }
                             val startR = outerR - tickLen
                             val tickColor = when {
                                 i == 0 -> Color(0xFFEF4444)
-                                isCardinal -> SayAccent
-                                isInter -> Color.White.copy(alpha = 0.7f)
+                                isCardinal -> if (hc.isDark) SayAccent else Color.White
+                                isInter -> Color.White.copy(alpha = 0.72f)
                                 else -> Color.White.copy(alpha = 0.35f)
                             }
                             val cosA = kotlin.math.cos(angleRad).toFloat()
@@ -373,12 +457,12 @@ fun CompassButton(
                                 color = tickColor,
                                 start = Offset(cx + startR * cosA, cy + startR * sinA),
                                 end = Offset(cx + outerR * cosA, cy + outerR * sinA),
-                                strokeWidth = if (isCardinal) 2.2f else 1.2f
+                                strokeWidth = if (isCardinal) 2.0f else 1.1f
                             )
                         }
 
                         // Precision dual-tone diamond needle
-                        val needleLen = outerR * 0.52f
+                        val needleLen = outerR * 0.50f
                         val needleHalfW = outerR * 0.17f
                         val north = Path().apply {
                             moveTo(cx, cy - needleLen)
@@ -393,33 +477,33 @@ fun CompassButton(
                             close()
                         }
                         drawPath(north, Color(0xFFEF4444))
-                        drawPath(south, Color.White.copy(alpha = 0.82f))
-                        drawCircle(color = SayAccent, radius = 3.2f, center = Offset(cx, cy))
-                        drawCircle(color = Color(0xFF0A0F16), radius = 1.4f, center = Offset(cx, cy))
+                        drawPath(south, Color.White.copy(alpha = 0.90f))
+                        drawCircle(color = Color.White, radius = 3.0f, center = Offset(cx, cy))
+                        drawCircle(color = Color(0xFF0A0F16), radius = 1.3f, center = Offset(cx, cy))
                     }
 
                     // Rotating Arabic cardinals (ش / ج / ق / غ)
                     Text(
                         "ش",
-                        color = Color(0xFFEF4444),
-                        fontSize = if (compact) 8.5.sp else 10.sp,
+                        color = if (hc.isDark) Color(0xFFEF4444) else Color.White,
+                        fontSize = if (compact) 8.5.sp else 9.5.sp,
                         fontWeight = FontWeight.Black,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .padding(top = 2.dp)
+                            .padding(top = 1.dp)
                     )
                     Text(
                         "ج",
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = Color.White.copy(alpha = 0.82f),
                         fontSize = if (compact) 7.5.sp else 8.5.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 2.dp)
+                            .padding(bottom = 1.dp)
                     )
                     Text(
                         "ق",
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = Color.White.copy(alpha = 0.85f),
                         fontSize = if (compact) 7.5.sp else 8.5.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
@@ -428,7 +512,7 @@ fun CompassButton(
                     )
                     Text(
                         "غ",
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = Color.White.copy(alpha = 0.85f),
                         fontSize = if (compact) 7.5.sp else 8.5.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
@@ -437,11 +521,11 @@ fun CompassButton(
                     )
                 }
 
-                // Fixed golden lubber marker at top 12 o'clock
+                // Fixed lubber marker at top 12 o'clock
                 Canvas(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .size(width = 10.dp, height = 6.dp)
+                        .size(width = 9.dp, height = 5.dp)
                 ) {
                     val tri = Path().apply {
                         moveTo(size.width / 2f, size.height)
@@ -449,7 +533,7 @@ fun CompassButton(
                         lineTo(size.width, 0f)
                         close()
                     }
-                    drawPath(tri, SayAccent)
+                    drawPath(tri, if (hc.isDark) SayAccent else Color(0xFFEF4444))
                 }
             }
         }
@@ -459,17 +543,18 @@ fun CompassButton(
         Surface(
             onClick = { onOpenProCompass?.invoke() ?: onResetNorth() },
             shape = RoundedCornerShape(10.dp),
-            color = Color(0xDD0A0F16),
-            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.5f)),
+            color = hc.surface,
+            border = BorderStroke(1.dp, if (hc.isDark) SayAccent.copy(alpha = 0.5f) else hc.border),
+            shadowElevation = if (hc.isDark) 4.dp else 3.dp,
             modifier = Modifier.testTag("compass_heading_pill")
         ) {
             Text(
                 text = "${normDeg}° ${shortArabicDir(bearing)}",
-                color = Color.White,
+                color = hc.textPrimary,
                 fontSize = if (compact) 9.5.sp else 10.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
             )
         }
     }
@@ -483,17 +568,17 @@ fun ZoomButtons(
     onToggle3d: () -> Unit,
     compact: Boolean = false
 ) {
+    val hc = rememberHudColors()
     if (compact) {
-        val ui by AppPrefs.ui.collectAsState()
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = ui.cardColor,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                shadowElevation = 6.dp
+                color = hc.surface,
+                border = BorderStroke(1.dp, hc.border),
+                shadowElevation = if (hc.isDark) 6.dp else 5.dp
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
@@ -503,10 +588,10 @@ fun ZoomButtons(
                             .clickable(onClick = onZoomIn)
                             .testTag("zoom_in_btn")
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = "تقريب", tint = Color.White, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Filled.Add, contentDescription = "تقريب", tint = hc.iconTint, modifier = Modifier.size(22.dp))
                     }
                     HorizontalDivider(
-                        color = Color.White.copy(alpha = 0.14f),
+                        color = hc.divider,
                         modifier = Modifier.width(30.dp)
                     )
                     Box(
@@ -516,7 +601,7 @@ fun ZoomButtons(
                             .clickable(onClick = onZoomOut)
                             .testTag("zoom_out_btn")
                     ) {
-                        Icon(Icons.Filled.Remove, contentDescription = "تبعيد", tint = Color.White, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Filled.Remove, contentDescription = "تبعيد", tint = hc.iconTint, modifier = Modifier.size(22.dp))
                     }
                 }
             }
@@ -531,6 +616,11 @@ fun ZoomButtons(
     }
 }
 
+/**
+ * 100% Transparent Top DDM Coordinates Display (e.g. `N24°45.214  E046°44.627`).
+ * Automatically switches between crisp sapphire-navy with white halo on bright day maps
+ * and crisp pure-white with dark shadow on night/satellite maps.
+ */
 @Composable
 fun CoordsBadge(
     lat: Double?,
@@ -540,28 +630,57 @@ fun CoordsBadge(
     modifier: Modifier = Modifier
 ) {
     if (lat == null || lng == null) return
-    val ui by AppPrefs.ui.collectAsState()
-    val text = "${"%.5f".format(Locale.US, lat)}, ${"%.5f".format(Locale.US, lng)}"
-    Surface(
-        onClick = { onCopy(text) },
+    val isDarkHud = LocalHudDark.current
+    val isDarkMap = LocalMapDark.current
+    val lightText = isDarkHud || isDarkMap
+    val text = formatCoordsDdm(lat, lng)
+    val fontSize = if (compact) 16.sp else 18.sp
+
+    val mainColor = if (lightText) Color.White else Color(0xFF0A3977)
+    val haloColor = if (lightText) Color(0xEB040810) else Color(0xFAFFFFFF)
+
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
             .heightIn(min = 48.dp)
-            .testTag("coords_badge"),
-        color = ui.cardColor,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onCopy(text) }
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("coords_badge")
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Box(contentAlignment = Alignment.Center) {
+                // Crisp multi-directional halo outline for effortless readability on every map with zero box background
                 Text(
-                    "📍 $text",
-                    color = Color.White,
-                    fontSize = if (compact) 11.5.sp else 13.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = text,
+                    color = haloColor,
+                    fontSize = fontSize,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.2.sp,
                     maxLines = 1,
-                    modifier = Modifier.padding(
-                        horizontal = if (compact) 10.dp else 12.dp,
-                        vertical = if (compact) 8.dp else 12.dp
+                    style = TextStyle(
+                        shadow = Shadow(
+                            color = haloColor,
+                            offset = Offset(0f, 0f),
+                            blurRadius = if (lightText) 10f else 8f
+                        )
+                    )
+                )
+                Text(
+                    text = text,
+                    color = mainColor,
+                    fontSize = fontSize,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.2.sp,
+                    maxLines = 1,
+                    style = TextStyle(
+                        shadow = Shadow(
+                            color = haloColor,
+                            offset = Offset(0f, 1.2f),
+                            blurRadius = if (lightText) 6f else 4f
+                        )
                     )
                 )
             }
@@ -577,7 +696,8 @@ fun SpeedBadge(
     modifier: Modifier = Modifier
 ) {
     if (state.speed < 5 && state.camDist == null) return
-    val ui by AppPrefs.ui.collectAsState()
+    val hc = rememberHudColors()
+    val over = state.over
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -592,6 +712,7 @@ fun SpeedBadge(
                 shape = CircleShape,
                 color = Color.White,
                 border = BorderStroke(if (compact) 4.dp else 5.dp, SayRed),
+                shadowElevation = 4.dp,
                 modifier = Modifier.size(ringSize)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -606,21 +727,29 @@ fun SpeedBadge(
             Spacer(Modifier.width(6.dp))
         }
         Surface(
-            color = if (state.over) SayRed else ui.cardColor,
-            shape = RoundedCornerShape(16.dp)
+            color = if (over) SayRed else hc.surface,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, if (over) SayRed else hc.border),
+            shadowElevation = if (hc.isDark) 6.dp else 5.dp
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(
-                    horizontal = if (compact) 11.dp else 14.dp,
+                    horizontal = if (compact) 12.dp else 14.dp,
                     vertical = if (compact) 6.dp else 8.dp
                 )
             ) {
-                Text("${state.speed}", color = Color.White, fontSize = if (compact) 19.sp else 22.sp, fontWeight = FontWeight.Black)
+                Text(
+                    "${state.speed}",
+                    color = if (over) Color.White else hc.textPrimary,
+                    fontSize = if (compact) 19.sp else 22.sp,
+                    fontWeight = FontWeight.Black
+                )
                 Text(
                     if (state.camDist != null) "📷 ${state.camDist.roundToInt()} م" else "كم/س",
-                    color = Color.White.copy(alpha = 0.75f),
-                    fontSize = if (compact) 10.5.sp else 12.sp
+                    color = if (over) Color.White.copy(alpha = 0.85f) else hc.textSecondary,
+                    fontSize = if (compact) 10.5.sp else 12.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }
@@ -629,6 +758,7 @@ fun SpeedBadge(
 
 @Composable
 fun BackGuide(from: Pt, to: Pt) {
+    val hc = rememberHudColors()
     val d = GeoMath.meters(from.lat, from.lng, to.lat, to.lng)
     val b = GeoMath.bearing(from.lat, from.lng, to.lat, to.lng)
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -637,15 +767,15 @@ fun BackGuide(from: Pt, to: Pt) {
             contentDescription = "اتجاه البداية",
             tint = SayGreen,
             modifier = Modifier
-                .size(38.dp)
+                .size(34.dp)
                 .rotate(b.toFloat())
         )
         Spacer(Modifier.width(12.dp))
         Text(
             "نقطة البداية: ${GeoMath.fmtDist(d)}\nباتجاه ${GeoMath.dirName(b)} — اتبع الخط البرتقالي",
-            color = Color.White,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold
+            color = hc.textPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold
         )
     }
 }
@@ -674,10 +804,11 @@ fun NavBanner(
     onStop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hc = rememberHudColors()
     val voiceOn by VoiceEngine.enabled.collectAsState()
     if (nav.loading) {
         GlassCard(modifier = modifier) {
-            Text("جاري حساب المسار…", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("جاري حساب المسار…", color = hc.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         }
         return
     }
@@ -695,12 +826,12 @@ fun NavBanner(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     if (nav.arrived) "وصلت إلى وجهتك ✅" else (step?.text ?: "استمر للأمام"),
-                    color = Color.White,
+                    color = hc.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
                 if (!nav.arrived && step != null) {
-                    Text("بعد ${GeoMath.fmtDist(nav.toNext)}", color = Color.White.copy(alpha = 0.75f), fontSize = 15.sp)
+                    Text("بعد ${GeoMath.fmtDist(nav.toNext)}", color = hc.textSecondary, fontSize = 15.sp)
                 }
             }
         }
@@ -713,11 +844,11 @@ fun NavBanner(
                 fontWeight = FontWeight.Bold
             )
         }
-        HorizontalDivider(color = Color.White.copy(alpha = 0.2f), modifier = Modifier.padding(vertical = 8.dp))
+        HorizontalDivider(color = hc.divider, modifier = Modifier.padding(vertical = 8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "${nav.dest?.name ?: ""}\nالمتبقي ${GeoMath.fmtDist(nav.remaining)} • ${etaText(route, nav.remaining)}",
-                color = Color.White.copy(alpha = 0.8f),
+                color = hc.textSecondary,
                 fontSize = 13.sp,
                 modifier = Modifier.weight(1f)
             )
@@ -725,13 +856,13 @@ fun NavBanner(
                 Icon(
                     if (voiceOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                     contentDescription = "صوت الملاحة",
-                    tint = Color.White.copy(alpha = 0.8f)
+                    tint = hc.iconTint
                 )
             }
             TextButton(onClick = onStop) {
-                Icon(Icons.Filled.Close, contentDescription = "إنهاء", tint = Color(0xFFF87171))
+                Icon(Icons.Filled.Close, contentDescription = "إنهاء", tint = SayRed)
                 Spacer(Modifier.width(4.dp))
-                Text("إنهاء", color = Color(0xFFF87171))
+                Text("إنهاء", color = SayRed, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -753,23 +884,21 @@ fun IdentifyBubbleCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val ui by AppPrefs.ui.collectAsState()
+    val hc = rememberHudColors()
     val top = hits.firstOrNull()
     val others = (hits.size - 1).coerceAtLeast(0)
-    val coordsLabel = if (lat != null && lng != null) {
-        "${"%.5f".format(Locale.US, lat)}, ${"%.5f".format(Locale.US, lng)}"
-    } else null
+    val coordsLabel = if (lat != null && lng != null) formatCoordsDdm(lat, lng) else null
 
     Surface(
         onClick = onDetails,
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 380.dp)
+            .widthIn(max = 390.dp)
             .testTag("identify_bubble"),
-        shape = RoundedCornerShape(20.dp),
-        color = ui.cardColor,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-        shadowElevation = 12.dp
+        shape = RoundedCornerShape(22.dp),
+        color = hc.surface,
+        border = BorderStroke(1.dp, hc.border),
+        shadowElevation = if (hc.isDark) 12.dp else 10.dp
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
@@ -781,12 +910,12 @@ fun IdentifyBubbleCard(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(40.dp)
-                            .background(Color.White.copy(alpha = 0.12f), CircleShape)
+                            .background(if (hc.isDark) Color.White.copy(alpha = 0.12f) else SayBlue.copy(alpha = 0.12f), CircleShape)
                     ) {
                         if (loading) {
-                            CircularProgressIndicator(strokeWidth = 2.4.dp, color = SayAccent, modifier = Modifier.size(20.dp))
+                            CircularProgressIndicator(strokeWidth = 2.4.dp, color = SayBlue, modifier = Modifier.size(20.dp))
                         } else {
-                            Icon(Icons.Filled.Place, contentDescription = null, tint = SayAccent, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Filled.Place, contentDescription = null, tint = SayBlue, modifier = Modifier.size(22.dp))
                         }
                     }
                     Spacer(Modifier.width(10.dp))
@@ -797,7 +926,7 @@ fun IdentifyBubbleCard(
                                 failed -> "نقطة محددة على الخريطة"
                                 else -> "موقع غير مسمّى على الخريطة"
                             },
-                            color = Color.White,
+                            color = hc.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
@@ -810,7 +939,7 @@ fun IdentifyBubbleCard(
                         if (metaLine.isNotBlank()) {
                             Text(
                                 metaLine,
-                                color = Color.White.copy(alpha = 0.72f),
+                                color = hc.textSecondary,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -819,7 +948,7 @@ fun IdentifyBubbleCard(
                         if (failed && !loading) {
                             Text(
                                 "بدون اتصال — يمكنك التوجيه أو الحفظ أو إعادة المحاولة",
-                                color = SayAccent,
+                                color = if (hc.isDark) SayAccent else Color(0xFFB45309),
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -839,7 +968,7 @@ fun IdentifyBubbleCard(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             top.title,
-                            color = Color.White,
+                            color = hc.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 2,
@@ -848,7 +977,7 @@ fun IdentifyBubbleCard(
                         if (!top.sub.isNullOrBlank()) {
                             Text(
                                 top.sub,
-                                color = Color.White.copy(alpha = 0.78f),
+                                color = hc.textSecondary,
                                 fontSize = 12.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
@@ -865,7 +994,7 @@ fun IdentifyBubbleCard(
                         if (statusMeta.isNotBlank()) {
                             Text(
                                 statusMeta,
-                                color = if (offlineOnly && !loading) SayAccent else Color(0xFF93C5FD),
+                                color = if (offlineOnly && !loading) (if (hc.isDark) SayAccent else Color(0xFFB45309)) else (if (hc.isDark) Color(0xFF93C5FD) else SayBlue),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -875,7 +1004,7 @@ fun IdentifyBubbleCard(
                     }
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = hc.textSecondary, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -887,17 +1016,17 @@ fun IdentifyBubbleCard(
                 IdentifyQuickActionBtn(
                     icon = Icons.Filled.Navigation,
                     label = "ودّني هنا",
-                    tint = Color(0xFF07130C),
-                    bg = SayGreen,
+                    tint = Color.White,
+                    bg = Color(0xFF16A34A),
                     onClick = onNavigate,
                     modifier = Modifier.weight(1.1f).testTag("identify_nav_btn")
                 )
                 IdentifyQuickActionBtn(
                     icon = Icons.Filled.BookmarkAdd,
                     label = "احفظ",
-                    tint = Color.White,
-                    bg = SayBlue.copy(alpha = 0.35f),
-                    border = SayBlue.copy(alpha = 0.7f),
+                    tint = if (hc.isDark) Color.White else SayBlue,
+                    bg = SayBlue.copy(alpha = if (hc.isDark) 0.35f else 0.12f),
+                    border = SayBlue.copy(alpha = 0.55f),
                     onClick = onSavePin,
                     modifier = Modifier.weight(0.95f).testTag("identify_save_btn")
                 )
@@ -905,9 +1034,9 @@ fun IdentifyBubbleCard(
                     IdentifyQuickActionBtn(
                         icon = Icons.Filled.Refresh,
                         label = "إعادة",
-                        tint = Color.White,
-                        bg = SayAccent.copy(alpha = 0.25f),
-                        border = SayAccent.copy(alpha = 0.7f),
+                        tint = if (hc.isDark) Color.White else Color(0xFFB45309),
+                        bg = SayAccent.copy(alpha = if (hc.isDark) 0.25f else 0.16f),
+                        border = SayAccent.copy(alpha = 0.65f),
                         onClick = onRetry,
                         modifier = Modifier.weight(0.95f).testTag("identify_retry_btn")
                     )
@@ -915,9 +1044,9 @@ fun IdentifyBubbleCard(
                     IdentifyQuickActionBtn(
                         icon = Icons.Filled.Info,
                         label = "التفاصيل",
-                        tint = Color.White,
-                        bg = Color.White.copy(alpha = 0.10f),
-                        border = Color.White.copy(alpha = 0.22f),
+                        tint = hc.textPrimary,
+                        bg = hc.chipBg,
+                        border = hc.border,
                         onClick = onDetails,
                         modifier = Modifier.weight(0.95f).testTag("identify_details_btn")
                     )

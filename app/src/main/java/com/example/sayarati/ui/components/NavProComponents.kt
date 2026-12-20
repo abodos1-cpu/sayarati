@@ -134,6 +134,7 @@ fun ProNavBanner(
     onRemoveStop: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hc = rememberHudColors()
     val voiceOn by VoiceEngine.enabled.collectAsState()
     if (nav.loading && nav.route == null) {
         GlassCard(modifier = modifier.fillMaxWidth().testTag("pro_nav_loading")) {
@@ -142,7 +143,7 @@ fun ProNavBanner(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 CircularProgressIndicator(color = SayGreen, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
-                Text("جاري حساب أفضل المسارات…", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("جاري حساب أفضل المسارات…", color = hc.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
         }
         return
@@ -167,7 +168,7 @@ fun ProNavBanner(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (nav.arrived) SayGreen.copy(alpha = 0.22f) else SayBlue.copy(alpha = 0.2f),
+                    color = if (nav.arrived) SayGreen.copy(alpha = 0.18f) else SayBlue.copy(alpha = 0.14f),
                     border = BorderStroke(1.dp, (if (nav.arrived) SayGreen else SayBlue).copy(alpha = 0.45f)),
                     modifier = Modifier.size(52.dp)
                 ) {
@@ -175,7 +176,7 @@ fun ProNavBanner(
                         Icon(
                             proManeuverIcon(if (nav.arrived) "arrive" else (step?.icon ?: "straight")),
                             contentDescription = "التوجيه القادم",
-                            tint = SayGreen,
+                            tint = if (hc.isDark) SayGreen else Color(0xFF15803D),
                             modifier = Modifier.size(34.dp)
                         )
                     }
@@ -184,7 +185,7 @@ fun ProNavBanner(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (nav.arrived) "وصلت إلى وجهتك بحمد الله ✅" else (step?.text ?: "استمر للأمام"),
-                        color = Color.White,
+                        color = hc.textPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 2,
@@ -197,7 +198,7 @@ fun ProNavBanner(
                         ) {
                             Text(
                                 text = "بعد ${GeoMath.fmtDist(nav.toNext)}",
-                                color = SayGreen,
+                                color = if (hc.isDark) SayGreen else Color(0xFF15803D),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -278,7 +279,7 @@ fun ProNavBanner(
                 }
             }
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.16f), modifier = Modifier.padding(vertical = 8.dp))
+            HorizontalDivider(color = hc.divider, modifier = Modifier.padding(vertical = 8.dp))
 
             // 5. Bottom ETA, Add Stop, Voice & End Row
             Row(
@@ -289,7 +290,7 @@ fun ProNavBanner(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = nav.dest?.name ?: "الوجهة",
-                        color = Color.White,
+                        color = hc.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -306,7 +307,7 @@ fun ProNavBanner(
                     }
                     Text(
                         text = etaLine,
-                        color = SayGreen,
+                        color = if (hc.isDark) SayGreen else Color(0xFF15803D),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -317,16 +318,17 @@ fun ProNavBanner(
                 // + Add mid-trip stop button (48dp touch target)
                 OutlinedButton(
                     onClick = onAddStop,
-                    border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f)),
+                    border = BorderStroke(1.dp, (if (hc.isDark) SayAccent else SayBlue).copy(alpha = 0.65f)),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("nav_add_stop_btn")
                 ) {
-                    Icon(Icons.Filled.AddLocationAlt, contentDescription = "إضافة محطة توقف", tint = SayAccent, modifier = Modifier.size(16.dp))
+                    val stopTint = if (hc.isDark) SayAccent else SayBlue
+                    Icon(Icons.Filled.AddLocationAlt, contentDescription = "إضافة محطة توقف", tint = stopTint, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("محطة", color = SayAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("محطة", color = stopTint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
 
                 IconButton(
@@ -336,7 +338,7 @@ fun ProNavBanner(
                     Icon(
                         if (voiceOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                         contentDescription = "صوت الملاحة",
-                        tint = if (voiceOn) Color.White else SayTextSecondary
+                        tint = if (voiceOn) hc.iconTint else hc.textSecondary
                     )
                 }
 
@@ -349,7 +351,7 @@ fun ProNavBanner(
                         .heightIn(min = 48.dp)
                         .testTag("nav_stop_btn")
                 ) {
-                    Text("إنهاء", color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("إنهاء", color = SayRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -421,10 +423,11 @@ private fun HighwayOverheadSignboard(step: NavStep) {
 
 @Composable
 private fun LaneGuidanceStrip(lanes: List<LaneInfo>) {
+    val hc = rememberHudColors()
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF0A121D),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        color = if (hc.isDark) Color(0xFF0A121D) else Color(0xFFF1F5F9),
+        border = BorderStroke(1.dp, hc.border),
         modifier = Modifier.fillMaxWidth().testTag("lane_guidance_strip")
     ) {
         Row(
@@ -436,14 +439,15 @@ private fun LaneGuidanceStrip(lanes: List<LaneInfo>) {
         ) {
             Text(
                 text = "الحارات",
-                color = SayTextSecondary,
+                color = hc.textSecondary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(end = 10.dp)
             )
             lanes.forEachIndexed { idx, lane ->
-                val activeTint = if (lane.valid) SayGreen else Color.White.copy(alpha = 0.26f)
-                val bg = if (lane.valid) SayGreen.copy(alpha = 0.18f) else Color.Transparent
+                val activeGreen = if (hc.isDark) SayGreen else Color(0xFF15803D)
+                val activeTint = if (lane.valid) activeGreen else hc.textSecondary.copy(alpha = 0.35f)
+                val bg = if (lane.valid) activeGreen.copy(alpha = 0.16f) else Color.Transparent
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -468,7 +472,7 @@ private fun LaneGuidanceStrip(lanes: List<LaneInfo>) {
                             .padding(horizontal = 3.dp)
                             .width(1.dp)
                             .height(22.dp)
-                            .background(Color.White.copy(alpha = 0.22f))
+                            .background(hc.divider)
                     )
                 }
             }
@@ -490,8 +494,10 @@ fun RoutePreviewCard(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hc = rememberHudColors()
     val primary = nav.route ?: return
     val baseDuration = nav.alternatives.firstOrNull()?.duration ?: primary.duration
+    val greenAccent = if (hc.isDark) SayGreen else Color(0xFF15803D)
 
     GlassCard(
         modifier = modifier
@@ -509,7 +515,7 @@ fun RoutePreviewCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = nav.dest?.name ?: "اختر المسار المناسب",
-                    color = Color.White,
+                    color = hc.textPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Black,
                     maxLines = 1,
@@ -517,19 +523,19 @@ fun RoutePreviewCard(
                 )
                 Text(
                     text = if (nav.alternatives.size > 1) "${nav.alternatives.size} مسارات متاحة • الوصول ${nav.etaClock}" else "الوصول المتوقع ${nav.etaClock}",
-                    color = SayGreen,
+                    color = greenAccent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
             if (nav.loading) {
-                CircularProgressIndicator(color = SayAccent, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                CircularProgressIndicator(color = SayBlue, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
             }
             IconButton(
                 onClick = onCancel,
                 modifier = Modifier.testTag("route_preview_cancel_btn")
             ) {
-                Icon(Icons.Filled.Close, contentDescription = "إلغاء المعاينة", tint = Color.White)
+                Icon(Icons.Filled.Close, contentDescription = "إلغاء المعاينة", tint = hc.iconTint)
             }
         }
 
@@ -546,8 +552,8 @@ fun RoutePreviewCard(
                 val selected = nav.preference == pref
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (selected) SayBlue.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.07f),
-                    border = BorderStroke(1.dp, if (selected) SayBlue else Color.White.copy(alpha = 0.16f)),
+                    color = if (selected) SayBlue.copy(alpha = if (hc.isDark) 0.28f else 0.14f) else hc.chipBg,
+                    border = BorderStroke(1.dp, if (selected) SayBlue else hc.border),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clickable { onSelectPref(pref) }
@@ -559,7 +565,7 @@ fun RoutePreviewCard(
                     ) {
                         Text(
                             text = pref.label,
-                            color = if (selected) Color.White else SayTextSecondary,
+                            color = if (selected) (if (hc.isDark) Color.White else SayBlue) else hc.textSecondary,
                             fontSize = 12.sp,
                             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
                         )
@@ -582,8 +588,8 @@ fun RoutePreviewCard(
                 val deltaMin = ((alt.duration - baseDuration) / 60.0).roundToInt()
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (selected) SayGreen.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.06f),
-                    border = BorderStroke(1.5.dp, if (selected) SayGreen else Color.White.copy(alpha = 0.16f)),
+                    color = if (selected) greenAccent.copy(alpha = if (hc.isDark) 0.20f else 0.12f) else hc.chipBg,
+                    border = BorderStroke(1.5.dp, if (selected) greenAccent else hc.border),
                     modifier = Modifier
                         .widthIn(min = 135.dp, max = 210.dp)
                         .heightIn(min = 66.dp)
@@ -600,21 +606,21 @@ fun RoutePreviewCard(
                         ) {
                             Text(
                                 text = formatDurationMin(alt.duration),
-                                color = if (selected) SayGreen else Color.White,
+                                color = if (selected) greenAccent else hc.textPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Black
                             )
                             if (idx > 0 && deltaMin > 0) {
                                 Text(
                                     text = "+$deltaMin د",
-                                    color = SayAmber,
+                                    color = if (hc.isDark) SayAmber else Color(0xFFB45309),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             } else if (idx == 0) {
                                 Text(
                                     text = "الأفضل",
-                                    color = SayGreen,
+                                    color = greenAccent,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -622,14 +628,14 @@ fun RoutePreviewCard(
                         }
                         Text(
                             text = GeoMath.fmtDist(alt.distance),
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = hc.textPrimary.copy(alpha = 0.85f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         if (alt.summary.isNotBlank()) {
                             Text(
                                 text = alt.summary,
-                                color = SayTextSecondary,
+                                color = hc.textSecondary,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -650,9 +656,10 @@ fun RoutePreviewCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 nav.stops.forEachIndexed { idx, stop ->
+                    val stopColor = if (hc.isDark) Color(0xFFFDE68A) else Color(0xFFB45309)
                     Surface(
                         shape = RoundedCornerShape(18.dp),
-                        color = SayAccent.copy(alpha = 0.18f),
+                        color = SayAccent.copy(alpha = 0.16f),
                         border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.5f)),
                         modifier = Modifier
                             .heightIn(min = 40.dp)
@@ -663,8 +670,8 @@ fun RoutePreviewCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text("📍 ${stop.name}", color = Color(0xFFFDE68A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Icon(Icons.Filled.Close, contentDescription = "حذف المحطة", tint = Color(0xFFFDE68A), modifier = Modifier.size(14.dp))
+                            Text("📍 ${stop.name}", color = stopColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Filled.Close, contentDescription = "حذف المحطة", tint = stopColor, modifier = Modifier.size(14.dp))
                         }
                     }
                 }
@@ -679,22 +686,23 @@ fun RoutePreviewCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val stopBtnTint = if (hc.isDark) SayAccent else SayBlue
             OutlinedButton(
                 onClick = onAddStop,
-                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.7f)),
+                border = BorderStroke(1.dp, stopBtnTint.copy(alpha = 0.7f)),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .heightIn(min = 50.dp)
                     .testTag("preview_add_stop_btn")
             ) {
-                Icon(Icons.Filled.AddLocationAlt, contentDescription = "إضافة محطة", tint = SayAccent, modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.AddLocationAlt, contentDescription = "إضافة محطة", tint = stopBtnTint, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("+ محطة", color = SayAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("+ محطة", color = stopBtnTint, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
 
             Button(
                 onClick = onStartNav,
-                colors = ButtonDefaults.buttonColors(containerColor = SayGreen, contentColor = Color(0xFF052E16)),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A), contentColor = Color.White),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)

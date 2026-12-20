@@ -421,3 +421,150 @@ test("Convoy rooms (/convoys/{code}): enforces 6-char code, zero top-level list,
   // Bob leaves cleanly by deleting his own member doc
   await assertSucceeds(bobDb.collection("convoys").doc(code).collection("members").doc(BOB).delete());
 });
+
+test("Community Road Hazards (/road_hazards/{hazardId}): shared read/list, creator-only delete, atomic +1 votes, blocks spoofing & griefing", async () => {
+  const created = new Date(Date.now() - 5000);
+  const now = new Date(Date.now() - 1000);
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+
+  const hazardId = "haz_bump_001";
+
+  // Unauthenticated cannot read, list, or create hazards
+  await assertFails(unauthDb.collection("road_hazards").get());
+  await assertFails(unauthDb.collection("road_hazards").doc(hazardId).get());
+  await assertFails(
+    unauthDb.collection("road_hazards").doc(hazardId).set({
+      userId: ALICE,
+      reporterName: "أبو فهد",
+      type: "bump",
+      note: "مطب قوي",
+      lat: 24.7136,
+      lng: 46.6753,
+      hdg: 90,
+      convoyCode: "",
+      confirmCount: 1,
+      goneCount: 0,
+      recordedAt: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Alice creates a shared road hazard (tagged with active convoy code)
+  await assertSucceeds(
+    aliceDb.collection("road_hazards").doc(hazardId).set({
+      userId: ALICE,
+      reporterName: "أبو فهد",
+      type: "bump",
+      note: "مطب غير مصبوغ",
+      lat: 24.7136,
+      lng: 46.6753,
+      hdg: 90,
+      convoyCode: "K7M4P2",
+      confirmCount: 1,
+      goneCount: 0,
+      recordedAt: Date.now() - 4000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Invalid hazard type or spoofed userId or inflated initial confirmCount fails
+  await assertFails(
+    aliceDb.collection("road_hazards").doc("haz_bad_type").set({
+      userId: ALICE,
+      reporterName: "أبو فهد",
+      type: "ufo",
+      note: "",
+      lat: 24.7136,
+      lng: 46.6753,
+      hdg: 0,
+      convoyCode: "",
+      confirmCount: 1,
+      goneCount: 0,
+      recordedAt: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    bobDb.collection("road_hazards").doc("haz_spoof").set({
+      userId: ALICE,
+      reporterName: "أبو فهد",
+      type: "radar",
+      note: "",
+      lat: 24.7136,
+      lng: 46.6753,
+      hdg: 0,
+      convoyCode: "",
+      confirmCount: 1,
+      goneCount: 0,
+      recordedAt: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    bobDb.collection("road_hazards").doc("haz_inflated").set({
+      userId: BOB,
+      reporterName: "خالد",
+      type: "pothole",
+      note: "",
+      lat: 24.7136,
+      lng: 46.6753,
+      hdg: 0,
+      convoyCode: "",
+      confirmCount: 5,
+      goneCount: 0,
+      recordedAt: Date.now(),
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob can list and read ALL community hazards
+  await assertSucceeds(bobDb.collection("road_hazards").get());
+  await assertSucceeds(bobDb.collection("road_hazards").doc(hazardId).get());
+
+  // Bob can confirm the hazard (+1) and report gone (+1)
+  await assertSucceeds(
+    bobDb.collection("road_hazards").doc(hazardId).update({
+      confirmCount: 2,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("road_hazards").doc(hazardId).update({
+      goneCount: 1,
+      updatedAt: now,
+    })
+  );
+
+  // Bob CANNOT jump confirmCount by +10, mutate coordinates/type, or delete Alice's hazard
+  await assertFails(
+    bobDb.collection("road_hazards").doc(hazardId).update({
+      confirmCount: 12,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("road_hazards").doc(hazardId).update({
+      type: "radar",
+      confirmCount: 3,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("road_hazards").doc(hazardId).update({
+      lat: 25.0,
+      confirmCount: 3,
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("road_hazards").doc(hazardId).delete());
+
+  // Creator Alice CAN delete her own hazard
+  await assertSucceeds(aliceDb.collection("road_hazards").doc(hazardId).delete());
+});

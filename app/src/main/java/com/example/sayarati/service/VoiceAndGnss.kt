@@ -33,6 +33,9 @@ object VoiceEngine {
     private val _convoyAlert = MutableStateFlow(true)
     val convoyAlert: StateFlow<Boolean> = _convoyAlert.asStateFlow()
 
+    private val _hazardAlert = MutableStateFlow(true)
+    val hazardAlert: StateFlow<Boolean> = _hazardAlert.asStateFlow()
+
     fun init(context: Context) {
         val app = context.applicationContext
         appContext = app
@@ -41,6 +44,7 @@ object VoiceEngine {
         _speedAlert.value = prefs.getBoolean("voice_speed", true)
         _offTrailAlert.value = prefs.getBoolean("voice_offtrail", true)
         _convoyAlert.value = prefs.getBoolean("voice_convoy", true)
+        _hazardAlert.value = prefs.getBoolean("voice_hazard", true)
     }
 
     private fun ensureTts() {
@@ -90,6 +94,11 @@ object VoiceEngine {
     fun setConvoyAlert(on: Boolean) {
         _convoyAlert.value = on
         if (::prefs.isInitialized) prefs.edit().putBoolean("voice_convoy", on).apply()
+    }
+
+    fun setHazardAlert(on: Boolean) {
+        _hazardAlert.value = on
+        if (::prefs.isInitialized) prefs.edit().putBoolean("voice_hazard", on).apply()
     }
 
     fun formatArabicDistance(meters: Double): String {

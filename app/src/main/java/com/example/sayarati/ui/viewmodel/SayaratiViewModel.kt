@@ -32,6 +32,7 @@ import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.data.SmartIdentify
 import com.example.sayarati.data.SpeedLookup
 import com.example.sayarati.data.TowersRepo
+import com.example.sayarati.model.ActiveHazardWarning
 import com.example.sayarati.model.AppMode
 import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.FollowMode
@@ -43,6 +44,8 @@ import com.example.sayarati.model.NearbyCat
 import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Place
 import com.example.sayarati.model.Pt
+import com.example.sayarati.model.RoadHazard
+import com.example.sayarati.model.RoadHazardType
 import com.example.sayarati.model.RoutePreference
 import com.example.sayarati.model.TripBuilder
 import com.example.sayarati.model.TripRecord
@@ -248,6 +251,28 @@ class SayaratiViewModel(
     val liveCellStatus: StateFlow<com.example.sayarati.data.LiveCellStatus> =
         com.example.sayarati.data.LiveCellScanner.status
 
+    // ---- Shared Community & Convoy Road Hazards ----
+    private val _roadHazards = MutableStateFlow<List<RoadHazard>>(emptyList())
+    val roadHazards: StateFlow<List<RoadHazard>> = _roadHazards.asStateFlow()
+
+    private val _activeHazardWarning = MutableStateFlow<ActiveHazardWarning?>(null)
+    val activeHazardWarning: StateFlow<ActiveHazardWarning?> = _activeHazardWarning.asStateFlow()
+
+    private val _selectedHazard = MutableStateFlow<RoadHazard?>(null)
+    val selectedHazard: StateFlow<RoadHazard?> = _selectedHazard.asStateFlow()
+
+    private val _lastHazardType = MutableStateFlow(RoadHazardType.fromId(AppPrefs.lastHazardType))
+    val lastHazardType: StateFlow<RoadHazardType> = _lastHazardType.asStateFlow()
+
+    private val warnedHazardAt = ConcurrentHashMap<String, Long>()
+    private val knownHazardIds = ConcurrentHashMap.newKeySet<String>()
+    private val votedHazardIds = ConcurrentHashMap.newKeySet<String>()
+    private var initialHazardsSynced = false
+    private var convoyBannerDismissJob: Job? = null
+    private var dismissedWarningHazardId: String? = null
+
+    fun currentUserId(): String = activeUid
+
     val gnssState: StateFlow<GnssState> = gnssMonitor.state
     val mapConfig: StateFlow<MapConfigState> = MapStyleEngine.config
 
@@ -410,6 +435,18 @@ class SayaratiViewModel(
             startFirestoreObservers()
             AppPrefs.activeConvoyCode?.takeIf { it.length == 6 }?.let { savedCode ->
                 attachConvoyListeners(savedCode, "")
+            }
+        }
+        // Seed offline cached road hazards immediately so 300-400m alerts work even without signal
+        viewModelScope.launch(Dispatchers.IO) {
+            val cached = AppPrefs.loadCachedHazards().filter { it.isActive() }
+            if (cached.isNotEmpty() && _roadHazards.value.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    _roadHazards.value = cached
+                    if (MapStyleEngine.config.value.has("hazards")) {
+                        mapController.updateHazards(cached, _convoy.value.code)
+                    }
+                }
             }
         }
         // Auto Day/Night Mode by local astronomical sunrise & sunset
@@ -600,6 +637,84 @@ class SayaratiViewModel(
         }
         // 5. Subscribe to anonymous Sayarati Community Mesh sightings for own car(s)
         startMeshSightingObservers()
+        // 6. Live Shared Community & Convoy Road Hazards (/road_hazards/{hazardId})
+        firestoreObserverJobs += viewModelScope.launch {
+            fsRepo.observeRoadHazards()
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                }
+                .collect { docs ->
+                    val now = System.currentTimeMillis()
+                    val activeList = docs.map { d ->
+                        RoadHazard(
+                            id = d.id,
+                            userId = d.userId,
+                            reporterName = d.reporterName.ifBlank { "سائق" },
+                            type = RoadHazardType.fromId(d.type),
+                            note = d.note,
+                            lat = d.lat,
+                            lng = d.lng,
+                            hdg = d.hdg.toInt(),
+                            convoyCode = d.convoyCode,
+                            confirmCount = d.confirmCount.toInt().coerceAtLeast(1),
+                            goneCount = d.goneCount.toInt().coerceAtLeast(0),
+                            recordedAt = d.recordedAt
+                        )
+                    }.filter { it.isActive(now) }
+
+                    // Detect freshly dropped convoy teammate hazards for instant live voice relay!
+                    val curConvoy = _convoy.value
+                    if (initialHazardsSynced && curConvoy.active && curConvoy.code.isNotEmpty()) {
+                        val origin = currentUserOrigin()
+                        for (h in activeList) {
+                            if (h.convoyCode.equals(curConvoy.code, ignoreCase = true) &&
+                                h.userId != activeUid &&
+                                (now - h.recordedAt) in 0L..180_000L &&
+                                knownHazardIds.add(h.id)
+                            ) {
+                                val distM = origin?.let { GeoMath.meters(it.first, it.second, h.lat, h.lng) }
+                                val distSpoken = distM?.let { " على بعد ${VoiceEngine.formatArabicDistance(it)}" } ?: ""
+                                val distShort = distM?.let { " • ${GeoMath.fmtDist(it)}" } ?: ""
+                                emitToast("⚠️ تنبيه القافلة: ${h.reporterName} سجّل ${h.type.label}$distShort")
+                                if (VoiceEngine.convoyAlert.value || VoiceEngine.hazardAlert.value) {
+                                    VoiceEngine.say(
+                                        "تنبيه من القافلة، ${h.reporterName} سجّل ${h.type.voicePhrase}$distSpoken",
+                                        urgent = true
+                                    )
+                                }
+                                _activeHazardWarning.value = ActiveHazardWarning(
+                                    hazard = h,
+                                    distanceM = distM?.roundToInt() ?: 0,
+                                    fromConvoy = true
+                                )
+                                convoyBannerDismissJob?.cancel()
+                                convoyBannerDismissJob = viewModelScope.launch {
+                                    delay(10_000L)
+                                    if (_activeHazardWarning.value?.hazard?.id == h.id && _activeHazardWarning.value?.fromConvoy == true) {
+                                        _activeHazardWarning.value = null
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        activeList.forEach { knownHazardIds.add(it.id) }
+                        initialHazardsSynced = true
+                    }
+
+                    _roadHazards.value = activeList
+                    // Keep selected hazard card in sync with live confirmation counts
+                    _selectedHazard.value?.let { sel ->
+                        _selectedHazard.value = activeList.firstOrNull { it.id == sel.id }
+                    }
+                    if (MapStyleEngine.config.value.has("hazards")) {
+                        mapController.updateHazards(activeList, _convoy.value.code)
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        AppPrefs.saveCachedHazards(activeList)
+                    }
+                }
+        }
     }
 
     fun myPrimaryMeshTag(): String {
@@ -728,6 +843,7 @@ class SayaratiViewModel(
         }
         if (_nav.value.active) updateNavProgress(lat, lng, src.acc)
         checkOffTrailReturnAlert(lat, lng)
+        checkRoadHazardProximity(lat, lng, src.spd, if (src.hdg >= 0) src.hdg else mapController.heading.roundToInt())
         maybePublishConvoyFix(lat, lng, src.spd, src.hdg)
         mapController.followUpdate(
             mode = _followMode.value,
@@ -1271,6 +1387,7 @@ class SayaratiViewModel(
                     updateNavProgress(loc.latitude, loc.longitude, loc.accuracy.roundToInt())
                 }
                 checkOffTrailReturnAlert(loc.latitude, loc.longitude)
+                checkRoadHazardProximity(loc.latitude, loc.longitude, spdKmh, hdg)
                 maybePublishConvoyFix(loc.latitude, loc.longitude, spdKmh, hdg)
                 if (AppPrefs.mode.value == AppMode.PHONE) {
                     mapController.followUpdate(
@@ -1696,6 +1813,7 @@ class SayaratiViewModel(
                 drawPhoneCar()
             }
             mapController.updatePins(if (cfg.has("pins")) AppPrefs.pins.value else emptyList())
+            mapController.updateHazards(if (cfg.has("hazards")) _roadHazards.value else emptyList(), _convoy.value.code)
             mapController.updateTracks(cfg.has("tracks"))
             lastFreshUserLoc?.let { mapController.updateUserLocation(it.latitude, it.longitude) }
             if (cfg.has("towers")) refreshTowers() else mapController.updateTowers(emptyList())
@@ -2064,9 +2182,31 @@ class SayaratiViewModel(
     fun onMapTap(lat: Double, lng: Double) {
         identifyJob?.cancel()
         identifyHideJob?.cancel()
-        mapController.updatePicked(lat, lng)
         val zoom = mapController.camera.value.zoom
         val cfg = MapStyleEngine.config.value
+
+        // Check if user tapped directly on a Road Hazard marker
+        if (cfg.has("hazards") && _roadHazards.value.isNotEmpty()) {
+            val tapRadiusM = when {
+                zoom >= 16.0 -> 30.0
+                zoom >= 14.0 -> 75.0
+                zoom >= 12.0 -> 200.0
+                else -> 500.0
+            }
+            val hitHazard = _roadHazards.value
+                .map { it to GeoMath.meters(lat, lng, it.lat, it.lng) }
+                .filter { it.second <= tapRadiusM }
+                .minByOrNull { it.second }
+                ?.first
+            if (hitHazard != null) {
+                clearIdentify()
+                _selectedHazard.value = hitHazard
+                return
+            }
+        }
+        _selectedHazard.value = null
+
+        mapController.updatePicked(lat, lng)
         val carPt = if (AppPrefs.mode.value == AppMode.CAR) CarTrackingService.status.value.pos else _phone.value.car
 
         val origin = currentUserOrigin()
@@ -2510,6 +2650,245 @@ class SayaratiViewModel(
             )
         }
         _speed.value = cur.copy(speed = kmh, over = over, camDist = nearestCam)
+    }
+
+    // ---- Community & Convoy Road Hazard Engine (300–400m Voice & Visual Alerts) ----
+
+    fun selectHazard(hazard: RoadHazard?) {
+        _selectedHazard.value = hazard
+    }
+
+    fun dismissActiveHazardWarning() {
+        dismissedWarningHazardId = _activeHazardWarning.value?.hazard?.id
+        _activeHazardWarning.value = null
+    }
+
+    fun quickDropLastHazard() {
+        reportRoadHazard(_lastHazardType.value)
+    }
+
+    fun reportRoadHazard(
+        type: RoadHazardType,
+        note: String = "",
+        customLat: Double? = null,
+        customLng: Double? = null
+    ) {
+        AppPrefs.lastHazardType = type.id
+        _lastHazardType.value = type
+
+        val origin = if (customLat != null && customLng != null) {
+            customLat to customLng
+        } else {
+            currentUserOrigin() ?: mapController.camera.value.let { it.lat to it.lng }
+        }
+        val (lat, lng) = origin
+        val now = System.currentTimeMillis()
+        val liveHdg = when {
+            AppPrefs.mode.value == AppMode.CAR -> CarTrackingService.status.value.pos?.hdg ?: mapController.heading.roundToInt()
+            else -> _userPos.value?.hdg ?: mapController.heading.roundToInt()
+        }.coerceIn(-1, 360)
+
+        // Smart Auto-Deduplication: if the same hazard type is already marked within 45m, confirm it (+1) instead of duplicating!
+        val duplicate = _roadHazards.value.firstOrNull { existing ->
+            existing.type == type && GeoMath.meters(lat, lng, existing.lat, existing.lng) <= 45.0
+        }
+        if (duplicate != null) {
+            warnedHazardAt[duplicate.id] = now
+            confirmRoadHazard(duplicate.id, silent = true)
+            emitToast("✅ تم تأكيد «${type.label}» في هذا الموقع (${duplicate.confirmCount + 1} تأكيدات)")
+            VoiceEngine.say("تم تأكيد ${type.voicePhrase} في هذا الموقع", urgent = true)
+            return
+        }
+
+        val convoyCode = if (_convoy.value.active) _convoy.value.code else ""
+        val reporterName = AppPrefs.convoyDisplayName.trim()
+            .ifEmpty { AppPrefs.carName.trim() }
+            .ifEmpty { "سائق سيارتي" }
+            .take(40)
+        val hazardId = "haz_${now}_${(1000..9999).random()}"
+
+        val newHazard = RoadHazard(
+            id = hazardId,
+            userId = activeUid.ifBlank { "local" },
+            reporterName = reporterName,
+            type = type,
+            note = note.trim().take(80),
+            lat = lat,
+            lng = lng,
+            hdg = liveHdg,
+            convoyCode = convoyCode,
+            confirmCount = 1,
+            goneCount = 0,
+            recordedAt = now
+        )
+
+        // Suppress self-warning right after dropping; will re-arm once user moves > 550m away
+        warnedHazardAt[hazardId] = now
+        knownHazardIds.add(hazardId)
+
+        // Optimistic immediate map & offline cache update
+        MapStyleEngine.setOverlay("hazards", true)
+        val updated = (listOf(newHazard) + _roadHazards.value).distinctBy { it.id }
+        _roadHazards.value = updated
+        mapController.updateHazards(updated, _convoy.value.code)
+        viewModelScope.launch(Dispatchers.IO) {
+            AppPrefs.saveCachedHazards(updated)
+        }
+
+        val convoyMsg = if (convoyCode.isNotEmpty()) " وإرساله للقافلة" else " للجميع"
+        emitToast("⚠️ تم حفظ «${type.label}» على الخريطة$convoyMsg ✅")
+        VoiceEngine.say("تم حفظ ${type.voicePhrase} على الخريطة$convoyMsg", urgent = true)
+
+        if (activeUid.isNotBlank()) {
+            viewModelScope.launch {
+                val res = fsRepo.createRoadHazard(
+                    hazardId = hazardId,
+                    reporterName = reporterName,
+                    type = type.id,
+                    note = newHazard.note,
+                    lat = lat,
+                    lng = lng,
+                    hdg = liveHdg,
+                    convoyCode = convoyCode,
+                    recordedAt = now
+                )
+                if (res.isFailure) {
+                    emitToast("تم الحفظ محلياً — سيتزامن للجميع فور توفر الإنترنت")
+                }
+            }
+        } else {
+            emitToast("تم الحفظ محلياً — سجّل بحساب Google لمشاركته مع الجميع")
+        }
+    }
+
+    fun confirmRoadHazard(hazardId: String, silent: Boolean = false) {
+        val voteKey = "c_$hazardId"
+        if (!votedHazardIds.add(voteKey)) {
+            if (!silent) emitToast("سبق وأكّدت هذا التنبيه 👍")
+            return
+        }
+        // Optimistic UI update
+        val updated = _roadHazards.value.map { h ->
+            if (h.id == hazardId) h.copy(confirmCount = h.confirmCount + 1) else h
+        }
+        _roadHazards.value = updated
+        _selectedHazard.value = _selectedHazard.value?.let { if (it.id == hazardId) it.copy(confirmCount = it.confirmCount + 1) else it }
+        if (_activeHazardWarning.value?.hazard?.id == hazardId) {
+            dismissActiveHazardWarning()
+        }
+        if (!silent) emitToast("👍 شكراً! تم تأكيد وجود التنبيه للسائقين")
+        if (activeUid.isNotBlank()) {
+            viewModelScope.launch { fsRepo.voteRoadHazard(hazardId, confirm = true) }
+        }
+    }
+
+    fun markRoadHazardGone(hazardId: String) {
+        val voteKey = "g_$hazardId"
+        if (!votedHazardIds.add(voteKey)) {
+            emitToast("سبق وبلّغت عن زوال هذا التنبيه")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val updated = _roadHazards.value.map { h ->
+            if (h.id == hazardId) h.copy(goneCount = h.goneCount + 1) else h
+        }.filter { it.isActive(now) }
+        _roadHazards.value = updated
+        if (updated.none { it.id == hazardId }) {
+            _selectedHazard.value = null
+            if (MapStyleEngine.config.value.has("hazards")) {
+                mapController.updateHazards(updated, _convoy.value.code)
+            }
+        }
+        if (_activeHazardWarning.value?.hazard?.id == hazardId) {
+            dismissActiveHazardWarning()
+        }
+        emitToast("✅ شكراً! تم تسجيل أن العائق لم يعد موجوداً")
+        if (activeUid.isNotBlank()) {
+            viewModelScope.launch { fsRepo.voteRoadHazard(hazardId, confirm = false) }
+        }
+    }
+
+    fun deleteRoadHazard(hazardId: String) {
+        val updated = _roadHazards.value.filterNot { it.id == hazardId }
+        _roadHazards.value = updated
+        if (_selectedHazard.value?.id == hazardId) _selectedHazard.value = null
+        if (_activeHazardWarning.value?.hazard?.id == hazardId) _activeHazardWarning.value = null
+        if (MapStyleEngine.config.value.has("hazards")) {
+            mapController.updateHazards(updated, _convoy.value.code)
+        }
+        viewModelScope.launch(Dispatchers.IO) { AppPrefs.saveCachedHazards(updated) }
+        emitToast("🗑️ تم حذف نقطة التحذير")
+        if (activeUid.isNotBlank()) {
+            viewModelScope.launch { fsRepo.deleteRoadHazard(hazardId) }
+        }
+    }
+
+    private fun shortestAngleDiff(a: Double, b: Double): Double {
+        var d = (b - a + 540.0) % 360.0 - 180.0
+        if (d < -180.0) d += 360.0
+        return kotlin.math.abs(d)
+    }
+
+    private fun checkRoadHazardProximity(lat: Double, lng: Double, kmh: Int, headingDeg: Int) {
+        val list = _roadHazards.value
+        if (list.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        // Speed-adaptive alert radius: 400m on highways (>= 70 km/h), 300m in city/desert (< 70 km/h)
+        val alertRadiusM = if (kmh >= 70) 400.0 else 300.0
+        val useHeadingCone = kmh >= 12 && headingDeg in 0..360
+        val effectiveRadiusM = if (kmh < 12) 250.0 else alertRadiusM
+
+        var nearest: RoadHazard? = null
+        var nearestDist = Double.POSITIVE_INFINITY
+
+        for (h in list) {
+            val dist = GeoMath.meters(lat, lng, h.lat, h.lng)
+            // Re-arm hazard cleanly once driver moves > 550m away so future passes always alert!
+            if (dist > 550.0) {
+                warnedHazardAt.remove(h.id)
+                if (dismissedWarningHazardId == h.id) dismissedWarningHazardId = null
+                continue
+            }
+            if (dist > effectiveRadiusM) continue
+
+            if (useHeadingCone) {
+                val brgToHazard = GeoMath.bearing(lat, lng, h.lat, h.lng)
+                // Only warn for hazards genuinely ahead within ±75° cone of travel direction
+                if (shortestAngleDiff(headingDeg.toDouble(), brgToHazard) > 75.0) continue
+            }
+
+            if (dist < nearestDist) {
+                nearestDist = dist
+                nearest = h
+            }
+        }
+
+        val hit = nearest
+        if (hit == null) {
+            val cur = _activeHazardWarning.value
+            if (cur != null && !cur.fromConvoy) {
+                _activeHazardWarning.value = null
+            }
+            return
+        }
+
+        val isConvoy = _convoy.value.active && hit.convoyCode.equals(_convoy.value.code, ignoreCase = true)
+        if (dismissedWarningHazardId != hit.id) {
+            _activeHazardWarning.value = ActiveHazardWarning(
+                hazard = hit,
+                distanceM = nearestDist.roundToInt(),
+                fromConvoy = isConvoy
+            )
+        }
+
+        val lastSpoken = warnedHazardAt[hit.id] ?: 0L
+        if (now - lastSpoken >= 90_000L && VoiceEngine.hazardAlert.value) {
+            warnedHazardAt[hit.id] = now
+            val distPhrase = VoiceEngine.formatArabicDistance(nearestDist)
+            val prefix = if (isConvoy) "انتبه، تحذير القافلة، " else "انتبه، "
+            VoiceEngine.say("$prefix${hit.type.voicePhrase} أمامك بعد $distPhrase", urgent = true)
+        }
     }
 
     override fun onCleared() {

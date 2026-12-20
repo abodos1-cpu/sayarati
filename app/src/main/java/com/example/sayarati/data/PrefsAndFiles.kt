@@ -26,6 +26,7 @@ import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Pt
+import com.example.sayarati.model.RoadHazard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -376,8 +377,35 @@ object AppPrefs {
         set(value) = prefs.edit().putString("map_base", value).apply()
 
     var mapOverlays: Set<String>
-        get() = prefs.getStringSet("map_overlays_v2", null) ?: setOf("trail", "pins", "names", "tracks")
-        set(value) = prefs.edit().putStringSet("map_overlays_v2", value).apply()
+        get() {
+            val saved = prefs.getStringSet("map_overlays_v2", null)
+                ?: return setOf("trail", "pins", "names", "tracks", "hazards")
+            return if (!prefs.getBoolean("hazards_overlay_migrated", false)) {
+                saved + "hazards"
+            } else saved
+        }
+        set(value) {
+            prefs.edit()
+                .putStringSet("map_overlays_v2", value)
+                .putBoolean("hazards_overlay_migrated", true)
+                .apply()
+        }
+
+    var lastHazardType: String
+        get() = prefs.getString("last_hazard_type", "bump") ?: "bump"
+        set(value) = prefs.edit().putString("last_hazard_type", value).apply()
+
+    fun loadCachedHazards(): List<RoadHazard> {
+        val out = mutableListOf<RoadHazard>()
+        FileStore.readAll("road_hazards_cache.jsonl").forEach { o ->
+            runCatching { out.add(RoadHazard.fromJson(o)) }
+        }
+        return out
+    }
+
+    fun saveCachedHazards(list: List<RoadHazard>) {
+        FileStore.writeAll("road_hazards_cache.jsonl", list.take(500).map { it.toJson() })
+    }
 
     var customMapsJson: String
         get() = prefs.getString("custom_maps", "[]") ?: "[]"
@@ -509,12 +537,13 @@ object AppPrefs {
     // ---- Free-Move & Resizable HUD Layout & Custom Pinned Shortcuts (Car & Phone Independently) ----
     fun defaultHudLayout(phone: Boolean): HudLayoutState = HudLayoutState(
         widgets = mapOf(
-            "top_bar" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.10f else 0.09f, scale = 1.0f),
+            "coords" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.068f else 0.052f, scale = 1.0f),
+            "top_bar" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.145f else 0.135f, scale = 1.0f),
             "bottom_bar" to HudAnchor(xFrac = 0.50f, yFrac = 0.93f, scale = 1.0f),
-            "compass" to HudAnchor(xFrac = 0.11f, yFrac = if (phone) 0.24f else 0.23f, scale = 1.0f),
-            "side_controls" to HudAnchor(xFrac = 0.10f, yFrac = 0.56f, scale = 1.0f),
-            "coords" to HudAnchor(xFrac = 0.50f, yFrac = 0.82f, scale = 1.0f),
-            "speed" to HudAnchor(xFrac = 0.16f, yFrac = 0.76f, scale = 1.0f)
+            "compass" to HudAnchor(xFrac = 0.12f, yFrac = if (phone) 0.165f else 0.17f, scale = 1.0f),
+            "side_controls" to HudAnchor(xFrac = 0.10f, yFrac = 0.54f, scale = 1.0f),
+            "speed" to HudAnchor(xFrac = 0.15f, yFrac = 0.77f, scale = 1.0f),
+            "hazard_btn" to HudAnchor(xFrac = 0.90f, yFrac = if (phone) 0.74f else 0.72f, scale = 1.0f)
         ),
         shortcuts = emptyList()
     )
@@ -523,16 +552,16 @@ object AppPrefs {
         if (phone) _hudLayoutPhone else _hudLayoutCar
 
     private fun hudPrefKey(phone: Boolean): String =
-        if (phone) "hud_layout_phone_v2" else "hud_layout_car_v2"
+        if (phone) "hud_layout_phone_v3" else "hud_layout_car_v3"
 
     private fun hudLegacyPrefKey(phone: Boolean): String =
-        if (phone) "hud_layout_phone_v1" else "hud_layout_car_v1"
+        if (phone) "hud_layout_phone_v2" else "hud_layout_car_v2"
 
     private fun loadHudLayout(phone: Boolean): HudLayoutState {
         val defaults = defaultHudLayout(phone)
         val raw = prefs.getString(hudPrefKey(phone), null)
         if (raw == null) {
-            // Migrate any user-pinned shortcuts from v1 cleanly while using fixed on-screen v2 default positions
+            // Migrate any user-pinned shortcuts from v2 cleanly while applying new top-center coords defaults
             val legacyRaw = prefs.getString(hudLegacyPrefKey(phone), null) ?: return defaults
             return runCatching {
                 val root = JSONObject(legacyRaw)
@@ -543,9 +572,10 @@ object AppPrefs {
                         val o = sArr.optJSONObject(i) ?: continue
                         val id = o.optString("id", "").trim()
                         if (id.isNotEmpty()) {
-                            val xF = if (i < 5) 0.25f else 0.42f
-                            val yF = (0.34f + (i % 5) * 0.11f).coerceIn(0.20f, 0.76f)
-                            sList.add(CustomShortcutPin(id = id, xFrac = xF, yFrac = yF, scale = 1.0f))
+                            val xF = o.optDouble("x", if (i < 5) 0.25 else 0.42).toFloat().coerceIn(0.0f, 1.0f)
+                            val yF = o.optDouble("y", (0.34 + (i % 5) * 0.11)).toFloat().coerceIn(0.0f, 1.0f)
+                            val sc = o.optDouble("s", 1.0).toFloat().coerceIn(0.55f, 1.65f)
+                            sList.add(CustomShortcutPin(id = id, xFrac = xF, yFrac = yF, scale = sc))
                         }
                     }
                 }

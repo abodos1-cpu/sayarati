@@ -177,6 +177,25 @@ data class ConvoyMemberDoc(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class RoadHazardDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val reporterName: String = "",
+    val type: String = "bump",
+    val note: String = "",
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
+    val hdg: Long = -1L,
+    val convoyCode: String = "",
+    val confirmCount: Long = 1L,
+    val goneCount: Long = 0L,
+    val recordedAt: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -777,6 +796,112 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // ─── Shared Community Road Hazards (/road_hazards/{hazardId}) ────────
+
+    fun observeRoadHazards(): Flow<List<RoadHazardDoc>> = flow {
+        val uid = requireUserId()
+        val path = "road_hazards"
+        emitAll(
+            db.collection("road_hazards")
+                .orderBy("recordedAt", Query.Direction.DESCENDING)
+                .limit(500)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(RoadHazardDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun createRoadHazard(
+        hazardId: String,
+        reporterName: String,
+        type: String,
+        note: String,
+        lat: Double,
+        lng: Double,
+        hdg: Int,
+        convoyCode: String,
+        recordedAt: Long
+    ): Result<Unit> {
+        val safeId = sanitizeId(hazardId)
+        val safeType = if (type in setOf("bump", "pothole", "radar", "sand", "camel", "flood", "police")) type else "bump"
+        val normConvoy = normalizeConvoyCode(convoyCode).let { if (isValidConvoyCode(it)) it else "" }
+        val docPath = "road_hazards/$safeId"
+        return try {
+            val uid = requireUserId()
+            val safeName = reporterName.trim().ifEmpty { "سائق سيارتي" }.take(40)
+            val safeNote = note.trim().take(80)
+            db.collection("road_hazards").document(safeId).set(
+                mapOf(
+                    "userId" to uid,
+                    "reporterName" to safeName,
+                    "type" to safeType,
+                    "note" to safeNote,
+                    "lat" to lat.coerceIn(-90.0, 90.0),
+                    "lng" to lng.coerceIn(-180.0, 180.0),
+                    "hdg" to hdg.coerceIn(-1, 360).toLong(),
+                    "convoyCode" to normConvoy,
+                    "confirmCount" to 1L,
+                    "goneCount" to 0L,
+                    "recordedAt" to recordedAt.coerceAtLeast(0L),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun voteRoadHazard(hazardId: String, confirm: Boolean): Result<Unit> {
+        val safeId = sanitizeId(hazardId)
+        val docPath = "road_hazards/$safeId"
+        return try {
+            requireUserId()
+            val field = if (confirm) "confirmCount" else "goneCount"
+            db.collection("road_hazards").document(safeId).update(
+                mapOf(
+                    field to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRoadHazard(hazardId: String): Result<Unit> {
+        val safeId = sanitizeId(hazardId)
+        val docPath = "road_hazards/$safeId"
+        return try {
+            requireUserId()
+            db.collection("road_hazards").document(safeId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }

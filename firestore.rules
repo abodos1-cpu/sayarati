@@ -214,5 +214,47 @@ service cloud.firestore {
         allow delete: if isOwner(memberUid) && isValidConvoyCode(code);
       }
     }
+
+    function isValidRoadHazard(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 40 &&
+        data.type is string && data.type in ['bump', 'pothole', 'radar', 'sand', 'camel', 'flood', 'police'] &&
+        data.note is string && data.note.size() <= 80 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.hdg is int && data.hdg >= -1 && data.hdg <= 360 &&
+        data.convoyCode is string && (data.convoyCode == '' || isValidConvoyCode(data.convoyCode)) &&
+        data.confirmCount is int && data.confirmCount >= 1 && data.confirmCount <= 100000 &&
+        data.goneCount is int && data.goneCount >= 0 && data.goneCount <= 100000 &&
+        data.recordedAt is int && data.recordedAt >= 0 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /road_hazards/{hazardId} {
+      // Shared community hazard map: all authenticated Sayarati users can read & list road hazards
+      allow get: if isSignedIn() && isValidId(hazardId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(hazardId) &&
+        incoming().keys().hasAll(['userId', 'reporterName', 'type', 'note', 'lat', 'lng', 'hdg', 'convoyCode', 'confirmCount', 'goneCount', 'recordedAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'reporterName', 'type', 'note', 'lat', 'lng', 'hdg', 'convoyCode', 'confirmCount', 'goneCount', 'recordedAt', 'createdAt', 'updatedAt']) &&
+        isValidRoadHazard(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().confirmCount == 1 &&
+        incoming().goneCount == 0;
+      allow update: if isSignedIn() && isValidId(hazardId) &&
+        isValidRoadHazard(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().lat == existing().lat &&
+        incoming().lng == existing().lng &&
+        incoming().type == existing().type &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'goneCount', 'updatedAt']) &&
+        (
+          (incoming().confirmCount == existing().confirmCount + 1 && incoming().goneCount == existing().goneCount) ||
+          (incoming().goneCount == existing().goneCount + 1 && incoming().confirmCount == existing().confirmCount)
+        );
+      allow delete: if isSignedIn() && isValidId(hazardId) && existing().userId == request.auth.uid;
+    }
   }
 }

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -107,6 +108,7 @@ data class HudShortcutSpec(
 object HudShortcutCatalog {
     val all: List<HudShortcutSpec> = listOf(
         HudShortcutSpec("save_pin", "ثبّت كشتة هنا", "ثبّت", Icons.Filled.AddLocationAlt, SayAccent),
+        HudShortcutSpec("road_hazards", "نقاط التحذير (مطبات/رادار)", "تحذيرات", Icons.Filled.Warning, Color(0xFFF59E0B)),
         HudShortcutSpec("pins", "كشتاتي المحفوظة", "كشتاتي", Icons.Filled.Bookmark, SayBlue),
         HudShortcutSpec("desert_guide", "البوصلة والقبلة والطقس", "البوصلة", Icons.Filled.Explore, SayAccent),
         HudShortcutSpec("convoy", "القافلة الجماعية", "القافلة", Icons.Filled.Groups, SayGreen),
@@ -133,6 +135,7 @@ object HudShortcutCatalog {
         "side_controls" -> "أزرار التحكم"
         "coords" -> "إحداثيات الموقع"
         "speed" -> "عداد السرعة"
+        "hazard_btn" -> "زر التحذير السريع"
         else -> if (slotKey.startsWith("sc_")) {
             byId(slotKey.removePrefix("sc_"))?.label ?: "اختصار"
         } else "عنصر الشاشة"
@@ -386,7 +389,7 @@ fun FloatingShortcutButton(
     editMode: Boolean,
     onClick: () -> Unit
 ) {
-    val ui by AppPrefs.ui.collectAsState()
+    val hc = rememberHudColors()
     val btnSize = if (compact) 48.dp else 54.dp
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -395,9 +398,9 @@ fun FloatingShortcutButton(
         Surface(
             onClick = { if (!editMode) onClick() },
             shape = CircleShape,
-            color = ui.cardColor,
-            border = BorderStroke(1.5.dp, spec.accent.copy(alpha = 0.8f)),
-            shadowElevation = 6.dp,
+            color = hc.surface,
+            border = BorderStroke(1.5.dp, if (hc.isDark) spec.accent.copy(alpha = 0.8f) else hc.border),
+            shadowElevation = if (hc.isDark) 6.dp else 5.dp,
             modifier = Modifier.size(btnSize)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -412,15 +415,17 @@ fun FloatingShortcutButton(
         Spacer(Modifier.height(2.dp))
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = Color(0xCC0A0F16)
+            color = hc.surface,
+            border = BorderStroke(1.dp, hc.border),
+            shadowElevation = 2.dp
         ) {
             Text(
                 spec.shortLabel,
-                color = Color.White,
+                color = hc.textPrimary,
                 fontSize = if (compact) 9.5.sp else 10.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
-                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
             )
         }
     }

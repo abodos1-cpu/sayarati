@@ -49,6 +49,7 @@ fun VoiceAlertsSheetContent(
     val speedOn by VoiceEngine.speedAlert.collectAsState()
     val offTrailOn by VoiceEngine.offTrailAlert.collectAsState()
     val convoyOn by VoiceEngine.convoyAlert.collectAsState()
+    val hazardOn by VoiceEngine.hazardAlert.collectAsState()
 
     Column(
         modifier = Modifier
@@ -90,6 +91,14 @@ fun VoiceAlertsSheetContent(
             enabled = masterOn,
             onToggle = { VoiceEngine.setSpeedAlert(it) },
             tag = "voice_speed_switch"
+        )
+        VoiceToggleRow(
+            title = "تنبيه نقاط التحذير (مطبات / حفر / رادارات)",
+            sub = "ينبّهك صوتياً تلقائياً قبل الوصول بـ 300–400 متر في طريقك",
+            checked = hazardOn && masterOn,
+            enabled = masterOn,
+            onToggle = { VoiceEngine.setHazardAlert(it) },
+            tag = "voice_hazard_switch"
         )
         VoiceToggleRow(
             title = "تنبيهات طوارئ القافلة (غراز / توقف / تجمع)",

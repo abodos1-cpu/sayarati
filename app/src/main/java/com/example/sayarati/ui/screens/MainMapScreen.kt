@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.outlined.Shield
@@ -84,6 +85,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -126,16 +128,24 @@ import com.example.sayarati.ui.components.HudEditBanner
 import com.example.sayarati.ui.components.HudFreeCanvas
 import com.example.sayarati.ui.components.HudShortcutCatalog
 import com.example.sayarati.ui.components.IdentifyBubbleCard
+import com.example.sayarati.ui.components.LocalHudDark
+import com.example.sayarati.ui.components.LocalMapDark
+import com.example.sayarati.ui.components.ActiveHazardAlertBanner
 import com.example.sayarati.ui.components.ProNavBanner
+import com.example.sayarati.ui.components.QuickHazardDropBar
+import com.example.sayarati.ui.components.QuickHazardFloatingButton
+import com.example.sayarati.ui.components.RoadHazardsSheetContent
 import com.example.sayarati.ui.components.RoutePreviewCard
 import com.example.sayarati.ui.components.SayNavBar
 import com.example.sayarati.ui.components.SayNavItem
+import com.example.sayarati.ui.components.SelectedHazardPopupCard
 import com.example.sayarati.ui.components.ShortcutPickerSheetContent
 import com.example.sayarati.ui.components.SideBtn
 import com.example.sayarati.ui.components.SpeedBadge
 import com.example.sayarati.ui.components.StatusChip
 import com.example.sayarati.ui.components.StatusLine
 import com.example.sayarati.ui.components.ZoomButtons
+import com.example.sayarati.ui.components.rememberHudColors
 import com.example.sayarati.ui.map.SayMapView
 import com.example.sayarati.ui.viewmodel.SpeedUiState
 import com.example.sayarati.ui.sheets.AboutDialog
@@ -167,7 +177,7 @@ import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import java.util.Locale
 
 private enum class ActiveSheet {
-    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP
+    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP, HAZARDS
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -199,16 +209,22 @@ fun MainMapScreen(
     val hudLayout by AppPrefs.hudLayoutFlow(isPhone).collectAsState()
     val autoGuardOnPark by AppPrefs.autoGuardOnPark.collectAsState()
     val isNightUi by vm.isNightUi.collectAsState()
+    val mapConfig by vm.mapConfig.collectAsState()
     val solarHint by vm.solarHint.collectAsState()
     val displayMode by AppPrefs.displayMode.collectAsState()
     val quickStops by vm.quickStops.collectAsState()
     val quickStopsLoading by vm.quickStopsLoading.collectAsState()
     val savedPins by AppPrefs.pins.collectAsState()
+    val roadHazards by vm.roadHazards.collectAsState()
+    val activeHazardWarning by vm.activeHazardWarning.collectAsState()
+    val selectedHazard by vm.selectedHazard.collectAsState()
+    val lastHazardType by vm.lastHazardType.collectAsState()
 
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
     var desertGuideTarget by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
     var statusExpanded by remember { mutableStateOf(false) }
+    var hazardBarOpen by remember { mutableStateOf(false) }
     var hudEditMode by remember { mutableStateOf(false) }
     var selectedHudKey by remember { mutableStateOf<String?>(null) }
     var editBannerBottom by remember { mutableStateOf(false) }
@@ -361,6 +377,7 @@ fun MainMapScreen(
     fun triggerCustomShortcut(id: String) {
         when (id) {
             "save_pin" -> openPinAtCurrent()
+            "road_hazards" -> sheet = ActiveSheet.HAZARDS
             "pins" -> sheet = ActiveSheet.PINS
             "desert_guide" -> openDesertGuideAtCurrent()
             "convoy" -> sheet = ActiveSheet.CONVOY
@@ -433,7 +450,7 @@ fun MainMapScreen(
         val barWidth = (maxWidth - 20.dp).coerceAtMost(600.dp)
         fun selectSlot(key: String) {
             selectedHudKey = key
-            if (key == "top_bar") editBannerBottom = true
+            if (key == "top_bar" || key == "coords") editBannerBottom = true
             else if (key == "bottom_bar") editBannerBottom = false
         }
         fun currentSelectedScale(): Float {
@@ -454,7 +471,11 @@ fun MainMapScreen(
             }
         }
 
-        // 2. FIXED Zoom In / Zoom Out / 3D Controls (Always visible, fixed classic right-side position!)
+        CompositionLocalProvider(
+            LocalHudDark provides isNightUi,
+            LocalMapDark provides mapConfig.isDarkBase
+        ) {
+        // 2. FIXED Zoom In / Zoom Out / 3D Controls (Always visible, fixed classic position — crisp white in Day, dark in Night!)
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
@@ -471,116 +492,121 @@ fun MainMapScreen(
         }
 
         // 3. Unrestricted Physical-LTR Free-Move & Live-Resize HUD Canvas
-        //    Includes: Top Bar, Bottom Bar, Compass, Side Controls, Current Coords, Speed, and ALL Custom Shortcuts!
+        //    Top status bar is hidden completely — replaced cleanly by transparent DDM coordinates at top center!
         HudFreeCanvas(modifier = Modifier.fillMaxSize().zIndex(8f)) {
-            // 3A. Top Bar (Status Header / Trip Preview / ProNavBanner) — freely movable & resizable
-            val topPos = anchorFor("top_bar")
-            DraggableHudSlot(
-                slotKey = "top_bar",
-                xFrac = topPos.xFrac,
-                yFrac = topPos.yFrac,
-                scale = topPos.scale,
-                containerWidthPx = containerW,
-                containerHeightPx = containerH,
-                editMode = hudEditMode,
-                selected = selectedHudKey == "top_bar",
-                onSelect = { selectSlot("top_bar") },
-                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "top_bar", x, y) },
-                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "top_bar", s) }
-            ) {
-                Box(modifier = Modifier.width(barWidth)) {
-                    val activePreview = previewTrip
-                    if (activePreview != null) {
-                        GlassCard(
-                            modifier = Modifier.fillMaxWidth().testTag("trip_preview_banner"),
-                            padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+            // 3A. Contextual Top Banner (ONLY shown during active Turn-by-Turn Navigation, Trip Preview, BackGuide, or Theft Alarm)
+            val activePreview = previewTrip
+            val activeBackFrom = if (!isPhone) carStatus.pos else userPos
+            val showTopContextBanner = activePreview != null ||
+                nav.active || (nav.loading && nav.route == null) ||
+                (isPhone && phoneState.alarm) ||
+                (backMode && tripStart != null && activeBackFrom != null)
+
+            if (showTopContextBanner) {
+                val topPos = anchorFor("top_bar")
+                val hc = rememberHudColors()
+                DraggableHudSlot(
+                    slotKey = "top_bar",
+                    xFrac = topPos.xFrac,
+                    yFrac = topPos.yFrac,
+                    scale = topPos.scale,
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
+                    editMode = hudEditMode,
+                    selected = selectedHudKey == "top_bar",
+                    onSelect = { selectSlot("top_bar") },
+                    onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "top_bar", x, y) },
+                    onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "top_bar", s) }
+                ) {
+                    Box(modifier = Modifier.width(barWidth)) {
+                        if (activePreview != null) {
+                            GlassCard(
+                                modifier = Modifier.fillMaxWidth().testTag("trip_preview_banner"),
+                                padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        "معاينة المسار (${GeoMath.fmtDist(activePreview.distanceMeters)})",
-                                        color = SayGreen,
-                                        fontSize = if (isCompact) 13.sp else 14.sp,
-                                        fontWeight = FontWeight.Black,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        "🟢 البداية ← 🔴 النهاية • ${activePreview.pts.size} نقطة",
-                                        color = SayTextSecondary,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = { vm.clearTripPreview() },
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(Icons.Filled.Close, contentDescription = "إغلاق المعاينة", tint = Color.White, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("إغلاق", color = Color.White, fontSize = 12.sp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "معاينة المسار (${GeoMath.fmtDist(activePreview.distanceMeters)})",
+                                            color = if (hc.isDark) SayGreen else Color(0xFF15803D),
+                                            fontSize = if (isCompact) 13.sp else 14.sp,
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            "🟢 البداية ← 🔴 النهاية • ${activePreview.pts.size} نقطة",
+                                            color = hc.textSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { vm.clearTripPreview() },
+                                        border = BorderStroke(1.dp, hc.border),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "إغلاق المعاينة", tint = hc.iconTint, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("إغلاق", color = hc.textPrimary, fontSize = 12.sp)
+                                    }
                                 }
                             }
+                        } else if (nav.active || (nav.loading && nav.route == null)) {
+                            ProNavBanner(
+                                nav = nav,
+                                onStop = { vm.stopNavigation() },
+                                onAddStop = { sheet = ActiveSheet.ADD_STOP },
+                                onRemoveStop = { vm.removeWaypointStop(it) }
+                            )
+                        } else if (isPhone && phoneState.alarm) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xF5B91C1C),
+                                border = BorderStroke(1.5.dp, Color(0xFFFCA5A5)),
+                                shadowElevation = 10.dp,
+                                modifier = Modifier.fillMaxWidth().testTag("theft_alarm_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "🚨 تنبيه أمان: ${phoneState.alarmReason.ifBlank { "تحركت السيارة!" }}",
+                                            color = Color.White,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 2
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { vm.dismissPhoneAlarm(disarmGuardToo = true) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF991B1B)),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("إيقاف", fontSize = 12.sp, fontWeight = FontWeight.Black)
+                                    }
+                                }
+                            }
+                        } else if (backMode && tripStart != null && activeBackFrom != null) {
+                            GlassCard(
+                                modifier = Modifier.fillMaxWidth().testTag("back_guide_banner"),
+                                padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                BackGuide(from = activeBackFrom, to = tripStart!!)
+                            }
                         }
-                    } else if (nav.active || (nav.loading && nav.route == null)) {
-                        ProNavBanner(
-                            nav = nav,
-                            onStop = { vm.stopNavigation() },
-                            onAddStop = { sheet = ActiveSheet.ADD_STOP },
-                            onRemoveStop = { vm.removeWaypointStop(it) }
-                        )
-                    } else if (!isPhone) {
-                        CarStatusHeader(
-                            gps = carStatus.gps,
-                            net = carStatus.net,
-                            bt = carStatus.bt,
-                            channelLabel = carStatus.channelLabel,
-                            netOk = carStatus.netOk,
-                            btOk = carStatus.btOk,
-                            pos = carStatus.pos,
-                            backMode = backMode,
-                            tripStart = tripStart,
-                            compact = isCompact,
-                            expanded = statusExpanded,
-                            onToggleExpand = { statusExpanded = !statusExpanded },
-                            onOpenMesh = { sheet = ActiveSheet.MESH }
-                        )
-                    } else {
-                        PhoneStatusHeader(
-                            userPos = userPos,
-                            backMode = backMode,
-                            tripStart = tripStart,
-                            paired = phoneState.paired,
-                            carName = phoneState.carName,
-                            car = phoneState.car,
-                            up = phoneState.up,
-                            source = phoneState.source,
-                            channelBadge = phoneState.channelBadge,
-                            ignition = phoneState.ignition,
-                            alarm = phoneState.alarm,
-                            alarmReason = phoneState.alarmReason,
-                            guardActive = phoneState.guard != null,
-                            btScanning = phoneState.btScanning,
-                            btAutoListening = phoneState.btAutoListening,
-                            phoneRecording = phoneRecording,
-                            compact = isCompact,
-                            expanded = statusExpanded,
-                            onToggleExpand = { statusExpanded = !statusExpanded },
-                            onLocateMe = { vm.locateMe() },
-                            onFindCar = { vm.findCar() },
-                            onOpenQrScanner = onOpenQrScanner,
-                            onOpenMesh = { sheet = ActiveSheet.MESH },
-                            onSendSms = { launchEmergencySms() },
-                            onDismissAlarm = { vm.dismissPhoneAlarm(disarmGuardToo = true) }
-                        )
                     }
                 }
             }
@@ -712,6 +738,35 @@ fun MainMapScreen(
                 }
             }
 
+            // 3E-2. 1-Tap Quick Road Hazard Button — freely movable & resizable!
+            val hazardBtnPos = anchorFor("hazard_btn")
+            DraggableHudSlot(
+                slotKey = "hazard_btn",
+                xFrac = hazardBtnPos.xFrac,
+                yFrac = hazardBtnPos.yFrac,
+                scale = hazardBtnPos.scale,
+                containerWidthPx = containerW,
+                containerHeightPx = containerH,
+                editMode = hudEditMode,
+                selected = selectedHudKey == "hazard_btn",
+                onSelect = { selectSlot("hazard_btn") },
+                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "hazard_btn", x, y) },
+                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "hazard_btn", s) }
+            ) {
+                QuickHazardFloatingButton(
+                    expanded = hazardBarOpen,
+                    lastType = lastHazardType,
+                    convoyActive = convoyState.active,
+                    compact = isCompact,
+                    editMode = hudEditMode,
+                    onToggleBar = { hazardBarOpen = !hazardBarOpen },
+                    onInstantDrop = {
+                        hazardBarOpen = false
+                        vm.quickDropLastHazard()
+                    }
+                )
+            }
+
             // 3F. Bottom Navigation Bar — freely movable & resizable!
             val bottomPos = anchorFor("bottom_bar")
             DraggableHudSlot(
@@ -763,12 +818,18 @@ fun MainMapScreen(
             }
         }
 
-        // 4. Contextual Floating Cards (Route Preview / Smart Identify) above bottom area
-        if (!hudEditMode && ((nav.previewMode && nav.route != null) || identify.visible)) {
+        // 4. Contextual Floating Cards (300–400m Road Hazard Alert / 1-Tap Hazard Drop Bar / Selected Hazard / Route Preview / Smart Identify)
+        val hasContextualCard = activeHazardWarning != null ||
+            hazardBarOpen ||
+            selectedHazard != null ||
+            (nav.previewMode && nav.route != null) ||
+            identify.visible
+        if (!hudEditMode && hasContextualCard) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .widthIn(max = 580.dp)
                     .navigationBarsPadding()
                     .padding(
                         start = if (isCompact) 10.dp else 12.dp,
@@ -779,7 +840,45 @@ fun MainMapScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp)
             ) {
-                if (nav.previewMode && nav.route != null) {
+                activeHazardWarning?.let { warn ->
+                    ActiveHazardAlertBanner(
+                        warning = warn,
+                        onConfirm = { vm.confirmRoadHazard(warn.hazard.id) },
+                        onGone = { vm.markRoadHazardGone(warn.hazard.id) },
+                        onDismiss = { vm.dismissActiveHazardWarning() }
+                    )
+                }
+                if (hazardBarOpen) {
+                    QuickHazardDropBar(
+                        convoyActive = convoyState.active,
+                        lastType = lastHazardType,
+                        onDrop = { type ->
+                            hazardBarOpen = false
+                            vm.reportRoadHazard(type)
+                        },
+                        onOpenSheet = {
+                            hazardBarOpen = false
+                            sheet = ActiveSheet.HAZARDS
+                        },
+                        onDismiss = { hazardBarOpen = false }
+                    )
+                } else if (selectedHazard != null) {
+                    val sel = selectedHazard!!
+                    SelectedHazardPopupCard(
+                        hazard = sel,
+                        userOrigin = vm.currentUserOrigin(),
+                        isOwner = sel.userId == vm.currentUserId() || sel.userId == "local",
+                        isFromMyConvoy = convoyState.active && sel.convoyCode.equals(convoyState.code, ignoreCase = true),
+                        onConfirm = { vm.confirmRoadHazard(sel.id) },
+                        onGone = { vm.markRoadHazardGone(sel.id) },
+                        onNavigate = {
+                            vm.selectHazard(null)
+                            vm.startNavigation(sel.lat, sel.lng, sel.type.label)
+                        },
+                        onDelete = { vm.deleteRoadHazard(sel.id) },
+                        onDismiss = { vm.selectHazard(null) }
+                    )
+                } else if (nav.previewMode && nav.route != null) {
                     RoutePreviewCard(
                         nav = nav,
                         onSelectRoute = { vm.selectAlternativeRoute(it) },
@@ -831,6 +930,7 @@ fun MainMapScreen(
                 }
             }
         }
+        } // end CompositionLocalProvider(LocalHudDark, LocalMapDark)
 
         // 5. Floating HUD Edit Mode Control Bar (auto-flips top/bottom so it never blocks Top or Bottom Bar!)
         if (hudEditMode) {
@@ -888,7 +988,9 @@ fun MainMapScreen(
                     onOpenMesh = { sheet = ActiveSheet.MESH },
                     onToggleBack = { vm.toggleBackMode(); sheet = ActiveSheet.NONE },
                     onSavePin = { sheet = ActiveSheet.NONE; openPinAtCurrent() },
-                    onOpenPins = { sheet = ActiveSheet.PINS }
+                    onOpenPins = { sheet = ActiveSheet.PINS },
+                    onOpenHazards = { sheet = ActiveSheet.HAZARDS },
+                    hazardsCount = roadHazards.size
                 )
                 ActiveSheet.HISTORY -> TripHistorySheetContent(
                     vm = vm,
@@ -1075,6 +1177,22 @@ fun MainMapScreen(
                     onAddStop = { stop ->
                         sheet = ActiveSheet.NONE
                         vm.addWaypointStop(stop)
+                    }
+                )
+                ActiveSheet.HAZARDS -> RoadHazardsSheetContent(
+                    hazards = roadHazards,
+                    userOrigin = vm.currentUserOrigin(),
+                    currentUid = vm.currentUserId(),
+                    activeConvoyCode = if (convoyState.active) convoyState.code else "",
+                    onReport = { type -> vm.reportRoadHazard(type) },
+                    onConfirm = { vm.confirmRoadHazard(it) },
+                    onGone = { vm.markRoadHazardGone(it) },
+                    onDelete = { vm.deleteRoadHazard(it) },
+                    onJumpToHazard = { h ->
+                        sheet = ActiveSheet.NONE
+                        vm.pauseFollow()
+                        vm.mapController.goTo(h.lat, h.lng, 16.5)
+                        vm.selectHazard(h)
                     }
                 )
                 ActiveSheet.NONE -> Unit
@@ -1472,9 +1590,21 @@ private fun TripMenuSheet(
     onOpenMesh: () -> Unit,
     onToggleBack: () -> Unit,
     onSavePin: () -> Unit,
-    onOpenPins: () -> Unit
+    onOpenPins: () -> Unit,
+    onOpenHazards: () -> Unit,
+    hazardsCount: Int
 ) {
     val tiles = buildList {
+        add(
+            MenuTileSpec(
+                Icons.Filled.Warning,
+                "نقاط التحذير",
+                if (hazardsCount > 0) "$hazardsCount مطب/حفرة/رادار للجميع" else "مطبات، حفر، رادارات، تغريز",
+                active = true,
+                activeColor = Color(0xFFF59E0B),
+                onClick = onOpenHazards
+            )
+        )
         add(
             MenuTileSpec(
                 Icons.Filled.Groups,
