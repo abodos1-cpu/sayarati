@@ -265,9 +265,9 @@ fun AuthScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("• تتبع فوري للسيارة عبر Firestore بدون مفاتيح", color = Color.White, fontSize = 13.sp)
+                    Text("• تتبع فوري للسيارة", color = Color.White, fontSize = 13.sp)
                     Text("• مزامنة تلقائية للكشتات ومظهر السيارة", color = Color.White, fontSize = 13.sp)
-                    Text("• خرائط البر وأبراج الاتصالات تعمل مجاناً", color = Color.White, fontSize = 13.sp)
+                    Text("• خرائط البر وأبراج الاتصالات", color = Color.White, fontSize = 13.sp)
                 }
             }
 

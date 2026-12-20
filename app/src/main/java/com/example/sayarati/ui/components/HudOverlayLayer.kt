@@ -3,13 +3,14 @@ package com.example.sayarati.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.absoluteOffset
@@ -20,7 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,12 +42,10 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.OpenInFull
-import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
@@ -55,14 +54,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,8 +70,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -88,13 +87,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBlue
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayTextSecondary
 import com.example.sayarati.ui.theme.SayTileBg
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 data class HudShortcutSpec(
@@ -132,6 +131,7 @@ object HudShortcutCatalog {
         "top_bar" -> "البار العلوي"
         "bottom_bar" -> "البار السفلي"
         "compass" -> "البوصلة"
+        "zoom_controls" -> "أزرار الزوم و 3D"
         "side_controls" -> "أزرار التحكم"
         "coords" -> "إحداثيات الموقع"
         "speed" -> "عداد السرعة"
@@ -162,10 +162,11 @@ fun HudFreeCanvas(
 
 /**
  * Unrestricted free-move + live-resizable HUD slot.
- * - Must be placed inside [HudFreeCanvas] so (0, 0) is physical top-left.
- * - Uses an overlay touch interceptor in edit mode so inner clickable buttons NEVER steal drag touches.
- * - Supports edge-to-edge positioning (0%..100%) and smooth live scaling (55%..165%) via both
- *   the edit bar slider AND a direct corner drag-resize handle on the selected item.
+ * - Directly draggable anywhere on the home screen by touching and dragging (even outside edit mode!)
+ *   without breaking normal quick taps.
+ * - Long-pressing an icon (when [allowLongPressSelect] is true) directly selects it with its corner
+ *   resize handle so any icon can be moved or resized immediately without any obstructive banner.
+ * - In [editMode], a full-size gesture shield allows effortless 1-finger moving & resizing.
  */
 @Composable
 fun DraggableHudSlot(
@@ -177,7 +178,9 @@ fun DraggableHudSlot(
     containerHeightPx: Float,
     editMode: Boolean,
     selected: Boolean = false,
+    allowLongPressSelect: Boolean = true,
     onSelect: () -> Unit = {},
+    onDirectCustomize: () -> Unit = {},
     onPositionCommitted: (Float, Float) -> Unit,
     onScaleCommitted: (Float) -> Unit = {},
     onRemove: (() -> Unit)? = null,
@@ -185,6 +188,7 @@ fun DraggableHudSlot(
 ) {
     if (containerWidthPx <= 1f || containerHeightPx <= 1f) return
 
+    val haptic = LocalHapticFeedback.current
     var slotSize by remember { mutableStateOf(IntSize.Zero) }
     var isDragging by remember { mutableStateOf(false) }
     var isResizing by remember { mutableStateOf(false) }
@@ -220,12 +224,13 @@ fun DraggableHudSlot(
     val curClampedCx by rememberUpdatedState(clampedCx)
     val curClampedCy by rememberUpdatedState(clampedCy)
     val curOnSelect by rememberUpdatedState(onSelect)
+    val curOnDirectCustomize by rememberUpdatedState(onDirectCustomize)
     val curOnMove by rememberUpdatedState(onPositionCommitted)
     val curOnScale by rememberUpdatedState(onScaleCommitted)
 
     val zOrder = when {
-        isDragging || isResizing -> 20f
-        selected && editMode -> 12f
+        isDragging || isResizing -> 24f
+        selected && editMode -> 14f
         else -> 1f
     }
 
@@ -240,24 +245,107 @@ fun DraggableHudSlot(
                 transformOrigin = TransformOrigin.Center
             }
             .then(
-                if (editMode) {
+                if (editMode || isDragging || isResizing) {
                     Modifier
                         .border(
-                            width = if (isDragging || selected) 2.5.dp else 1.5.dp,
+                            width = if (isDragging || isResizing || selected) 2.5.dp else 1.5.dp,
                             color = when {
-                                isDragging || isResizing -> SayGreen
-                                selected -> SayGreen
+                                isDragging || isResizing || selected -> SayGreen
                                 else -> SayAccent.copy(alpha = 0.85f)
                             },
                             shape = RoundedCornerShape(16.dp)
                         )
                         .background(
-                            color = if (selected || isDragging) SayGreen.copy(alpha = 0.14f) else SayAccent.copy(alpha = 0.08f),
+                            color = if (selected || isDragging || isResizing) SayGreen.copy(alpha = 0.14f) else SayAccent.copy(alpha = 0.08f),
                             shape = RoundedCornerShape(16.dp)
                         )
                         .testTag("hud_slot_$slotKey")
                 } else {
                     Modifier
+                        .pointerInput(slotKey, allowLongPressSelect) {
+                            val dragSlop = viewConfiguration.touchSlop * 1.25f
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                val pointerId = down.id
+                                val startPos = down.position
+                                val startMs = System.currentTimeMillis()
+                                var dragging = false
+                                var longPressed = false
+
+                                while (true) {
+                                    val elapsed = System.currentTimeMillis() - startMs
+                                    val waitMs = if (allowLongPressSelect && !dragging && !longPressed) {
+                                        (420L - elapsed).coerceAtLeast(16L)
+                                    } else {
+                                        Long.MAX_VALUE
+                                    }
+                                    val event = if (waitMs < Long.MAX_VALUE) {
+                                        withTimeoutOrNull(waitMs) { awaitPointerEvent(PointerEventPass.Initial) }
+                                    } else {
+                                        awaitPointerEvent(PointerEventPass.Initial)
+                                    }
+
+                                    if (event == null) {
+                                        // Held still past 420ms -> open direct resize/move handle right on this icon
+                                        longPressed = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        curOnDirectCustomize()
+                                        // Drain remaining events until finger up so click does not fire
+                                        while (true) {
+                                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                            val ch = ev.changes.firstOrNull { it.id == pointerId } ?: break
+                                            ch.consume()
+                                            if (!ch.pressed) break
+                                        }
+                                        break
+                                    }
+
+                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                    if (!change.pressed) {
+                                        if (dragging) {
+                                            change.consume()
+                                            isDragging = false
+                                            val nextX = (dragCenterX / curW).coerceIn(0.0f, 1.0f)
+                                            val nextY = (dragCenterY / curH).coerceIn(0.0f, 1.0f)
+                                            curOnMove(nextX, nextY)
+                                        }
+                                        break
+                                    }
+
+                                    val s = curScale
+                                    if (!dragging) {
+                                        val dx = (change.position.x - startPos.x) * s
+                                        val dy = (change.position.y - startPos.y) * s
+                                        if (hypot(dx.toDouble(), dy.toDouble()).toFloat() > dragSlop) {
+                                            dragging = true
+                                            isDragging = true
+                                            val vHalfW = (curSize.width * s) / 2f
+                                            val vHalfH = (curSize.height * s) / 2f
+                                            val loX = vHalfW.coerceAtMost(curW / 2f)
+                                            val hiX = (curW - vHalfW).coerceAtLeast(loX)
+                                            val loY = vHalfH.coerceAtMost(curH / 2f)
+                                            val hiY = (curH - vHalfH).coerceAtLeast(loY)
+                                            dragCenterX = (curClampedCx + dx).coerceIn(loX, hiX)
+                                            dragCenterY = (curClampedCy + dy).coerceIn(loY, hiY)
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            change.consume()
+                                        }
+                                    } else {
+                                        val delta = change.positionChange()
+                                        change.consume()
+                                        val vHalfW = (curSize.width * s) / 2f
+                                        val vHalfH = (curSize.height * s) / 2f
+                                        val loX = vHalfW.coerceAtMost(curW / 2f)
+                                        val hiX = (curW - vHalfW).coerceAtLeast(loX)
+                                        val loY = vHalfH.coerceAtMost(curH / 2f)
+                                        val hiY = (curH - vHalfH).coerceAtLeast(loY)
+                                        dragCenterX = (dragCenterX + delta.x * s).coerceIn(loX, hiX)
+                                        dragCenterY = (dragCenterY + delta.y * s).coerceIn(loY, hiY)
+                                    }
+                                }
+                            }
+                        }
+                        .testTag("hud_slot_$slotKey")
                 }
             )
     ) {
@@ -285,7 +373,6 @@ fun DraggableHudSlot(
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                // Compensate dragAmount for graphicsLayer scale so pointer tracks 1:1
                                 val s = curScale
                                 val vHalfW = (curSize.width * s) / 2f
                                 val vHalfH = (curSize.height * s) / 2f
@@ -431,14 +518,15 @@ fun FloatingShortcutButton(
     }
 }
 
+/**
+ * Ultra-compact, unobtrusive floating mini-pill for HUD customization (zero instruction banner!).
+ * Stays tiny and compact so 95%+ of the screen remains completely clear for arranging icons.
+ */
 @Composable
 fun HudEditBanner(
-    isCompact: Boolean,
-    selectedLabel: String?,
+    hasSelection: Boolean,
     selectedScale: Float,
-    dockedAtBottom: Boolean,
     onScaleChange: (Float) -> Unit,
-    onToggleDock: () -> Unit,
     onAddShortcut: () -> Unit,
     onReset: () -> Unit,
     onDone: () -> Unit,
@@ -446,167 +534,58 @@ fun HudEditBanner(
 ) {
     Surface(
         modifier = modifier
-            .fillMaxWidth()
+            .wrapContentWidth()
             .testTag("hud_edit_banner"),
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xF4101824),
-        border = BorderStroke(1.5.dp, SayAccent),
-        shadowElevation = 14.dp
+        shape = CircleShape,
+        color = Color(0xDC0F172A),
+        border = BorderStroke(1.2.dp, SayAccent.copy(alpha = 0.75f)),
+        shadowElevation = 8.dp
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            IconButton(
+                onClick = onAddShortcut,
+                modifier = Modifier.testTag("hud_add_shortcut_btn")
             ) {
-                Icon(Icons.Filled.OpenWith, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
-                Text(
-                    text = if (selectedLabel != null) {
-                        "المحدد: $selectedLabel — اسحبه لأي مكان أو غيّر حجمه"
-                    } else {
-                        "اسحب أي عنصر أو بار لأي مكان بحرية، واضغط عليه لتغيير حجمه"
-                    },
-                    color = Color.White,
-                    fontSize = if (isCompact) 11.5.sp else 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedButton(
-                    onClick = onToggleDock,
-                    border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f)),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("hud_flip_dock_btn")
+                Icon(Icons.Filled.Add, contentDescription = "إضافة اختصار", tint = SayAccent, modifier = Modifier.size(22.dp))
+            }
+
+            if (hasSelection) {
+                IconButton(
+                    onClick = { onScaleChange((selectedScale - 0.10f).coerceIn(0.55f, 1.65f)) },
+                    modifier = Modifier.testTag("hud_scale_minus_btn")
                 ) {
-                    Icon(
-                        Icons.Filled.SwapVert,
-                        contentDescription = if (dockedAtBottom) "نقل الشريط للأعلى" else "نقل الشريط للأسفل",
-                        tint = SayAccent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        if (dockedAtBottom) "للأعلى" else "للأسفل",
-                        color = SayAccent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Icon(Icons.Filled.Remove, contentDescription = "تصغير", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+                IconButton(
+                    onClick = { onScaleChange((selectedScale + 0.10f).coerceIn(0.55f, 1.65f)) },
+                    modifier = Modifier.testTag("hud_scale_plus_btn")
+                ) {
+                    Icon(Icons.Filled.OpenInFull, contentDescription = "تكبير", tint = Color.White, modifier = Modifier.size(18.dp))
                 }
             }
 
-            // Live Resize Controls for the currently selected element (Top Bar, Bottom Bar, Coords, Icons, Shortcuts)
-            if (selectedLabel != null) {
-                val pct = (selectedScale * 100f).roundToInt()
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.White.copy(alpha = 0.06f),
-                    border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        IconButton(
-                            onClick = { onScaleChange((selectedScale - 0.10f).coerceIn(0.55f, 1.65f)) },
-                            modifier = Modifier.testTag("hud_scale_minus_btn")
-                        ) {
-                            Icon(Icons.Filled.Remove, contentDescription = "تصغير", tint = Color.White)
-                        }
-                        Slider(
-                            value = selectedScale.coerceIn(0.55f, 1.65f),
-                            onValueChange = { onScaleChange(it) },
-                            valueRange = 0.55f..1.65f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = SayGreen,
-                                activeTrackColor = SayGreen,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.2f)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("hud_scale_slider")
-                        )
-                        IconButton(
-                            onClick = { onScaleChange((selectedScale + 0.10f).coerceIn(0.55f, 1.65f)) },
-                            modifier = Modifier.testTag("hud_scale_plus_btn")
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = "تكبير", tint = Color.White)
-                        }
-                        Surface(
-                            onClick = { onScaleChange(1.0f) },
-                            shape = RoundedCornerShape(8.dp),
-                            color = SayGreen.copy(alpha = 0.18f),
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            ) {
-                                Text(
-                                    "$pct%",
-                                    color = SayGreen,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                            }
-                        }
-                    }
-                }
+            IconButton(
+                onClick = onReset,
+                modifier = Modifier.testTag("hud_reset_layout_btn")
+            ) {
+                Icon(Icons.Filled.RestartAlt, contentDescription = "افتراضي", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            IconButton(
+                onClick = onDone,
+                modifier = Modifier.testTag("hud_save_layout_btn")
             ) {
-                Button(
-                    onClick = onAddShortcut,
-                    colors = ButtonDefaults.buttonColors(containerColor = SayAccent, contentColor = Color(0xFF0A0F16)),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .weight(1.2f)
-                        .heightIn(min = 48.dp)
-                        .testTag("hud_add_shortcut_btn")
+                        .size(34.dp)
+                        .background(SayGreen, CircleShape)
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("إضافة اختصار", fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = onReset,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .weight(0.85f)
-                        .heightIn(min = 48.dp)
-                        .testTag("hud_reset_layout_btn")
-                ) {
-                    Icon(Icons.Filled.RestartAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text("افتراضي", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                }
-                Button(
-                    onClick = onDone,
-                    colors = ButtonDefaults.buttonColors(containerColor = SayGreen, contentColor = Color(0xFF07130C)),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .weight(0.85f)
-                        .heightIn(min = 48.dp)
-                        .testTag("hud_save_layout_btn")
-                ) {
-                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text("حفظ", fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                    Icon(Icons.Filled.Check, contentDescription = "حفظ", tint = Color(0xFF052E16), modifier = Modifier.size(20.dp))
                 }
             }
         }

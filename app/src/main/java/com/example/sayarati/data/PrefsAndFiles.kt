@@ -541,6 +541,7 @@ object AppPrefs {
             "top_bar" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.145f else 0.135f, scale = 1.0f),
             "bottom_bar" to HudAnchor(xFrac = 0.50f, yFrac = 0.93f, scale = 1.0f),
             "compass" to HudAnchor(xFrac = 0.12f, yFrac = if (phone) 0.165f else 0.17f, scale = 1.0f),
+            "zoom_controls" to HudAnchor(xFrac = 0.90f, yFrac = 0.50f, scale = 1.0f),
             "side_controls" to HudAnchor(xFrac = 0.10f, yFrac = 0.54f, scale = 1.0f),
             "speed" to HudAnchor(xFrac = 0.15f, yFrac = 0.77f, scale = 1.0f),
             "hazard_btn" to HudAnchor(xFrac = 0.90f, yFrac = if (phone) 0.74f else 0.72f, scale = 1.0f)

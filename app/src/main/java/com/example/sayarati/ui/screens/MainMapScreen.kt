@@ -228,7 +228,6 @@ fun MainMapScreen(
     var hazardBarOpen by remember { mutableStateOf(false) }
     var hudEditMode by remember { mutableStateOf(false) }
     var selectedHudKey by remember { mutableStateOf<String?>(null) }
-    var editBannerBottom by remember { mutableStateOf(false) }
 
     // Dialog states
     var pinDraft by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
@@ -427,7 +426,10 @@ fun MainMapScreen(
             onStyleReady = { vm.redrawOverlays() },
             onUserMove = { vm.pauseFollow() },
             onIdle = { vm.onMapIdle() },
-            onTap = { lat, lng -> if (!hudEditMode) vm.onMapTap(lat, lng) },
+            onTap = { lat, lng ->
+                if (hudEditMode) selectedHudKey = null
+                else vm.onMapTap(lat, lng)
+            },
             onLongPress = { lat, lng ->
                 if (!hudEditMode) {
                     vm.clearIdentify()
@@ -457,8 +459,10 @@ fun MainMapScreen(
         val barWidth = (maxWidth - 20.dp).coerceAtMost(600.dp)
         fun selectSlot(key: String) {
             selectedHudKey = key
-            if (key == "top_bar" || key == "coords") editBannerBottom = true
-            else if (key == "bottom_bar") editBannerBottom = false
+        }
+        fun directCustomizeSlot(key: String) {
+            hudEditMode = true
+            selectedHudKey = key
         }
         fun currentSelectedScale(): Float {
             val k = selectedHudKey ?: return 1.0f
@@ -482,24 +486,8 @@ fun MainMapScreen(
             LocalHudDark provides isNightUi,
             LocalMapDark provides mapConfig.isDarkBase
         ) {
-        // 2. FIXED Zoom In / Zoom Out / 3D Controls (Always visible, fixed classic position — crisp white in Day, dark in Night!)
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = if (isCompact) 10.dp else 14.dp)
-                .zIndex(5f)
-        ) {
-            ZoomButtons(
-                is3d = camera.tilt > 5.0,
-                compact = isCompact,
-                onZoomIn = { vm.mapController.zoomIn() },
-                onZoomOut = { vm.mapController.zoomOut() },
-                onToggle3d = { vm.mapController.toggle3d() }
-            )
-        }
-
-        // 3. Unrestricted Physical-LTR Free-Move & Live-Resize HUD Canvas
-        //    Top status bar is hidden completely — replaced cleanly by transparent DDM coordinates at top center!
+        // 2. Unrestricted Physical-LTR Free-Move & Live-Resize HUD Canvas
+        //    Every icon, bar, zoom control, compass, coords & shortcut can be dragged & resized freely anywhere on screen!
         HudFreeCanvas(modifier = Modifier.fillMaxSize().zIndex(8f)) {
             // 3A. Contextual Top Banner (ONLY shown during active Turn-by-Turn Navigation, Trip Preview, BackGuide, or Theft Alarm)
             val activePreview = previewTrip
@@ -522,6 +510,7 @@ fun MainMapScreen(
                     editMode = hudEditMode,
                     selected = selectedHudKey == "top_bar",
                     onSelect = { selectSlot("top_bar") },
+                    onDirectCustomize = { directCustomizeSlot("top_bar") },
                     onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "top_bar", x, y) },
                     onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "top_bar", s) }
                 ) {
@@ -618,7 +607,7 @@ fun MainMapScreen(
                 }
             }
 
-            // 3B. Pro Compass — freely movable & resizable
+            // 3B. Pro Compass — directly draggable & resizable anywhere on screen
             val compassPos = anchorFor("compass")
             DraggableHudSlot(
                 slotKey = "compass",
@@ -629,7 +618,9 @@ fun MainMapScreen(
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
                 selected = selectedHudKey == "compass",
+                allowLongPressSelect = false,
                 onSelect = { selectSlot("compass") },
+                onDirectCustomize = { directCustomizeSlot("compass") },
                 onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "compass", x, y) },
                 onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "compass", s) }
             ) {
@@ -638,6 +629,31 @@ fun MainMapScreen(
                     compact = isCompact,
                     onResetNorth = { if (!hudEditMode) vm.mapController.resetNorth() },
                     onOpenProCompass = { if (!hudEditMode) openDesertGuideAtCurrent() }
+                )
+            }
+
+            // 3B-2. Zoom In / Zoom Out / 3D Controls — classic default spot, freely draggable & resizable!
+            val zoomPos = anchorFor("zoom_controls")
+            DraggableHudSlot(
+                slotKey = "zoom_controls",
+                xFrac = zoomPos.xFrac,
+                yFrac = zoomPos.yFrac,
+                scale = zoomPos.scale,
+                containerWidthPx = containerW,
+                containerHeightPx = containerH,
+                editMode = hudEditMode,
+                selected = selectedHudKey == "zoom_controls",
+                onSelect = { selectSlot("zoom_controls") },
+                onDirectCustomize = { directCustomizeSlot("zoom_controls") },
+                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "zoom_controls", x, y) },
+                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "zoom_controls", s) }
+            ) {
+                ZoomButtons(
+                    is3d = camera.tilt > 5.0,
+                    compact = isCompact,
+                    onZoomIn = { if (!hudEditMode) vm.mapController.zoomIn() },
+                    onZoomOut = { if (!hudEditMode) vm.mapController.zoomOut() },
+                    onToggle3d = { if (!hudEditMode) vm.mapController.toggle3d() }
                 )
             }
 
@@ -653,6 +669,7 @@ fun MainMapScreen(
                 editMode = hudEditMode,
                 selected = selectedHudKey == "side_controls",
                 onSelect = { selectSlot("side_controls") },
+                onDirectCustomize = { directCustomizeSlot("side_controls") },
                 onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "side_controls", x, y) },
                 onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "side_controls", s) }
             ) {
@@ -707,6 +724,7 @@ fun MainMapScreen(
                 editMode = hudEditMode,
                 selected = selectedHudKey == "coords",
                 onSelect = { selectSlot("coords") },
+                onDirectCustomize = { directCustomizeSlot("coords") },
                 onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "coords", x, y) },
                 onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "coords", s) }
             ) {
@@ -734,6 +752,7 @@ fun MainMapScreen(
                     editMode = hudEditMode,
                     selected = selectedHudKey == "speed",
                     onSelect = { selectSlot("speed") },
+                    onDirectCustomize = { directCustomizeSlot("speed") },
                     onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "speed", x, y) },
                     onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "speed", s) }
                 ) {
@@ -756,7 +775,9 @@ fun MainMapScreen(
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
                 selected = selectedHudKey == "hazard_btn",
+                allowLongPressSelect = false,
                 onSelect = { selectSlot("hazard_btn") },
+                onDirectCustomize = { directCustomizeSlot("hazard_btn") },
                 onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "hazard_btn", x, y) },
                 onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "hazard_btn", s) }
             ) {
@@ -786,6 +807,7 @@ fun MainMapScreen(
                 editMode = hudEditMode,
                 selected = selectedHudKey == "bottom_bar",
                 onSelect = { selectSlot("bottom_bar") },
+                onDirectCustomize = { directCustomizeSlot("bottom_bar") },
                 onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "bottom_bar", x, y) },
                 onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "bottom_bar", s) }
             ) {
@@ -808,6 +830,7 @@ fun MainMapScreen(
                     editMode = hudEditMode,
                     selected = selectedHudKey == key,
                     onSelect = { selectSlot(key) },
+                    onDirectCustomize = { directCustomizeSlot(key) },
                     onPositionCommitted = { x, y -> AppPrefs.moveHudShortcut(isPhone, pin.id, x, y) },
                     onScaleCommitted = { s -> AppPrefs.scaleHudShortcut(isPhone, pin.id, s) },
                     onRemove = {
@@ -939,33 +962,28 @@ fun MainMapScreen(
         }
         } // end CompositionLocalProvider(LocalHudDark, LocalMapDark)
 
-        // 5. Floating HUD Edit Mode Control Bar (auto-flips top/bottom so it never blocks Top or Bottom Bar!)
+        // 5. Tiny Unobtrusive Floating Mini-Pill in HUD Edit Mode (zero instruction banner!)
         if (hudEditMode) {
             Box(
                 modifier = Modifier
-                    .align(if (editBannerBottom) Alignment.BottomCenter else Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .then(if (editBannerBottom) Modifier.navigationBarsPadding() else Modifier.statusBarsPadding())
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 6.dp)
                     .zIndex(30f)
             ) {
                 HudEditBanner(
-                    isCompact = isCompact,
-                    selectedLabel = selectedHudKey?.let { HudShortcutCatalog.displayNameForKey(it) },
+                    hasSelection = selectedHudKey != null,
                     selectedScale = currentSelectedScale(),
-                    dockedAtBottom = editBannerBottom,
                     onScaleChange = { applySelectedScale(it) },
-                    onToggleDock = { editBannerBottom = !editBannerBottom },
                     onAddShortcut = { sheet = ActiveSheet.SHORTCUT_PICKER },
                     onReset = {
                         selectedHudKey = null
                         AppPrefs.resetHudLayout(isPhone)
-                        vm.emitToast("تمت إعادة ترتيب وأحجام الشاشة للوضع الافتراضي ✅")
+                        vm.emitToast("تمت إعادة ترتيب الشاشة للوضع الافتراضي ✅")
                     },
                     onDone = {
                         hudEditMode = false
                         selectedHudKey = null
-                        vm.emitToast("تم حفظ ترتيب وأحجام الشاشة ✅")
                     }
                 )
             }
@@ -1032,9 +1050,7 @@ fun MainMapScreen(
                     solarHint = solarHint,
                     onCycleDisplayMode = { vm.cycleDisplayMode() },
                     onEditHudLayout = {
-                        sheet = ActiveSheet.NONE
-                        hudEditMode = true
-                        vm.emitToast("اسحب أي أيقونة أو بيانات لأي مكان بالشاشة، أو اضغط + لإضافة اختصار ✨")
+                        sheet = ActiveSheet.SHORTCUT_PICKER
                     },
                     onToggleAutoGuard = {
                         val next = !autoGuardOnPark
