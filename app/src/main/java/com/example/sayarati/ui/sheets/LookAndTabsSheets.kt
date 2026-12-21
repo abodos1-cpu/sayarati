@@ -274,9 +274,13 @@ fun LookSheetContent(vm: SayaratiViewModel) {
 
         // Size & Switches
         Column {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("حجم السيارة", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text("${(carCfg.size * 100).roundToInt()}%", color = SayAccent, fontWeight = FontWeight.Bold)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("حجم السيارة", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("${(carCfg.size * 100).roundToInt()}%", color = SayAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
             Slider(
                 value = carCfg.size,
@@ -304,9 +308,13 @@ fun LookSheetContent(vm: SayaratiViewModel) {
         }
 
         Column {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("الشفافية", color = Color.White, fontSize = 14.sp)
-                Text("${(ui.opacity * 100).roundToInt()}%", color = SayAccent)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("الشفافية", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Text("${(ui.opacity * 100).roundToInt()}%", color = SayAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
             Slider(
                 value = ui.opacity,
@@ -315,9 +323,13 @@ fun LookSheetContent(vm: SayaratiViewModel) {
                 valueRange = 0.25f..1.0f,
                 colors = SliderDefaults.colors(thumbColor = SayAccent, activeTrackColor = SayAccent)
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("درجة السطوع (غامق ← فاتح)", color = Color.White, fontSize = 14.sp)
-                Text("${(ui.tone * 100).roundToInt()}%", color = SayAccent)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("درجة السطوع (غامق ← فاتح)", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Text("${(ui.tone * 100).roundToInt()}%", color = SayAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
             Slider(
                 value = ui.tone,
@@ -434,9 +446,13 @@ fun LookSheetContent(vm: SayaratiViewModel) {
                     }
                 }
 
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("سماكة خط الملاحة", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-                    Text("${mapVis.routeWidth.roundToInt()} dp", color = SayAccent, fontWeight = FontWeight.Bold)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("سماكة خط الملاحة", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("${mapVis.routeWidth.roundToInt()} dp", color = SayAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
                 Slider(
                     value = mapVis.routeWidth,
@@ -452,9 +468,13 @@ fun LookSheetContent(vm: SayaratiViewModel) {
         Text("حجم وألوان الدبابيس على الخريطة", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Surface(shape = RoundedCornerShape(14.dp), color = SayTileBg, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("حجم دبابيس نتائج البحث", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-                    Text("${(mapVis.searchPinScale * 100).roundToInt()}%", color = SayAccent, fontWeight = FontWeight.Bold)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("حجم دبابيس نتائج البحث", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("${(mapVis.searchPinScale * 100).roundToInt()}%", color = SayAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
                 Slider(
                     value = mapVis.searchPinScale,
@@ -493,9 +513,13 @@ fun LookSheetContent(vm: SayaratiViewModel) {
                     }
                 }
 
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("حجم دبابيس الأماكن المحفوظة (البيت/العمل/الكشتات)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Text("${(mapVis.savedPinScale * 100).roundToInt()}%", color = SayAccent, fontWeight = FontWeight.Bold)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("حجم دبابيس الأماكن المحفوظة (البيت/العمل/الكشتات)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("${(mapVis.savedPinScale * 100).roundToInt()}%", color = SayAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
                 Slider(
                     value = mapVis.savedPinScale,
@@ -541,12 +565,24 @@ fun TabsSheetContent(phone: Boolean, vm: SayaratiViewModel) {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("تخصيص الشريط السفلي", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "تخصيص الشريط السفلي",
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             TextButton(onClick = { AppPrefs.resetTabs(phone); vm.emitToast("تم استعادة الافتراضي") }) {
                 Icon(Icons.Filled.RestartAlt, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("افتراضي", color = SayAccent)
+                Text("افتراضي", color = SayAccent, maxLines = 1, softWrap = false)
             }
         }
         Text("اختر حتى ${AppPrefs.MAX_TABS} أزرار ورتّبها بالأسهم (المزيد ثابت)", color = SayTextSecondary, fontSize = 13.sp)

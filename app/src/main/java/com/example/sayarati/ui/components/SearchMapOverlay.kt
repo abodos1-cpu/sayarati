@@ -203,6 +203,8 @@ fun PlaceInsightsSection(
                                         color = Color(0xFFF59E0B),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Black,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
@@ -217,6 +219,8 @@ fun PlaceInsightsSection(
                                         color = popTint,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Black,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
                                     )
                                 }
@@ -288,7 +292,9 @@ fun PlaceInsightsSection(
                                             text = "قيّم",
                                             color = if (showReviewEditor) Color.White else Color(0xFFF59E0B),
                                             fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
@@ -318,7 +324,9 @@ fun PlaceInsightsSection(
                                             text = if (recommended) "مرشّح ✓" else "أرشّحه",
                                             color = if (recommended) Color.White else popTint,
                                             fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
@@ -334,16 +342,17 @@ fun PlaceInsightsSection(
                                 .padding(top = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
                                     "تقييمك لمجتمع سيارتي:",
                                     color = textPrimary,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                     (1..5).forEach { star ->
@@ -905,7 +914,9 @@ fun MapSearchBottomDeck(
                             "#${selIdx + 1}",
                             color = Color.White,
                             fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Black
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
@@ -955,7 +966,7 @@ fun MapSearchBottomDeck(
                     ) {
                         Icon(Icons.Filled.AddLocationAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("محطة", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                        Text("محطة", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
                     }
                 } else {
                     Button(
@@ -969,7 +980,7 @@ fun MapSearchBottomDeck(
                     ) {
                         Icon(Icons.Filled.Directions, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("انطلق", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                        Text("انطلق", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -1005,7 +1016,9 @@ fun MapSearchBottomDeck(
                                 "#${idx + 1}",
                                 color = if (isSel) Color.White else accentColor,
                                 fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Black
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                                softWrap = false
                             )
                             Text(
                                 text = place.name,
@@ -1026,7 +1039,8 @@ fun MapSearchBottomDeck(
                                     text = tag,
                                     color = if (isSel) Color.White.copy(alpha = 0.9f) else hc.textSecondary,
                                     fontSize = 10.5.sp,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }

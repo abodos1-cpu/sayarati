@@ -113,11 +113,22 @@ fun VoiceAlertsSheetContent(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = SayGreen, modifier = Modifier.size(20.dp))
-                        Text("اختيار الصوت العربي الواضح", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Black)
+                        Text(
+                            "اختيار الصوت العربي الواضح",
+                            color = Color.White,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     IconButton(
                         onClick = { VoiceEngine.refreshVoices() },
@@ -188,15 +199,17 @@ fun VoiceAlertsSheetContent(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("سرعة النطق العربي", color = SayTextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        Text("سرعة النطق العربي", color = SayTextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         Text(
                             "${(speechRate * 100).roundToInt()}%",
                             color = SayAccent,
                             fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Black
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     Slider(
@@ -285,7 +298,7 @@ fun VoiceAlertsSheetContent(
             ) {
                 Icon(Icons.Filled.VolumeUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("تجربة الصوت", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("تجربة الصوت", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
             Surface(
                 onClick = onEditSpeedLimit,
@@ -297,9 +310,16 @@ fun VoiceAlertsSheetContent(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(horizontal = 10.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp)
                 ) {
-                    Text("تعديل حد السرعة ($speedLimitFallback)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "حد السرعة ($speedLimitFallback)",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }

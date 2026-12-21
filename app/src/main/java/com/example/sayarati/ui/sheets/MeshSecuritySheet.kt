@@ -129,7 +129,7 @@ fun MeshSecuritySheetContent(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -145,7 +145,7 @@ fun MeshSecuritySheetContent(
                         Text(
                             "شبكة العثور المجانية (مثل AirTag)",
                             color = Color.White,
-                            fontSize = 15.sp,
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
@@ -154,11 +154,13 @@ fun MeshSecuritySheetContent(
                         shape = RoundedCornerShape(999.dp)
                     ) {
                         Text(
-                            "مجاني بدون اشتراك",
+                            "مجاني",
                             color = SayGreen,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -456,8 +458,8 @@ private fun MeshStatPill(
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text(label, color = SayTextSecondary, fontSize = 10.sp)
-            Text(value, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+            Text(label, color = SayTextSecondary, fontSize = 10.sp, maxLines = 1, softWrap = false)
+            Text(value, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
         }
     }
 }
@@ -499,7 +501,8 @@ private fun ChannelStepRow(
                     "$step. $title",
                     color = Color.White,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 if (active) {
                     Surface(
@@ -511,6 +514,8 @@ private fun ChannelStepRow(
                             color = color,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                         )
                     }

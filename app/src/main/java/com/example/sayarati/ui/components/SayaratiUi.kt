@@ -221,6 +221,7 @@ fun StatusChip(text: String, color: Color? = null, compact: Boolean = false) {
             fontSize = if (compact) 11.sp else 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -549,11 +550,12 @@ fun CompassButton(
             modifier = Modifier.testTag("compass_heading_pill")
         ) {
             Text(
-                text = "${normDeg}° ${shortArabicDir(bearing)}",
+                text = "\u2066${normDeg}°\u2069 ${shortArabicDir(bearing)}",
                 color = hc.textPrimary,
                 fontSize = if (compact) 9.5.sp else 10.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
             )
         }
@@ -659,6 +661,7 @@ fun CoordsBadge(
                     fontWeight = FontWeight.Black,
                     letterSpacing = 0.2.sp,
                     maxLines = 1,
+                    softWrap = false,
                     style = TextStyle(
                         shadow = Shadow(
                             color = haloColor,
@@ -675,6 +678,7 @@ fun CoordsBadge(
                     fontWeight = FontWeight.Black,
                     letterSpacing = 0.2.sp,
                     maxLines = 1,
+                    softWrap = false,
                     style = TextStyle(
                         shadow = Shadow(
                             color = haloColor,
@@ -720,7 +724,9 @@ fun SpeedBadge(
                         "${state.limit}",
                         color = Color.Black,
                         fontSize = if (compact) 14.sp else 16.sp,
-                        fontWeight = FontWeight.Black
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -743,13 +749,17 @@ fun SpeedBadge(
                     "${state.speed}",
                     color = if (over) Color.White else hc.textPrimary,
                     fontSize = if (compact) 19.sp else 22.sp,
-                    fontWeight = FontWeight.Black
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Text(
                     if (state.camDist != null) "📷 ${state.camDist.roundToInt()} م" else "كم/س",
                     color = if (over) Color.White.copy(alpha = 0.85f) else hc.textSecondary,
                     fontSize = if (compact) 10.5.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

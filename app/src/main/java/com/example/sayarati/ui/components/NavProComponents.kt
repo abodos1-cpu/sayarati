@@ -215,7 +215,8 @@ fun ProNavBanner(
                                 color = greenAccent,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Black,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
                             if (step.exitNum != null) {
                                 Surface(
@@ -227,6 +228,8 @@ fun ProNavBanner(
                                         color = Color.White,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Black,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
                                 }
@@ -443,6 +446,8 @@ private fun HighwayOverheadSignboard(step: NavStep) {
                         color = Color(0xFF1E293B),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -458,6 +463,8 @@ private fun HighwayOverheadSignboard(step: NavStep) {
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -680,14 +687,18 @@ fun RoutePreviewCard(
                                             text = formatDurationMin(alt.duration),
                                             color = if (selected) greenAccent else hc.textPrimary,
                                             fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Black
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                         if (idx > 0 && deltaMin > 0) {
                                             Text(
                                                 text = "+$deltaMin د",
                                                 color = if (hc.isDark) SayAmber else Color(0xFFB45309),
                                                 fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                     }
@@ -695,7 +706,8 @@ fun RoutePreviewCard(
                                         text = GeoMath.fmtDist(alt.distance),
                                         color = hc.textSecondary,
                                         fontSize = 11.sp,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -901,6 +913,8 @@ fun AddStopSheetContent(
                                 color = SayGreen,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }

@@ -205,25 +205,56 @@ fun DesertGuideSheetContent(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(w.icon, fontSize = 36.sp)
-                            Column {
-                                Text("${w.tempC}° م", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black)
-                                Text(w.description, color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(w.icon, fontSize = 34.sp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${w.tempC}° م",
+                                    color = Color.White,
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    w.description,
+                                    color = SayTextSecondary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
                             }
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text("المحسوسة ${w.feelsLikeC}°", color = SayMuted, fontSize = 12.sp)
-                            Text("⛰️ الارتفاع ${w.elevationMeters} م", color = SayAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "المحسوسة ${w.feelsLikeC}°",
+                                color = SayMuted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                "⛰️ الارتفاع ${w.elevationMeters} م",
+                                color = SayAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricMiniBox("💨 الرياح", "${w.windKmh} كم/س\n${w.windDirArabic}", Modifier.weight(1f))
-                        MetricMiniBox("🌧️ المطر", "${w.rainProbPct}%\n${if (w.rainMm > 0) "${w.rainMm} ملم" else "جاف"}", Modifier.weight(1f))
-                        MetricMiniBox("💧 الرطوبة", "${w.humidityPct}%\n${if (w.windKmh >= 35) "هواء قوي" else "مناسب"}", Modifier.weight(1f))
+                        MetricMiniBox("💨 الرياح", "${w.windKmh} كم/س", w.windDirArabic, Modifier.weight(1f))
+                        MetricMiniBox("🌧️ المطر", "${w.rainProbPct}%", if (w.rainMm > 0) "${w.rainMm} ملم" else "جاف", Modifier.weight(1f))
+                        MetricMiniBox("💧 الرطوبة", "${w.humidityPct}%", if (w.windKmh >= 35) "هواء قوي" else "مناسب", Modifier.weight(1f))
                     }
 
                     if (w.upcoming.isNotEmpty()) {
@@ -240,12 +271,12 @@ fun DesertGuideSheetContent(
                                 ) {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
                                     ) {
-                                        Text(slot.hourLabel, color = SayMuted, fontSize = 11.sp)
+                                        Text(slot.hourLabel, color = SayMuted, fontSize = 11.sp, maxLines = 1, softWrap = false)
                                         Text(slot.icon, fontSize = 18.sp)
-                                        Text("${slot.tempC}°", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                        Text("🌧️ ${slot.rainProb}%", color = Color(0xFF93C5FD), fontSize = 10.sp)
+                                        Text("${slot.tempC}°", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                        Text("🌧️ ${slot.rainProb}%", color = Color(0xFF93C5FD), fontSize = 10.5.sp, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -264,6 +295,7 @@ fun DesertGuideSheetContent(
         }
         val headingInt = ((deviceAzimuth % 360f) + 360f).roundToInt() % 360
         val headingArabic = GeoMath.dirName(deviceAzimuth.toDouble())
+        val qiblaDegInt = solar.qiblaBearingDeg.roundToInt()
 
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -278,23 +310,36 @@ fun DesertGuideSheetContent(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Icon(Icons.Filled.Explore, contentDescription = null, tint = if (aligned) SayGreen else SayAccent, modifier = Modifier.size(20.dp))
-                        Text("البوصلة الاحترافية والقبلة (بدون نت)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                        Text(
+                            "البوصلة والقبلة (بدون نت)",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
                     }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = Color(0xFF0B1220),
-                        border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.6f))
+                        border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f))
                     ) {
                         Text(
-                            "${headingInt}° • $headingArabic",
+                            text = "\u2066${headingInt}°\u2069 • $headingArabic",
                             color = SayAccent,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Black,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -302,9 +347,9 @@ fun DesertGuideSheetContent(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(modifier = Modifier.size(148.dp), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.size(134.dp), contentAlignment = Alignment.Center) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val cx = size.width / 2f
                             val cy = size.height / 2f
@@ -420,34 +465,61 @@ fun DesertGuideSheetContent(
                         }
                     }
 
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            "🕋 القبلة: ${solar.qiblaDirArabic} (${solar.qiblaBearingDeg.roundToInt()}°)",
+                            "🕋 القبلة: ${solar.qiblaDirArabic}",
                             color = if (aligned) SayGreen else SayAccent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Black
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 2
                         )
                         Text(
-                            "المسافة إلى مكة: ${solar.distToMakkahKm} كم",
+                            "الزاوية: \u2066${qiblaDegInt}°\u2069 • مكة: ${solar.distToMakkahKm} كم",
                             color = SayTextSecondary,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                         if (carBearingDeg != null && carDistMeters != null) {
-                            Text(
-                                "🚗 ${carName ?: "السيارة"}: ${GeoMath.fmtDist(carDistMeters)} (${GeoMath.dirName(carBearingDeg)} • ${carBearingDeg.roundToInt()}°)",
-                                color = Color(0xFF38BDF8),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            val carDegInt = carBearingDeg.roundToInt()
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF0B1220),
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.4f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
+                                    Text(
+                                        "🚗 ${carName ?: "السيارة"}: ${GeoMath.fmtDist(carDistMeters)}",
+                                        color = Color(0xFF38BDF8),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "الاتجاه: ${GeoMath.dirName(carBearingDeg)} • \u2066${carDegInt}°\u2069",
+                                        color = SayTextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                         Text(
                             when {
-                                !hasCompassSensor -> "جهازك لا يحتوي مستشعر بوصلة — اتبع زاوية ${solar.qiblaBearingDeg.roundToInt()}° من الشمال"
+                                !hasCompassSensor -> "جهازك لا يحتوي مستشعر بوصلة — اتبع زاوية \u2066${qiblaDegInt}°\u2069 من الشمال"
                                 aligned -> "🕋 أنت متجه نحو القبلة تماماً ✅"
-                                else -> "وجّه الجهاز أفقياً حتى يطابق السهم الذهبي العلامة العليا باللون الأخضر"
+                                else -> "وجّه الجهاز أفقياً حتى يطابق السهم الذهبي العلامة العليا بالأخضر"
                             },
                             color = if (aligned) SayGreen else SayMuted,
                             fontSize = 11.sp,
+                            lineHeight = 16.sp,
                             fontWeight = if (aligned) FontWeight.Bold else FontWeight.Normal
                         )
                     }
@@ -465,7 +537,14 @@ fun DesertGuideSheetContent(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Filled.WbSunny, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
-                    Text("مواقيت الصلاة والشمس (تقويم أم القرى)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                    Text(
+                        "مواقيت الصلاة والشمس (تقويم أم القرى)",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
                 }
                 Text(solar.daylightHint, color = Color(0xFFFDE68A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
 
@@ -485,9 +564,17 @@ fun DesertGuideSheetContent(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
                                 ) {
-                                    Text(name, color = SayMuted, fontSize = 11.sp)
+                                    Text(name, color = SayMuted, fontSize = 11.sp, maxLines = 1, softWrap = false)
                                     Spacer(Modifier.height(2.dp))
-                                    Text(time, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                                    Text(
+                                        time,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                         }
@@ -500,7 +587,7 @@ fun DesertGuideSheetContent(
 }
 
 @Composable
-private fun MetricMiniBox(label: String, value: String, modifier: Modifier = Modifier) {
+private fun MetricMiniBox(label: String, value: String, sub: String, modifier: Modifier = Modifier) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = Color(0xFF0E1621),
@@ -510,9 +597,25 @@ private fun MetricMiniBox(label: String, value: String, modifier: Modifier = Mod
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
         ) {
-            Text(label, color = SayMuted, fontSize = 11.sp)
-            Spacer(Modifier.height(2.dp))
-            Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Text(label, color = SayMuted, fontSize = 11.sp, maxLines = 1, softWrap = false)
+            Spacer(Modifier.height(3.dp))
+            Text(
+                value,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Black,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                sub,
+                color = SayTextSecondary,
+                fontSize = 10.5.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
         }
     }
 }

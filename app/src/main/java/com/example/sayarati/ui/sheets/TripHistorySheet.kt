@@ -132,7 +132,7 @@ fun TripHistorySheetContent(
             ) {
                 Icon(Icons.Filled.Sync, contentDescription = "مزامنة الآن", tint = SayBlue, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("مزامنة", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("مزامنة", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
 
@@ -265,11 +265,19 @@ private fun HistoryStatCard(
         border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(value, color = accent, fontSize = 16.sp, fontWeight = FontWeight.Black)
-            Text(label, color = SayTextSecondary, fontSize = 11.sp)
+            Text(
+                value,
+                color = accent,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+                softWrap = false,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+            Text(label, color = SayTextSecondary, fontSize = 11.sp, maxLines = 1, softWrap = false)
         }
     }
 }
@@ -311,20 +319,23 @@ private fun TripRecordCard(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         dateLabel,
                         color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = if (trip.syncedToCloud) SayBlue.copy(alpha = 0.2f) else SayAccent.copy(alpha = 0.2f)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
@@ -337,27 +348,31 @@ private fun TripRecordCard(
                             Text(
                                 if (trip.syncedToCloud) "متزامن" else "محلي",
                                 color = if (trip.syncedToCloud) SayBlue else SayAccent,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         GeoMath.fmtDist(trip.distanceMeters),
                         color = SayGreen,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                    Text("• $durLabel", color = SayTextSecondary, fontSize = 12.sp)
+                    Text("• $durLabel", color = SayTextSecondary, fontSize = 12.sp, maxLines = 1, softWrap = false)
                     if (trip.maxSpeedKmh > 0) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             Icon(Icons.Filled.Speed, contentDescription = null, tint = SayMuted, modifier = Modifier.size(13.dp))
-                            Text("${trip.maxSpeedKmh} كم/س", color = SayMuted, fontSize = 12.sp)
+                            Text("${trip.maxSpeedKmh} كم/س", color = SayMuted, fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }

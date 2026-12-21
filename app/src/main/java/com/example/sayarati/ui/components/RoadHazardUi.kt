@@ -376,10 +376,11 @@ fun ActiveHazardAlertBanner(
                         Text(
                             text = "${h.type.label} أمامك",
                             color = Color.White,
-                            fontSize = 16.sp,
+                            fontSize = 15.5.sp,
                             fontWeight = FontWeight.Black,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (warning.fromConvoy) {
                             Surface(
@@ -392,6 +393,8 @@ fun ActiveHazardAlertBanner(
                                     color = SayGreen,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                 )
                             }
@@ -418,8 +421,10 @@ fun ActiveHazardAlertBanner(
                     Text(
                         text = distLabel,
                         color = Color.White,
-                        fontSize = 15.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
@@ -519,14 +524,22 @@ fun SelectedHazardPopupCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(hazard.type.label, color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Black)
+                        Text(
+                            hazard.type.label,
+                            color = Color.White,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
                         if (isFromMyConvoy) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = SayGreen.copy(alpha = 0.22f),
                                 border = BorderStroke(1.dp, SayGreen)
                             ) {
-                                Text("قافلة", color = SayGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                                Text("قافلة", color = SayGreen, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
                             }
                         }
                     }

@@ -101,11 +101,22 @@ fun ConvoySheetContent(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Icon(Icons.Filled.Groups, contentDescription = null, tint = SayAccent, modifier = Modifier.size(24.dp))
-                Text("القافلة ومجموعات الكشتة", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+                Text(
+                    "القافلة ومجموعات الكشتة",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             if (st.active) {
                 Surface(color = SayGreen.copy(alpha = 0.2f), shape = RoundedCornerShape(10.dp)) {
@@ -114,6 +125,8 @@ fun ConvoySheetContent(
                         color = SayGreen,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }

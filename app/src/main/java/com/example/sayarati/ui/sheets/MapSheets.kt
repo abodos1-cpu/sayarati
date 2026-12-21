@@ -179,15 +179,25 @@ fun LayersSheetContent(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("وضع العرض (الشروق والغروب)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "وضع العرض (الشروق والغروب)",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                     Text(
                         text = if (isNightUi) "🌙 $solarHint" else "☀️ $solarHint",
                         color = if (isNightUi) SayBlue else SayAccent,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Row(
@@ -282,13 +292,19 @@ fun LayersSheetContent(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("خرائط الستلايت الفائقة والطبوغرافيا (مجاناً)", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "خرائط الستلايت الفائقة والطبوغرافيا (مجاناً)",
+                color = SayTextSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
             TextButton(onClick = { showAddCustom = true }, modifier = Modifier.testTag("add_custom_map_btn")) {
                 Icon(Icons.Filled.Add, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("إضافة خريطة", color = SayAccent, fontWeight = FontWeight.Bold)
+                Text("إضافة خريطة", color = SayAccent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
 
@@ -561,7 +577,7 @@ fun LayersSheetContent(
             ) {
                 Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("تنزيل للعمل بدون نت", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("تنزيل للعمل بدون نت", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
             OutlinedButton(
                 onClick = { onClose(); onOpenSettings() },
@@ -571,7 +587,7 @@ fun LayersSheetContent(
             ) {
                 Icon(Icons.Filled.Key, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("المفاتيح", color = Color.White, fontSize = 13.sp)
+                Text("المفاتيح", color = Color.White, fontSize = 13.sp, maxLines = 1, softWrap = false)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -1000,16 +1016,26 @@ fun SearchSheetContent(
                                     Text(p.sub, color = SayMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
+                            Spacer(Modifier.width(8.dp))
                             Column(horizontalAlignment = Alignment.End) {
                                 if (p.dist != null) {
-                                    Text(GeoMath.fmtDist(p.dist), color = SayAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        GeoMath.fmtDist(p.dist),
+                                        color = SayAccent,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                                 if (p.popularityPct > 0) {
                                     Text(
                                         "🔥 ${p.popularityPct}%",
                                         color = SayGreen,
                                         fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -1223,14 +1249,24 @@ fun GnssSheetContent(vm: SayaratiViewModel) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("الأقمار الصناعية (GNSS)", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+            Text(
+                "الأقمار الصناعية (GNSS)",
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             Surface(color = SayGreen.copy(alpha = 0.2f), shape = RoundedCornerShape(12.dp)) {
                 Text(
                     "مستخدم: ${st.totalUsed}",
                     color = SayGreen,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
@@ -1256,9 +1292,21 @@ fun GnssSheetContent(vm: SayaratiViewModel) {
             val used = st.used[key] ?: 0
             val frac = if (seen > 0) (used.toFloat() / seen.toFloat()).coerceIn(0f, 1f) else 0f
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Text("$used / $seen قمر", color = SayTextSecondary, fontSize = 13.sp)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        label,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("$used / $seen قمر", color = SayTextSecondary, fontSize = 13.sp, maxLines = 1, softWrap = false)
                 }
                 LinearProgressIndicator(
                     progress = { frac },
