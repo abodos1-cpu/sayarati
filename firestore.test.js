@@ -568,3 +568,169 @@ test("Community Road Hazards (/road_hazards/{hazardId}): shared read/list, creat
   // Creator Alice CAN delete her own hazard
   await assertSucceeds(aliceDb.collection("road_hazards").doc(hazardId).delete());
 });
+
+test("Convoy security: non-creator member CANNOT remove another member from memberUids", async () => {
+  const code = "S9T4W2";
+  const created = new Date(Date.now() - 5000);
+  const now = new Date(Date.now() - 1000);
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("convoys").doc(code).set({
+      code,
+      name: "قافلة حائل",
+      creatorUid: ALICE,
+      memberUids: [ALICE],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  // Bob joins safely (adds only himself)
+  await assertSucceeds(
+    bobDb.collection("convoys").doc(code).update({
+      memberUids: [ALICE, BOB],
+      updatedAt: now,
+    })
+  );
+  // Bob tries to kick Alice out while staying in -> MUST FAIL
+  await assertFails(
+    bobDb.collection("convoys").doc(code).update({
+      memberUids: [BOB],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Bob removes ONLY himself -> succeeds
+  await assertSucceeds(
+    bobDb.collection("convoys").doc(code).update({
+      memberUids: [ALICE],
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+});
+
+test("Community Place Reviews (/place_reviews/{reviewId}): shared read/list, deterministic owner-only create/update/delete, strict bounds", async () => {
+  const created = new Date(Date.now() - 5000);
+  const now = new Date(Date.now() - 1000);
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+
+  const placeKey = "p_0123456789abcdef";
+  const aliceReviewId = `${placeKey}_${ALICE}`;
+
+  // Unauthenticated cannot read, list, or create
+  await assertFails(unauthDb.collection("place_reviews").get());
+  await assertFails(unauthDb.collection("place_reviews").doc(aliceReviewId).get());
+  await assertFails(
+    unauthDb.collection("place_reviews").doc(aliceReviewId).set({
+      placeKey,
+      placeName: "كوفي خطوة جمل",
+      categoryId: "cafe",
+      userId: ALICE,
+      authorName: "أبو فهد",
+      rating: 5,
+      recommended: true,
+      comment: "قهوة ممتازة وجلسات رايقة",
+      lat: 24.7136,
+      lng: 46.6753,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Alice creates valid deterministic review
+  await assertSucceeds(
+    aliceDb.collection("place_reviews").doc(aliceReviewId).set({
+      placeKey,
+      placeName: "كوفي خطوة جمل",
+      categoryId: "cafe",
+      userId: ALICE,
+      authorName: "أبو فهد",
+      rating: 5,
+      recommended: true,
+      comment: "قهوة ممتازة وجلسات رايقة",
+      lat: 24.7136,
+      lng: 46.6753,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob can query by placeKey and read Alice's review
+  await assertSucceeds(
+    bobDb.collection("place_reviews").where("placeKey", "==", placeKey).get()
+  );
+  await assertSucceeds(bobDb.collection("place_reviews").doc(aliceReviewId).get());
+
+  // Alice updates her own review (rating + comment)
+  await assertSucceeds(
+    aliceDb.collection("place_reviews").doc(aliceReviewId).update({
+      rating: 4,
+      comment: "ممتاز لكن مزدحم مساءً",
+      updatedAt: now,
+    })
+  );
+
+  // Bob CANNOT edit or delete Alice's review
+  await assertFails(
+    bobDb.collection("place_reviews").doc(aliceReviewId).update({
+      rating: 1,
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("place_reviews").doc(aliceReviewId).delete());
+
+  // Reject spoofed userId, mismatched doc ID, out-of-range rating (6), future timestamp, or ghost field
+  await assertFails(
+    bobDb.collection("place_reviews").doc("arbitrary_id").set({
+      placeKey,
+      placeName: "كوفي",
+      categoryId: "cafe",
+      userId: BOB,
+      authorName: "خالد",
+      rating: 5,
+      recommended: true,
+      comment: "",
+      lat: 24.7136,
+      lng: 46.6753,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    bobDb.collection("place_reviews").doc(`${placeKey}_${BOB}`).set({
+      placeKey,
+      placeName: "كوفي",
+      categoryId: "cafe",
+      userId: BOB,
+      authorName: "خالد",
+      rating: 6,
+      recommended: true,
+      comment: "",
+      lat: 24.7136,
+      lng: 46.6753,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    bobDb.collection("place_reviews").doc(`${placeKey}_${BOB}`).set({
+      placeKey,
+      placeName: "كوفي",
+      categoryId: "cafe",
+      userId: BOB,
+      authorName: "خالد",
+      rating: 5,
+      recommended: true,
+      comment: "",
+      lat: 24.7136,
+      lng: 46.6753,
+      createdAt: new Date(Date.now() + 60000),
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+
+  // Alice CAN delete her own review
+  await assertSucceeds(aliceDb.collection("place_reviews").doc(aliceReviewId).delete());
+});

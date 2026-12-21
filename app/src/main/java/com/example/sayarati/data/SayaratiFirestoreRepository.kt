@@ -196,6 +196,24 @@ data class RoadHazardDoc(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class PlaceReviewDoc(
+    @DocumentId val id: String = "",
+    val placeKey: String = "",
+    val placeName: String = "",
+    val categoryId: String = "",
+    val userId: String = "",
+    val authorName: String = "",
+    val rating: Long = 5L,
+    val recommended: Boolean = true,
+    val comment: String = "",
+    val lat: Double = 0.0,
+    val lng: Double = 0.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -925,6 +943,148 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         return try {
             requireUserId()
             db.collection("road_hazards").document(safeId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // ─── Shared Community Place Ratings & Reviews (/place_reviews/{placeKey}_{uid}) ────────
+
+    fun placeKeyOf(name: String, lat: Double, lng: Double): String {
+        val normalized = "${name.trim().lowercase(java.util.Locale.US)}|${"%.4f".format(java.util.Locale.US, lat)}|${"%.4f".format(java.util.Locale.US, lng)}"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(8).joinToString("") { "%02x".format(it) }
+        return "p_$hex"
+    }
+
+    private fun isValidPlaceKey(key: String): Boolean =
+        key.length == 18 && key.startsWith("p_") && key.drop(2).all { it in '0'..'9' || it in 'a'..'f' }
+
+    fun observePlaceReviews(placeKey: String): Flow<List<PlaceReviewDoc>> = flow {
+        val uid = requireUserId()
+        if (!isValidPlaceKey(placeKey)) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "place_reviews"
+        emitAll(
+            db.collection("place_reviews")
+                .whereEqualTo("placeKey", placeKey)
+                .limit(50)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(PlaceReviewDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                }
+                .catch { error ->
+                    val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                    if (fsErr == null && error is CancellationException) throw error
+                    val toLog = fsErr ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun getPlaceReviewsOnce(placeKey: String): Result<List<PlaceReviewDoc>> {
+        if (!isValidPlaceKey(placeKey)) return Result.success(emptyList())
+        return try {
+            requireUserId()
+            val snap = db.collection("place_reviews")
+                .whereEqualTo("placeKey", placeKey)
+                .limit(50)
+                .get()
+                .await()
+            val list = snap.toObjects(PlaceReviewDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "place_reviews")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertPlaceReview(
+        placeKey: String,
+        placeName: String,
+        categoryId: String,
+        authorName: String,
+        rating: Int,
+        recommended: Boolean,
+        comment: String,
+        lat: Double,
+        lng: Double
+    ): Result<Unit> {
+        if (!isValidPlaceKey(placeKey)) return Result.failure(IllegalArgumentException("Invalid placeKey"))
+        var docPath = "place_reviews/${placeKey}_unauthenticated"
+        return try {
+            val uid = requireUserId()
+            val reviewId = "${placeKey}_$uid"
+            val safeName = placeName.trim().ifEmpty { "مكان" }.take(80)
+            val safeCat = categoryId.trim().take(30)
+            val safeAuthor = authorName.trim().ifEmpty { "عضو سيارتي" }.take(40)
+            val safeRating = rating.coerceIn(1, 5).toLong()
+            val safeComment = comment.trim().take(140)
+            val safeLat = lat.coerceIn(-90.0, 90.0)
+            val safeLng = lng.coerceIn(-180.0, 180.0)
+            val ref = db.collection("place_reviews").document(reviewId)
+            docPath = ref.path
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "placeName" to safeName,
+                        "categoryId" to safeCat,
+                        "authorName" to safeAuthor,
+                        "rating" to safeRating,
+                        "recommended" to recommended,
+                        "comment" to safeComment,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "placeKey" to placeKey,
+                        "placeName" to safeName,
+                        "categoryId" to safeCat,
+                        "userId" to uid,
+                        "authorName" to safeAuthor,
+                        "rating" to safeRating,
+                        "recommended" to recommended,
+                        "comment" to safeComment,
+                        "lat" to safeLat,
+                        "lng" to safeLng,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePlaceReview(placeKey: String): Result<Unit> {
+        if (!isValidPlaceKey(placeKey)) return Result.failure(IllegalArgumentException("Invalid placeKey"))
+        var docPath = "place_reviews/${placeKey}_unauthenticated"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("place_reviews").document("${placeKey}_$uid")
+            docPath = ref.path
+            ref.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

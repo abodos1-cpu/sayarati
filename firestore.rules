@@ -202,7 +202,13 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberUids', 'updatedAt']) &&
         (incoming().name == existing().name || existing().creatorUid == request.auth.uid) &&
-        (request.auth.uid in existing().memberUids || request.auth.uid in incoming().memberUids);
+        (
+          existing().creatorUid == request.auth.uid ||
+          (
+            incoming().memberUids.toSet().difference(existing().memberUids.toSet()).hasOnly([request.auth.uid]) &&
+            existing().memberUids.toSet().difference(incoming().memberUids.toSet()).hasOnly([request.auth.uid])
+          )
+        );
       allow delete: if isSignedIn() && isValidConvoyCode(code) && existing().creatorUid == request.auth.uid;
 
       match /members/{memberUid} {
@@ -255,6 +261,47 @@ service cloud.firestore {
           (incoming().goneCount == existing().goneCount + 1 && incoming().confirmCount == existing().confirmCount)
         );
       allow delete: if isSignedIn() && isValidId(hazardId) && existing().userId == request.auth.uid;
+    }
+
+    function isValidPlaceKey(key) {
+      return key is string && key.size() == 18 && key.matches('^p_[a-f0-9]{16}$');
+    }
+
+    function isValidPlaceReview(data) {
+      return isValidPlaceKey(data.placeKey) &&
+        data.placeName is string && data.placeName.size() >= 1 && data.placeName.size() <= 80 &&
+        data.categoryId is string && data.categoryId.size() <= 30 &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.recommended is bool &&
+        data.comment is string && data.comment.size() <= 140 &&
+        data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+        data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /place_reviews/{reviewId} {
+      // Community place ratings: all signed-in users can read reviews; each user owns one deterministic review per place
+      allow get: if isSignedIn() && isValidId(reviewId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(reviewId) &&
+        incoming().keys().hasAll(['placeKey', 'placeName', 'categoryId', 'userId', 'authorName', 'rating', 'recommended', 'comment', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['placeKey', 'placeName', 'categoryId', 'userId', 'authorName', 'rating', 'recommended', 'comment', 'lat', 'lng', 'createdAt', 'updatedAt']) &&
+        isValidPlaceReview(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        reviewId == incoming().placeKey + '_' + request.auth.uid;
+      allow update: if isSignedIn() && isValidId(reviewId) &&
+        existing().userId == request.auth.uid &&
+        isValidPlaceReview(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().placeKey == existing().placeKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().lat == existing().lat &&
+        incoming().lng == existing().lng &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['placeName', 'categoryId', 'authorName', 'rating', 'recommended', 'comment', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(reviewId) && existing().userId == request.auth.uid;
     }
   }
 }

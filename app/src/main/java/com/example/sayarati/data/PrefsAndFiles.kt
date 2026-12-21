@@ -91,7 +91,15 @@ object FileStore {
         rootDir = app.filesDir
     }
 
-    fun file(name: String): File = File(rootDir, name)
+    fun file(name: String): File {
+        val safeName = name.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^a-zA-Z0-9._\\-]"), "_")
+            .ifBlank { "data.jsonl" }
+        val candidate = File(rootDir, safeName)
+        val basePath = rootDir.canonicalPath + File.separator
+        require(candidate.canonicalPath.startsWith(basePath)) { "Invalid file path" }
+        return candidate
+    }
 
     @Synchronized
     fun append(name: String, row: JSONObject) {
@@ -172,6 +180,9 @@ object AppPrefs {
     private val _displayMode = MutableStateFlow(DisplayMode.AUTO)
     val displayMode: StateFlow<DisplayMode> = _displayMode.asStateFlow()
 
+    private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
+    val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -240,6 +251,7 @@ object AppPrefs {
             "night" -> DisplayMode.NIGHT
             else -> DisplayMode.AUTO
         }
+        _recentSearches.value = loadRecentSearchesFromPrefs()
     }
 
     fun setMode(m: AppMode) {
@@ -405,6 +417,31 @@ object AppPrefs {
 
     fun saveCachedHazards(list: List<RoadHazard>) {
         FileStore.writeAll("road_hazards_cache.jsonl", list.take(500).map { it.toJson() })
+    }
+
+    private fun loadRecentSearchesFromPrefs(): List<String> {
+        val raw = prefs.getString("recent_searches_v1", "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optString(i).trim().takeIf { it.isNotEmpty() }
+            }.distinct().take(6)
+        }.getOrDefault(emptyList())
+    }
+
+    fun addRecentSearch(query: String) {
+        val clean = query.trim().take(60)
+        if (clean.length < 2) return
+        val next = (listOf(clean) + _recentSearches.value.filterNot { it.equals(clean, ignoreCase = true) }).take(6)
+        _recentSearches.value = next
+        val arr = JSONArray()
+        next.forEach { arr.put(it) }
+        prefs.edit().putString("recent_searches_v1", arr.toString()).apply()
+    }
+
+    fun clearRecentSearches() {
+        _recentSearches.value = emptyList()
+        prefs.edit().remove("recent_searches_v1").apply()
     }
 
     var customMapsJson: String

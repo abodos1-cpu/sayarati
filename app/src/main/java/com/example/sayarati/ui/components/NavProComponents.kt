@@ -786,9 +786,10 @@ fun AddStopSheetContent(
     quickStops: List<Place>,
     savedPins: List<Pin>,
     onPickCategory: (NearbyCat) -> Unit,
+    onExploreAlongRouteOnMap: ((NearbyCat) -> Unit)? = null,
     onAddStop: (Place) -> Unit
 ) {
-    val quickCats = listOf("fuel", "cafe", "market", "mosque").mapNotNull { id ->
+    val quickCats = listOf("fuel", "cafe", "restaurant", "market", "mosque").mapNotNull { id ->
         kNearbyCats.firstOrNull { it.id == id }
     }
 
@@ -801,40 +802,46 @@ fun AddStopSheetContent(
             .testTag("add_stop_sheet"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("إضافة محطة توقف على المسار", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        Text("إضافة محطة توقف على طريقك", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
         Text(
-            "أضف محطة بنزين أو كوفي أو سوبرماركت أو مسجد وسط الرحلة بدون إلغاء وجهتك الأساسية",
+            "اختر أي تصنيف لعرض الخيارات المباشرة على مسارك بالخريطة مع الدقائق الإضافية بدون إلغاء وجهتك",
             color = SayTextSecondary,
             fontSize = 12.sp
         )
 
-        // 4 Quick 1-Tap Category Buttons
+        // Quick 1-Tap On-Route Category Buttons
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             quickCats.forEach { cat ->
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = Color.White.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    color = SayGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 72.dp)
-                        .clickable { onPickCategory(cat) }
+                        .clickable {
+                            if (onExploreAlongRouteOnMap != null) {
+                                onExploreAlongRouteOnMap(cat)
+                            } else {
+                                onPickCategory(cat)
+                            }
+                        }
                         .testTag("quick_stop_cat_${cat.id}")
                 ) {
                     Column(
-                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 3.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Text(cat.icon, fontSize = 22.sp)
+                        Text(cat.icon, fontSize = 21.sp)
                         Spacer(Modifier.height(4.dp))
                         Text(
                             cat.label,
                             color = Color.White,
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

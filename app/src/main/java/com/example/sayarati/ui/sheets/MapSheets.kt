@@ -35,10 +35,13 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,6 +90,7 @@ import com.example.sayarati.data.GeoAndRouting
 import com.example.sayarati.data.LocationLinkParser
 import com.example.sayarati.data.MapStyleEngine
 import com.example.sayarati.data.OsmNamesRepo
+import com.example.sayarati.data.PlaceReviewDoc
 import com.example.sayarati.data.SayTheme
 import com.example.sayarati.data.TowersRepo
 import com.example.sayarati.model.DisplayMode
@@ -96,11 +100,13 @@ import com.example.sayarati.model.NearbyCat
 import com.example.sayarati.model.Place
 import com.example.sayarati.model.kNearbyCats
 import com.example.sayarati.ui.components.PlaceInsightsSection
+import com.example.sayarati.ui.components.rememberVoiceSearchController
 import com.example.sayarati.ui.map.SavedOfflineRegion
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBlue
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayMuted
+import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayTextSecondary
 import com.example.sayarati.ui.theme.SayTileBg
 import com.example.sayarati.ui.viewmodel.SayaratiViewModel
@@ -694,14 +700,32 @@ private fun AddCustomMapDialog(onDismiss: () -> Unit, onAdd: (String, String) ->
 @Composable
 fun SearchSheetContent(
     vm: SayaratiViewModel,
+    navActive: Boolean = false,
     onPlaceSelected: (Place) -> Unit,
     onShowAllOnMap: (query: String, places: List<Place>, selectedIndex: Int) -> Unit,
-    onPickCategoryOnMap: (NearbyCat) -> Unit
+    onPickCategoryOnMap: (NearbyCat) -> Unit,
+    onPickAlongRouteOnMap: ((NearbyCat) -> Unit)? = null,
+    onVoiceQueryOnMap: ((String) -> Unit)? = null
 ) {
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val recentSearches by AppPrefs.recentSearches.collectAsState()
+
+    val voiceController = rememberVoiceSearchController(
+        onResult = { spoken ->
+            AppPrefs.addRecentSearch(spoken)
+            if (onVoiceQueryOnMap != null) {
+                onVoiceQueryOnMap(spoken)
+            } else {
+                query = spoken
+            }
+        },
+        onError = { msg -> vm.emitToast(msg) }
+    )
+    val voiceListening = voiceController.isListening()
+    val voicePartial = voiceController.partialText()
 
     LaunchedEffect(query) {
         val q = query.trim()
@@ -710,7 +734,7 @@ fun SearchSheetContent(
             errorMsg = null
             return@LaunchedEffect
         }
-        delay(340L)
+        delay(280L)
         loading = true
         errorMsg = null
         val origin = vm.currentUserOrigin() ?: (vm.mapController.camera.value.lat to vm.mapController.camera.value.lng)
@@ -738,12 +762,12 @@ fun SearchSheetContent(
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .heightIn(min = 340.dp, max = 580.dp),
+            .heightIn(min = 360.dp, max = 610.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("البحث والأقرب على الخريطة", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
         Text(
-            "اختر أي تصنيف لعرض جميع الخيارات القريبة مباشرة على الخريطة مع نسبة الإقبال",
+            "تحدث بالصوت أو اختر تصنيف لعرض جميع الخيارات مباشرة على الخريطة مع نسبة الإقبال وتقييمات المجتمع",
             color = SayMuted,
             fontSize = 12.sp
         )
@@ -753,15 +777,135 @@ fun SearchSheetContent(
             singleLine = true,
             placeholder = { Text("ابحث عن مطعم، كوفي، فيضة، أو الصق رابط…") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            trailingIcon = if (query.isNotEmpty()) {
-                {
-                    IconButton(onClick = { query = ""; results = emptyList(); errorMsg = null }) {
-                        Icon(Icons.Filled.Clear, contentDescription = "مسح")
+            trailingIcon = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = ""; results = emptyList(); errorMsg = null }) {
+                            Icon(Icons.Filled.Clear, contentDescription = "مسح")
+                        }
+                    }
+                    IconButton(
+                        onClick = { voiceController.start() },
+                        modifier = Modifier.testTag("search_voice_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (voiceListening) Icons.Filled.Stop else Icons.Filled.Mic,
+                            contentDescription = if (voiceListening) "إيقاف البحث الصوتي" else "البحث الصوتي",
+                            tint = if (voiceListening) SayRed else SayGreen
+                        )
                     }
                 }
-            } else null,
+            },
             modifier = Modifier.fillMaxWidth().testTag("search_input")
         )
+
+        // Live Voice Listening indicator pill
+        if (voiceListening) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = SayRed.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, SayRed.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Mic, contentDescription = null, tint = SayRed, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = if (voicePartial.isNotBlank()) "🎤 «$voicePartial»" else "🎤 تكلّم الآن باسم المكان أو الكوفي أو المطعم…",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // On-Route Quick Bar during active navigation ("على طريقي")
+        if (navActive && onPickAlongRouteOnMap != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    "🛣️ على طريقك الآن (بدون انحراف):",
+                    color = SayGreen,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val onRouteCats = remember {
+                        kNearbyCats.filter { it.id in setOf("cafe", "fuel", "restaurant", "mosque", "market", "pharmacy") }
+                    }
+                    onRouteCats.forEach { cat ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { onPickAlongRouteOnMap(cat) },
+                            label = { Text("${cat.icon} ${cat.label} على طريقي", fontSize = 12.5.sp, fontWeight = FontWeight.Bold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SayGreen.copy(alpha = 0.22f),
+                                selectedLabelColor = Color.White
+                            ),
+                            border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.6f)),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("search_onroute_${cat.id}")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Recent Search History Chips (persisted last 6)
+        if (recentSearches.isNotEmpty() && query.isBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Filled.History, contentDescription = null, tint = SayMuted, modifier = Modifier.size(15.dp))
+                        Text("عمليات البحث الأخيرة", color = SayMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(
+                        onClick = { AppPrefs.clearRecentSearches() },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("search_clear_history_btn")
+                    ) {
+                        Text("مسح", color = SayAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    recentSearches.forEachIndexed { i, term ->
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                if (onVoiceQueryOnMap != null) onVoiceQueryOnMap(term) else query = term
+                            },
+                            label = { Text("🕒 $term", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = Color.White.copy(alpha = 0.08f),
+                                labelColor = Color.White
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("search_recent_$i")
+                        )
+                    }
+                }
+            }
+        }
 
         // 11 Instant Map-First Nearby Categories
         Row(
@@ -799,7 +943,11 @@ fun SearchSheetContent(
         } else if (results.isNotEmpty()) {
             // Instant "Show ALL options on the map" primary CTA
             Button(
-                onClick = { onShowAllOnMap(query.trim(), results, 0) },
+                onClick = {
+                    val trimmed = query.trim()
+                    if (trimmed.length >= 2) AppPrefs.addRecentSearch(trimmed)
+                    onShowAllOnMap(trimmed, results, 0)
+                },
                 colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("search_show_all_map_btn")
@@ -822,8 +970,10 @@ fun SearchSheetContent(
                     val p = results[idx]
                     Surface(
                         onClick = {
+                            val trimmed = query.trim()
+                            if (trimmed.length >= 2) AppPrefs.addRecentSearch(trimmed)
                             if (results.size > 1) {
-                                onShowAllOnMap(query.trim(), results, idx)
+                                onShowAllOnMap(trimmed, results, idx)
                             } else {
                                 onPlaceSelected(p)
                             }
@@ -878,7 +1028,10 @@ fun PlaceSheetContent(
     userOrigin: Pair<Double, Double>?,
     hits: List<IdentifyHit>,
     recommended: Boolean = false,
+    reviews: List<PlaceReviewDoc> = emptyList(),
+    reviewsLoading: Boolean = false,
     onToggleRecommend: (() -> Unit)? = null,
+    onSubmitReview: ((rating: Int, recommended: Boolean, comment: String) -> Unit)? = null,
     onStartNav: () -> Unit,
     onSavePin: () -> Unit,
     onOpenDesertGuide: () -> Unit,
@@ -924,13 +1077,16 @@ fun PlaceSheetContent(
             Text("يبعد عنك: $distText", color = SayAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
 
-        // Rich Venue Details & Live Popularity/Demand Meter
+        // Rich Venue Details, Live Popularity/Demand Meter & Cloud Community Reviews
         PlaceInsightsSection(
             place = detailedPlace,
             recommended = recommended,
             enriching = enriching,
             darkCard = true,
-            onToggleRecommend = onToggleRecommend
+            reviews = reviews,
+            reviewsLoading = reviewsLoading,
+            onToggleRecommend = onToggleRecommend,
+            onSubmitReview = onSubmitReview
         )
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {

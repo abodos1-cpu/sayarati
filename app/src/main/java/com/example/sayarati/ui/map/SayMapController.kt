@@ -179,6 +179,12 @@ class SayMapController {
     private var userArrowShowCone: Boolean = true
     private var lastRenderedTilt: Double = 0.0
     private var lastRenderedBearing: Double = 0.0
+    private var lastCarFixAtMs: Long = 0L
+    private var lastUserFixAtMs: Long = 0L
+    private var lastFollowAtMs: Long = 0L
+    private var lastFollowLat: Double? = null
+    private var lastFollowLng: Double? = null
+    private var lastFollowBearing: Double = Double.NaN
     private val linearInterpolator = LinearInterpolator()
 
     fun attach(m: MapLibreMap) {
@@ -922,10 +928,14 @@ class SayMapController {
             return
         }
 
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val adaptiveDur = if (lastUserFixAtMs > 0L) (nowMs - lastUserFixAtMs).coerceIn(360L, 1150L) else 720L
+        lastUserFixAtMs = nowMs
+
         val hdgDelta = shortestAngleDelta(startHdg, targetHdg)
         userAnimator?.cancel()
         userAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 880L
+            duration = adaptiveDur
             interpolator = linearInterpolator
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
@@ -1050,10 +1060,14 @@ class SayMapController {
             return
         }
 
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val adaptiveDur = if (lastCarFixAtMs > 0L) (nowMs - lastCarFixAtMs).coerceIn(360L, 1150L) else 750L
+        lastCarFixAtMs = nowMs
+
         val hdgDelta = shortestAngleDelta(startHdg, targetHdg)
         carAnimator?.cancel()
         carAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 950L
+            duration = adaptiveDur
             interpolator = linearInterpolator
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
@@ -1322,20 +1336,38 @@ class SayMapController {
             z = z.coerceIn(12.0, 18.2)
             if (kotlin.math.abs(z - zoom) > 0.3) zoom = z
         }
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val prevLat = lastFollowLat
+        val prevLng = lastFollowLng
+        val movedM = if (prevLat != null && prevLng != null) GeoMath.meters(prevLat, prevLng, lat, lng) else 999.0
+        val desiredBearing = if (mode == FollowMode.HEADING && heading != null && speed >= 3) heading else cam.bearing
+        val bearingDiff = if (lastFollowBearing.isFinite()) kotlin.math.abs(shortestAngleDelta(lastFollowBearing, desiredBearing)) else 99.0
+
+        // Skip redundant camera restarts when stationary (prevents micro-jiggle and animation fighting)
+        if (speed < 3 && movedM < 1.2 && bearingDiff < 2.0 && kotlin.math.abs(zoom - cam.zoom) < 0.25 && (nowMs - lastFollowAtMs) < 1800L) {
+            return
+        }
+
+        val elapsed = if (lastFollowAtMs > 0L) (nowMs - lastFollowAtMs).coerceIn(380L, 1100L).toInt() else 650
+        lastFollowAtMs = nowMs
+        lastFollowLat = lat
+        lastFollowLng = lng
+        lastFollowBearing = desiredBearing
+
         val target = LatLng(lat, lng)
-        val glideMs = 920
+        // Use linear easeCamera (easingInterpolator = false) so consecutive GPS fixes glide at constant velocity with ZERO stop-start stutter!
         when (mode) {
             FollowMode.HEADING -> {
-                val b = if (heading != null && speed >= 4) heading else cam.bearing
-                m.animateCamera(
+                m.easeCamera(
                     CameraUpdateFactory.newCameraPosition(
-                        CameraPosition.Builder().target(target).zoom(zoom).bearing(b).tilt(cam.tilt).build()
+                        CameraPosition.Builder().target(target).zoom(zoom).bearing(desiredBearing).tilt(cam.tilt).build()
                     ),
-                    glideMs
+                    elapsed,
+                    false
                 )
             }
-            FollowMode.AUTO -> m.animateCamera(CameraUpdateFactory.newLatLngZoom(target, zoom), glideMs)
-            FollowMode.FIXED -> m.animateCamera(CameraUpdateFactory.newLatLng(target), glideMs)
+            FollowMode.AUTO -> m.easeCamera(CameraUpdateFactory.newLatLngZoom(target, zoom), elapsed, false)
+            FollowMode.FIXED -> m.easeCamera(CameraUpdateFactory.newLatLng(target), elapsed, false)
             FollowMode.FREE -> Unit
         }
     }

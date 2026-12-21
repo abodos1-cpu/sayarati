@@ -171,7 +171,12 @@ data class Place(
     val popularityPct: Int = 0,
     val popularityLabel: String = "",
     val peakStatus: String = "",
-    val osmId: String = ""
+    val osmId: String = "",
+    val detourMeters: Double? = null,
+    val detourMinutes: Int? = null,
+    val communityRating: Double? = null,
+    val communityCount: Int = 0,
+    val communityRecommends: Int = 0
 )
 
 data class NearbyCat(

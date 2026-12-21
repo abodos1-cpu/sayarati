@@ -199,14 +199,14 @@ class GpsStabilizer(
             else -> 0f
         }
 
-        val isStationary = measuredSpeedMps < 0.95f && (rawSpeedMps < 0f || rawSpeedMps < 0.95f)
+        val isStationary = measuredSpeedMps < 0.78f && (rawSpeedMps < 0f || rawSpeedMps < 0.78f)
         if (isStationary) {
-            val deadbandM = max(6.0, min(15.0, rawAcc * 0.72))
+            val deadbandM = max(3.5, min(8.5, rawAcc * 0.55))
             if (jumpM < deadbandM) {
-                // Only gently refine our anchored spot if the new fix has dramatically better accuracy
-                if (rawAcc < curEstAcc * 0.72f) {
-                    estLat += 0.28 * (lat - estLat)
-                    estLng += 0.28 * (lng - estLng)
+                // Smoothly refine our anchored spot whenever the new fix is cleaner
+                if (rawAcc < curEstAcc * 0.85f) {
+                    estLat += 0.35 * (lat - estLat)
+                    estLng += 0.35 * (lng - estLng)
                     varianceM2 = (rawAcc * rawAcc).toDouble()
                 }
                 lastSpeedMps = 0f
@@ -224,16 +224,16 @@ class GpsStabilizer(
             }
         }
 
-        // 5. Speed-Adaptive 2D Kalman Filter
+        // 5. Speed-Adaptive 2D Kalman Filter (zero-lag highway glide + crisp city turns)
         val qMps = when {
-            measuredSpeedMps >= 14f -> 5.2 // Highway: zero-lag crisp tracking
-            measuredSpeedMps >= 4f -> 3.0  // City driving: smooth turn tracking
-            else -> 1.3                    // Slow / pedestrian: strong multipath damping
+            measuredSpeedMps >= 14f -> 6.4 // Highway: zero-lag crisp tracking
+            measuredSpeedMps >= 4f -> 3.8  // City driving: smooth turn tracking
+            else -> 1.6                    // Slow / pedestrian: multipath damping without sluggishness
         }
         varianceM2 += dtSec * qMps * qMps
         val clampedAcc = rawAcc.coerceIn(3.0f, 50.0f).toDouble()
         val measVar = clampedAcc * clampedAcc
-        val gain = (varianceM2 / (varianceM2 + measVar)).coerceIn(0.20, 0.92)
+        val gain = (varianceM2 / (varianceM2 + measVar)).coerceIn(0.28, 0.95)
 
         val prevEstLat = estLat
         val prevEstLng = estLng
@@ -241,15 +241,15 @@ class GpsStabilizer(
         estLng += gain * (lng - estLng)
         varianceM2 = ((1.0 - gain) * varianceM2).coerceIn(9.0, 2500.0)
 
-        // Smooth speed slightly to stop ±3 km/h digital flicker
-        val smoothSpeedMps = if (measuredSpeedMps < 0.7f) {
+        // Smooth speed slightly to stop ±2 km/h digital flicker without lag
+        val smoothSpeedMps = if (measuredSpeedMps < 0.6f) {
             0f
         } else {
-            lastSpeedMps * 0.30f + measuredSpeedMps * 0.70f
+            lastSpeedMps * 0.22f + measuredSpeedMps * 0.78f
         }
         lastSpeedMps = smoothSpeedMps
         val speedKmh = (smoothSpeedMps * 3.6f).roundToInt().coerceIn(0, 350)
-        val moving = smoothSpeedMps >= 1.15f // >= ~4 km/h
+        val moving = smoothSpeedMps >= 1.0f // >= ~3.6 km/h
 
         // 6. Smooth Circular Heading Fusion
         val bearingAccurate = loc.hasBearing() && (
@@ -259,18 +259,18 @@ class GpsStabilizer(
             )
         val stepFromAnchor = GeoMath.meters(lastMovedAnchorLat, lastMovedAnchorLng, estLat, estLng)
         val rawHdg: Double? = when {
-            moving && bearingAccurate && smoothSpeedMps >= 1.5f -> loc.bearing.toDouble()
-            stepFromAnchor >= 5.5 -> {
+            moving && bearingAccurate && smoothSpeedMps >= 1.4f -> loc.bearing.toDouble()
+            stepFromAnchor >= 4.5 -> {
                 val b = GeoMath.bearing(lastMovedAnchorLat, lastMovedAnchorLng, estLat, estLng)
                 lastMovedAnchorLat = estLat
                 lastMovedAnchorLng = estLng
                 b
             }
-            moving && GeoMath.meters(prevEstLat, prevEstLng, estLat, estLng) >= 3.5 ->
+            moving && GeoMath.meters(prevEstLat, prevEstLng, estLat, estLng) >= 3.0 ->
                 GeoMath.bearing(prevEstLat, prevEstLng, estLat, estLng)
             else -> null
         }
-        if (stepFromAnchor >= 5.5) {
+        if (stepFromAnchor >= 4.5) {
             lastMovedAnchorLat = estLat
             lastMovedAnchorLng = estLng
         }
@@ -282,7 +282,7 @@ class GpsStabilizer(
             } else {
                 val delta = shortestAngleDelta(lastHeadingDeg, normRaw)
                 // Fast turn response when turning sharply or driving fast, gentle smoothing on straightaways
-                val alpha = if (abs(delta) > 35.0 || speedKmh >= 40) 0.58 else 0.42
+                val alpha = if (abs(delta) > 30.0 || speedKmh >= 35) 0.66 else 0.48
                 ((lastHeadingDeg + delta * alpha) % 360.0 + 360.0) % 360.0
             }
         }

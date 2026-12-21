@@ -139,6 +139,26 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())" }
       },
       "required": ["userId", "reporterName", "type", "note", "lat", "lng", "hdg", "convoyCode", "confirmCount", "goneCount", "recordedAt", "createdAt", "updatedAt"]
+    },
+    "PlaceReview": {
+      "title": "PlaceReview",
+      "description": "Community place rating, recommendation, and short review shared among Sayarati users (one doc per place+user)",
+      "type": "object",
+      "properties": {
+        "placeKey": { "type": "string", "description": "Deterministic 18-char place hash (p_<16-hex>)" },
+        "placeName": { "type": "string", "description": "Venue display name (1..80 chars)" },
+        "categoryId": { "type": "string", "description": "Venue category id (0..30 chars)" },
+        "userId": { "type": "string", "description": "Reviewer Firebase Auth UID" },
+        "authorName": { "type": "string", "description": "Reviewer display name (1..40 chars)" },
+        "rating": { "type": "integer", "description": "Star rating (1..5)" },
+        "recommended": { "type": "boolean", "description": "Whether the user recommends this place" },
+        "comment": { "type": "string", "description": "Optional short review text (0..140 chars)" },
+        "lat": { "type": "number", "description": "Latitude (-90..90)" },
+        "lng": { "type": "number", "description": "Longitude (-180..180)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["placeKey", "placeName", "categoryId", "userId", "authorName", "rating", "recommended", "comment", "lat", "lng", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -173,6 +193,10 @@
     "/road_hazards/{hazardId}": {
       "schema": { "$ref": "#/entities/RoadHazard" },
       "description": "Shared community road and desert hazard warnings visible to all signed-in drivers"
+    },
+    "/place_reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/PlaceReview" },
+      "description": "Shared community place ratings and recommendations keyed by {placeKey}_{userId}"
     }
   }
 }

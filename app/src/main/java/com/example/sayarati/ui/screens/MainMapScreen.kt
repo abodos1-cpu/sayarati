@@ -155,6 +155,7 @@ import com.example.sayarati.ui.components.StatusChip
 import com.example.sayarati.ui.components.StatusLine
 import com.example.sayarati.ui.components.ZoomButtons
 import com.example.sayarati.ui.components.rememberHudColors
+import com.example.sayarati.ui.components.rememberVoiceSearchController
 import com.example.sayarati.ui.map.Car3DOverlay
 import com.example.sayarati.ui.map.SayMapView
 import com.example.sayarati.ui.viewmodel.SpeedUiState
@@ -233,6 +234,13 @@ fun MainMapScreen(
     val updateNotice by AppUpdateMonitor.notice.collectAsState()
     val searchMap by vm.searchMap.collectAsState()
     val recommendedPlaces by vm.recommendedPlaces.collectAsState()
+    val selectedPlaceReviews by vm.selectedPlaceReviews.collectAsState()
+    val reviewsLoading by vm.reviewsLoading.collectAsState()
+
+    val mapVoiceSearch = rememberVoiceSearchController(
+        onResult = { spoken -> vm.searchTextOnMap(spoken) },
+        onError = { msg -> vm.emitToast(msg) }
+    )
 
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     BackHandler(enabled = searchMap.active && sheet == ActiveSheet.NONE) {
@@ -515,10 +523,12 @@ fun MainMapScreen(
             // 3A. Contextual Top Banner (ONLY shown during active Turn-by-Turn Navigation, Trip Preview, BackGuide, or Theft Alarm)
             val activePreview = previewTrip
             val activeBackFrom = if (!isPhone) carStatus.pos else userPos
-            val showTopContextBanner = activePreview != null ||
-                nav.active || (nav.loading && nav.route == null) ||
-                (isPhone && phoneState.alarm) ||
-                (backMode && tripStart != null && activeBackFrom != null)
+            val showTopContextBanner = !(searchMap.active && searchMap.alongRoute) && (
+                activePreview != null ||
+                    nav.active || (nav.loading && nav.route == null) ||
+                    (isPhone && phoneState.alarm) ||
+                    (backMode && tripStart != null && activeBackFrom != null)
+                )
 
             if (showTopContextBanner) {
                 val topPos = anchorFor("top_bar")
@@ -1000,9 +1010,12 @@ fun MainMapScreen(
             }
         }
 
-        // 4A. Map-First Search Explorer Overlay (plots ALL nearest options directly on the map + rich popularity/details deck)
+        // 4A. Map-First Search Explorer Overlay (also supports On-Route search during active navigation!)
+        val showSearchMapOverlay = searchMap.active && !hudEditMode && !nav.previewMode &&
+            (!nav.active || searchMap.alongRoute)
+
         AnimatedVisibility(
-            visible = searchMap.active && !hudEditMode && !nav.active && !nav.previewMode,
+            visible = showSearchMapOverlay,
             enter = fadeIn() + slideInVertically { -it / 2 },
             exit = fadeOut() + slideOutVertically { -it / 2 },
             modifier = Modifier
@@ -1013,15 +1026,19 @@ fun MainMapScreen(
         ) {
             MapSearchTopStrip(
                 state = searchMap,
-                onPickCategory = { cat -> vm.searchNearbyOnMap(cat) },
+                onPickCategory = { cat ->
+                    if (searchMap.alongRoute) vm.searchAlongRoute(cat) else vm.searchNearbyOnMap(cat)
+                },
+                onSelectFilter = { f -> vm.setSearchFilter(f) },
                 onOpenSearchInput = { sheet = ActiveSheet.SEARCH },
+                onVoiceSearch = { mapVoiceSearch.start() },
                 onToggleSort = { vm.toggleSearchSort() },
                 onClose = { vm.clearMapSearch() }
             )
         }
 
         AnimatedVisibility(
-            visible = searchMap.active && searchMap.results.isNotEmpty() && !hudEditMode && !nav.active && !nav.previewMode,
+            visible = showSearchMapOverlay && searchMap.results.isNotEmpty(),
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
@@ -1033,8 +1050,11 @@ fun MainMapScreen(
             MapSearchBottomDeck(
                 state = searchMap,
                 recommendedIds = recommendedPlaces,
+                reviews = selectedPlaceReviews,
+                reviewsLoading = reviewsLoading,
                 onSelectIndex = { idx -> vm.selectSearchResult(idx, zoomToPin = true) },
                 onStartNav = { p -> vm.startNavigation(p.lat, p.lng, p.name) },
+                onAddRouteStop = { p -> vm.addStopFromMapSearch(p) },
                 onOpenDetails = { p ->
                     selectedPlace = p
                     sheet = ActiveSheet.PLACE
@@ -1042,7 +1062,8 @@ fun MainMapScreen(
                 onSavePin = { p ->
                     pinDraft = Triple(p.lat, p.lng, p.name)
                 },
-                onToggleRecommend = { p -> vm.togglePlaceRecommendation(p) }
+                onToggleRecommend = { p -> vm.togglePlaceRecommendation(p) },
+                onSubmitReview = { p, rating, rec, note -> vm.submitPlaceReview(p, rating, rec, note) }
             )
         }
         } // end CompositionLocalProvider(LocalHudDark, LocalMapDark)
@@ -1234,6 +1255,7 @@ fun MainMapScreen(
                 )
                 ActiveSheet.SEARCH -> SearchSheetContent(
                     vm = vm,
+                    navActive = nav.active,
                     onPlaceSelected = { p ->
                         sheet = ActiveSheet.NONE
                         vm.showPlacesOnMap(p.name, listOf(p), selectedIndex = 0)
@@ -1245,16 +1267,30 @@ fun MainMapScreen(
                     onPickCategoryOnMap = { cat ->
                         sheet = ActiveSheet.NONE
                         vm.searchNearbyOnMap(cat)
+                    },
+                    onPickAlongRouteOnMap = { cat ->
+                        sheet = ActiveSheet.NONE
+                        vm.searchAlongRoute(cat)
+                    },
+                    onVoiceQueryOnMap = { spoken ->
+                        sheet = ActiveSheet.NONE
+                        vm.searchTextOnMap(spoken)
                     }
                 )
                 ActiveSheet.PLACE -> selectedPlace?.let { p ->
+                    LaunchedEffect(p.name, p.lat, p.lng) {
+                        vm.loadPlaceReviews(p)
+                    }
                     val recKey = "${p.name}|${"%.4f".format(Locale.US, p.lat)}|${"%.4f".format(Locale.US, p.lng)}"
                     PlaceSheetContent(
                         place = p,
                         userOrigin = vm.currentUserOrigin(),
                         hits = if (identify.lat == p.lat && identify.lng == p.lng) identify.hits else emptyList(),
                         recommended = recKey in recommendedPlaces,
+                        reviews = selectedPlaceReviews,
+                        reviewsLoading = reviewsLoading,
                         onToggleRecommend = { vm.togglePlaceRecommendation(p) },
+                        onSubmitReview = { rating, rec, note -> vm.submitPlaceReview(p, rating, rec, note) },
                         onStartNav = {
                             sheet = ActiveSheet.NONE
                             vm.startNavigation(p.lat, p.lng, p.name)
@@ -1347,6 +1383,10 @@ fun MainMapScreen(
                     quickStops = quickStops,
                     savedPins = savedPins,
                     onPickCategory = { cat -> vm.searchQuickStops(cat) },
+                    onExploreAlongRouteOnMap = { cat ->
+                        sheet = ActiveSheet.NONE
+                        vm.searchAlongRoute(cat)
+                    },
                     onAddStop = { stop ->
                         sheet = ActiveSheet.NONE
                         vm.addWaypointStop(stop)

@@ -31,15 +31,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NearMe
-import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.RateReview
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,11 +50,18 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.sayarati.data.PlaceReviewDoc
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.NearbyCat
 import com.example.sayarati.model.Place
@@ -70,17 +81,32 @@ import com.example.sayarati.model.kNearbyCats
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBlue
 import com.example.sayarati.ui.theme.SayGreen
-import com.example.sayarati.ui.theme.SayMuted
 import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayTextSecondary
-import com.example.sayarati.ui.theme.SayTileBg
 import com.example.sayarati.ui.viewmodel.SearchMapUiState
+import com.example.sayarati.ui.viewmodel.SearchQuickFilter
 import com.example.sayarati.ui.viewmodel.SearchSortMode
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Reusable Place Insights & Popularity/Demand Meter section used both in the
- * live Map Search Overlay and the full Place Detail Bottom Sheet.
+ * Strictly sanitizes OSM phone numbers before handing them to Intent.ACTION_DIAL.
+ * Rejects USSD / DTMF control characters (*, #, ;, ,) and non-phone payloads.
+ */
+internal fun sanitizeDialPhone(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.contains('*') || trimmed.contains('#') || trimmed.contains(';')) {
+        return null
+    }
+    val hasPlus = trimmed.startsWith("+")
+    val digits = trimmed.filter { it.isDigit() }
+    if (digits.length !in 6..18) return null
+    return if (hasPlus) "+$digits" else digits
+}
+
+/**
+ * Reusable Place Insights, Popularity/Demand Meter, and Cloud Community Ratings section
+ * used both in the live Map Search Overlay and the full Place Detail Bottom Sheet.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -89,7 +115,10 @@ fun PlaceInsightsSection(
     recommended: Boolean,
     enriching: Boolean = false,
     darkCard: Boolean = true,
-    onToggleRecommend: (() -> Unit)? = null
+    reviews: List<PlaceReviewDoc> = emptyList(),
+    reviewsLoading: Boolean = false,
+    onToggleRecommend: (() -> Unit)? = null,
+    onSubmitReview: ((rating: Int, recommended: Boolean, comment: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val effectivePop = (place.popularityPct + if (recommended) 4 else 0).coerceIn(0, 99)
@@ -103,12 +132,22 @@ fun PlaceInsightsSection(
         effectivePop >= 68 -> Color(0xFFF59E0B)
         else -> Color(0xFF38BDF8)
     }
+    val textPrimary = if (darkCard) Color.White else Color(0xFF0F172A)
     val subTextColor = if (darkCard) SayTextSecondary else Color(0xFF475569)
     val surfaceBg = if (darkCard) Color.White.copy(alpha = 0.06f) else Color(0xFFF1F5F9)
 
+    var showReviewEditor by remember(place.name, place.lat, place.lng) { mutableStateOf(false) }
+    var draftRating by remember(place.name, place.lat, place.lng) { mutableIntStateOf(5) }
+    var draftComment by remember(place.name, place.lat, place.lng) { mutableStateOf("") }
+
+    val avgRating = place.communityRating ?: if (reviews.isNotEmpty()) {
+        reviews.map { it.rating.toDouble() }.average()
+    } else null
+    val reviewCount = maxOf(place.communityCount, reviews.size)
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // 1. Live Popularity & Demand Gauge
-        if (effectivePop > 0) {
+        // 1. Live Popularity & Demand Gauge + Community Rating Badge
+        if (effectivePop > 0 || avgRating != null) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = surfaceBg,
@@ -127,7 +166,8 @@ fun PlaceInsightsSection(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 Icons.Filled.LocalFireDepartment,
@@ -137,44 +177,68 @@ fun PlaceInsightsSection(
                             )
                             Text(
                                 text = "الإقبال والرغبة: ${place.popularityLabel.ifBlank { "إقبال جيد" }}",
-                                color = if (darkCard) Color.White else Color(0xFF0F172A),
+                                color = textPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = popTint.copy(alpha = 0.18f)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Text(
-                                text = "$effectivePop%",
-                                color = popTint,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Black,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
-                            )
+                            if (avgRating != null && reviewCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xFFF59E0B).copy(alpha = 0.2f)
+                                ) {
+                                    Text(
+                                        text = "⭐ ${"%.1f".format(Locale.US, avgRating)} ($reviewCount)",
+                                        color = Color(0xFFF59E0B),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Black,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (effectivePop > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = popTint.copy(alpha = 0.18f)
+                                ) {
+                                    Text(
+                                        text = "$effectivePop%",
+                                        color = popTint,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Black,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    // Smooth gradient progress bar
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (darkCard) Color.White.copy(alpha = 0.12f) else Color(0xFFE2E8F0))
-                    ) {
+                    if (effectivePop > 0) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(animProgress)
+                                .fillMaxWidth()
                                 .height(7.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(popTint.copy(alpha = 0.72f), popTint)
+                                .background(if (darkCard) Color.White.copy(alpha = 0.12f) else Color(0xFFE2E8F0))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(animProgress)
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(popTint.copy(alpha = 0.72f), popTint)
+                                        )
                                     )
-                                )
-                        )
+                            )
+                        }
                     }
 
                     Row(
@@ -183,53 +247,180 @@ fun PlaceInsightsSection(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = place.peakStatus.ifBlank { "مؤشر بناءً على بيانات المكان والوقت الحالي" },
+                            text = place.peakStatus.ifBlank { "مؤشر بناءً على بيانات المكان وتقييمات المجتمع" },
                             color = subTextColor,
                             fontSize = 11.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (onToggleRecommend != null) {
-                            Surface(
-                                onClick = onToggleRecommend,
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (recommended) popTint else Color.Transparent,
-                                border = BorderStroke(1.dp, popTint.copy(alpha = 0.6f)),
-                                modifier = Modifier
-                                    .heightIn(min = 32.dp)
-                                    .testTag("place_recommend_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (onSubmitReview != null) {
+                                Surface(
+                                    onClick = { showReviewEditor = !showReviewEditor },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (showReviewEditor) Color(0xFFF59E0B) else Color.Transparent,
+                                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.65f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("place_rate_toggle_btn")
                                 ) {
-                                    Icon(
-                                        Icons.Filled.ThumbUp,
-                                        contentDescription = "أرشّح هذا المكان",
-                                        tint = if (recommended) Color.White else popTint,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = if (recommended) "مرشّح ✓" else "أرشّحه",
-                                        color = if (recommended) Color.White else popTint,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.RateReview,
+                                            contentDescription = "قيّم المكان",
+                                            tint = if (showReviewEditor) Color.White else Color(0xFFF59E0B),
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = "قيّم",
+                                            color = if (showReviewEditor) Color.White else Color(0xFFF59E0B),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            if (onToggleRecommend != null) {
+                                Surface(
+                                    onClick = onToggleRecommend,
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (recommended) popTint else Color.Transparent,
+                                    border = BorderStroke(1.dp, popTint.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("place_recommend_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.ThumbUp,
+                                            contentDescription = "أرشّح هذا المكان",
+                                            tint = if (recommended) Color.White else popTint,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = if (recommended) "مرشّح ✓" else "أرشّحه",
+                                            color = if (recommended) Color.White else popTint,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
+
+                    // Inline Cloud Community Review Composer (1-tap expandable)
+                    if (showReviewEditor && onSubmitReview != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    "تقييمك لمجتمع سيارتي:",
+                                    color = textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    (1..5).forEach { star ->
+                                        IconButton(
+                                            onClick = { draftRating = star },
+                                            modifier = Modifier.testTag("place_star_$star")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (star <= draftRating) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                                contentDescription = "تقييم $star نجوم",
+                                                tint = Color(0xFFF59E0B),
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = draftComment,
+                                onValueChange = { if (it.length <= 140) draftComment = it },
+                                singleLine = true,
+                                placeholder = {
+                                    Text("ملاحظة مختصرة (مثلاً: القهوة ممتازة ومواقف سهلة)", fontSize = 12.sp)
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = textPrimary,
+                                    unfocusedTextColor = textPrimary,
+                                    focusedBorderColor = SayAccent,
+                                    unfocusedBorderColor = subTextColor.copy(alpha = 0.45f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("place_review_input")
+                            )
+                            Button(
+                                onClick = {
+                                    onSubmitReview(draftRating, draftRating >= 4, draftComment.trim())
+                                    showReviewEditor = false
+                                    draftComment = ""
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("place_review_submit_btn")
+                            ) {
+                                Text("نشر التقييم لمجتمع سيارتي ⭐", color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                            }
+                        }
+                    }
+
+                    // Top 2 recent community notes (compact)
+                    val notes = reviews.filter { it.comment.isNotBlank() }.take(2)
+                    if (notes.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.padding(top = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            notes.forEach { rev ->
+                                Text(
+                                    text = "⭐${rev.rating} ${rev.authorName}: «${rev.comment}»",
+                                    color = subTextColor,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else if (reviewsLoading) {
+                        Text("جاري جلب تقييمات مجتمع سيارتي…", color = subTextColor, fontSize = 11.sp)
                     }
                 }
             }
         }
 
-        // 2. Real Venue Metadata: Hours, Cuisine, Brand, Services, Direct Phone
+        // 2. Real Venue Metadata: Hours, Cuisine, Brand, Services, Direct Phone (sanitized)
+        val safePhone = remember(place.phone) { sanitizeDialPhone(place.phone) }
         val hasMeta = place.cuisine.isNotBlank() ||
             place.openingHours.isNotBlank() ||
             place.features.isNotEmpty() ||
-            place.phone.isNotBlank()
+            safePhone != null
 
         if (enriching && !hasMeta) {
             Row(
@@ -263,24 +454,27 @@ fun PlaceInsightsSection(
                 place.features.forEach { feat ->
                     InfoBadgePill(feat, SayBlue, darkCard)
                 }
-                if (place.phone.isNotBlank()) {
+                if (safePhone != null) {
                     Surface(
                         onClick = {
                             runCatching {
-                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${place.phone}")))
+                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$safePhone")))
                             }
                         },
                         shape = RoundedCornerShape(999.dp),
                         color = SayGreen.copy(alpha = 0.18f),
-                        border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.55f))
+                        border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("place_phone_call_btn")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(Icons.Filled.Call, contentDescription = "اتصال", tint = SayGreen, modifier = Modifier.size(13.dp))
-                            Text(place.phone, color = SayGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Filled.Call, contentDescription = "اتصال بالمكان", tint = SayGreen, modifier = Modifier.size(13.dp))
+                            Text(safePhone, color = SayGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -310,23 +504,27 @@ private fun InfoBadgePill(text: String, accent: Color, darkCard: Boolean) {
 
 /**
  * Top floating Map Search Header Bar — shows active category/query count,
- * Nearby/Popularity sort toggle, quick category switcher, and Close button.
+ * On-Route badge, Voice Mic button, Nearby/Popularity sort toggle,
+ * quick category switcher, and instant client-side Quick Filter pills.
  */
 @Composable
 fun MapSearchTopStrip(
     state: SearchMapUiState,
     onPickCategory: (NearbyCat) -> Unit,
+    onSelectFilter: (SearchQuickFilter) -> Unit,
     onOpenSearchInput: () -> Unit,
+    onVoiceSearch: (() -> Unit)? = null,
     onToggleSort: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val hc = rememberHudColors()
-    val title = when {
+    val baseTitle = when {
         state.category != null -> "${state.category.icon} ${state.category.label}"
         state.query.isNotBlank() -> "🔍 ${state.query}"
         else -> "نتائج البحث"
     }
+    val title = if (state.alongRoute) "$baseTitle • على طريقي 🛣️" else baseTitle
 
     Column(
         modifier = modifier
@@ -338,13 +536,13 @@ fun MapSearchTopStrip(
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = hc.surface,
-            border = BorderStroke(1.dp, hc.border),
+            border = BorderStroke(1.dp, if (state.alongRoute) SayGreen.copy(alpha = 0.65f) else hc.border),
             shadowElevation = 8.dp
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -364,15 +562,16 @@ fun MapSearchTopStrip(
                     Text(
                         text = title,
                         color = hc.textPrimary,
-                        fontSize = 15.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.Black,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = when {
-                            state.loading -> "جاري البحث السريع حولك…"
+                            state.loading -> if (state.alongRoute) "جاري البحث على مسارك…" else "جاري البحث السريع حولك…"
                             state.error != null -> state.error
+                            state.alongRoute -> "${state.results.size} خيار مباشر على طريقك • اضغط لإضافته كمحطة"
                             else -> "${state.results.size} خيار معروض على الخريطة • اضغط أي دبوس"
                         },
                         color = if (state.error != null) SayRed else hc.textSecondary,
@@ -424,6 +623,15 @@ fun MapSearchTopStrip(
                     }
                 }
 
+                if (onVoiceSearch != null) {
+                    IconButton(
+                        onClick = onVoiceSearch,
+                        modifier = Modifier.testTag("map_search_voice_btn")
+                    ) {
+                        Icon(Icons.Filled.Mic, contentDescription = "بحث صوتي", tint = SayGreen)
+                    }
+                }
+
                 IconButton(
                     onClick = onOpenSearchInput,
                     modifier = Modifier.testTag("map_search_edit_btn")
@@ -445,11 +653,14 @@ fun MapSearchTopStrip(
                 Surface(
                     onClick = { onPickCategory(cat) },
                     shape = RoundedCornerShape(999.dp),
-                    color = if (active) SayAccent else hc.surface,
-                    border = BorderStroke(1.dp, if (active) SayAccent else hc.border),
+                    color = if (active) (if (state.alongRoute) SayGreen else SayAccent) else hc.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (active) (if (state.alongRoute) SayGreen else SayAccent) else hc.border
+                    ),
                     shadowElevation = 4.dp,
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .minimumInteractiveComponentSize()
                         .testTag("map_cat_${cat.id}")
                 ) {
                     Row(
@@ -468,22 +679,58 @@ fun MapSearchTopStrip(
                 }
             }
         }
+
+        // Instant 0ms Quick Filters row (only shown when results are loaded)
+        if (!state.loading && state.rawResults.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SearchQuickFilter.entries.forEach { f ->
+                    val selected = state.filter == f
+                    Surface(
+                        onClick = { onSelectFilter(f) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) SayBlue else hc.surface.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, if (selected) SayBlue else hc.border),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("map_filter_${f.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = f.label,
+                            color = if (selected) Color.White else hc.textPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 /**
  * Bottom floating interactive Place Card + horizontal mini-carousel of ALL mapped search options.
- * Keeps the upper 65% of the map completely open so the user sees every pin and picks freely.
+ * Supports On-Route detour badges & 1-tap "Add as Route Stop" during active navigation,
+ * plus live Cloud Community ratings & reviews.
  */
 @Composable
 fun MapSearchBottomDeck(
     state: SearchMapUiState,
     recommendedIds: Set<String>,
+    reviews: List<PlaceReviewDoc> = emptyList(),
+    reviewsLoading: Boolean = false,
     onSelectIndex: (Int) -> Unit,
     onStartNav: (Place) -> Unit,
+    onAddRouteStop: ((Place) -> Unit)? = null,
     onOpenDetails: (Place) -> Unit,
     onSavePin: (Place) -> Unit,
     onToggleRecommend: (Place) -> Unit,
+    onSubmitReview: ((Place, Int, Boolean, String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (state.results.isEmpty()) return
@@ -491,7 +738,7 @@ fun MapSearchBottomDeck(
     val hc = rememberHudColors()
     val selIdx = state.selectedIndex.coerceIn(0, state.results.lastIndex)
     val selected = state.results[selIdx]
-    val recKey = "${selected.name}|${"%.4f".format(java.util.Locale.US, selected.lat)}|${"%.4f".format(java.util.Locale.US, selected.lng)}"
+    val recKey = "${selected.name}|${"%.4f".format(Locale.US, selected.lat)}|${"%.4f".format(Locale.US, selected.lng)}"
     val isRecommended = recKey in recommendedIds
     val listState = rememberLazyListState()
 
@@ -511,11 +758,11 @@ fun MapSearchBottomDeck(
             .animateContentSize(),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        // 1. Selected Place Rich Details & Popularity Card
+        // 1. Selected Place Rich Details, Popularity & Community Reviews Card
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = if (hc.isDark) Color(0xF5111827) else Color(0xFAFFFFFF),
-            border = BorderStroke(1.2.dp, SayAccent.copy(alpha = 0.55f)),
+            border = BorderStroke(1.2.dp, (if (state.alongRoute) SayGreen else SayAccent).copy(alpha = 0.55f)),
             shadowElevation = 12.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -532,12 +779,11 @@ fun MapSearchBottomDeck(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Rank pin badge matching map marker
                     Box(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(SayAccent),
+                            .background(if (state.alongRoute) SayGreen else SayAccent),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -557,23 +803,26 @@ fun MapSearchBottomDeck(
                             overflow = TextOverflow.Ellipsis
                         )
                         val metaLine = buildList {
+                            if (state.alongRoute && selected.detourMinutes != null) {
+                                add("🛣️ +${selected.detourMinutes} د على طريقك")
+                            }
                             if (selected.sub.isNotBlank()) add(selected.sub)
                             if (selected.dist != null) {
                                 val distTxt = GeoMath.fmtDist(selected.dist)
-                                add(if (etaMinutes != null) "$distTxt • ~$etaMinutes د" else distTxt)
+                                add(if (!state.alongRoute && etaMinutes != null) "$distTxt • ~$etaMinutes د" else distTxt)
                             }
                         }.joinToString(" • ")
                         if (metaLine.isNotBlank()) {
                             Text(
                                 text = metaLine,
-                                color = if (hc.isDark) SayTextSecondary else Color(0xFF475569),
+                                color = if (state.alongRoute) SayGreen else (if (hc.isDark) SayTextSecondary else Color(0xFF475569)),
                                 fontSize = 12.sp,
+                                fontWeight = if (state.alongRoute) FontWeight.Bold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    // Open Google Maps Reviews directly
                     OutlinedButton(
                         onClick = {
                             val uri = Uri.parse(
@@ -604,32 +853,65 @@ fun MapSearchBottomDeck(
                     }
                 }
 
-                // Live Popularity / Demand Meter & Real Venue Details
+                // Live Popularity / Demand Meter, Venue Metadata & Community Ratings
                 PlaceInsightsSection(
                     place = selected,
                     recommended = isRecommended,
                     enriching = state.enrichingSelected,
                     darkCard = hc.isDark,
-                    onToggleRecommend = { onToggleRecommend(selected) }
+                    reviews = reviews,
+                    reviewsLoading = reviewsLoading,
+                    onToggleRecommend = { onToggleRecommend(selected) },
+                    onSubmitReview = if (onSubmitReview != null) {
+                        { rating, rec, note -> onSubmitReview(selected, rating, rec, note) }
+                    } else null
                 )
 
-                // Primary Actions Row (48.dp touch targets)
+                // Primary Actions Row (all 48.dp touch targets)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = { onStartNav(selected) },
-                        colors = ButtonDefaults.buttonColors(containerColor = SayGreen),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1.35f)
-                            .height(48.dp)
-                            .testTag("map_search_nav_btn")
-                    ) {
-                        Icon(Icons.Filled.Directions, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("انطلق للمكان", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                    if (state.alongRoute && onAddRouteStop != null) {
+                        Button(
+                            onClick = { onAddRouteStop(selected) },
+                            colors = ButtonDefaults.buttonColors(containerColor = SayGreen),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1.45f)
+                                .height(48.dp)
+                                .testTag("map_search_add_stop_btn")
+                        ) {
+                            Icon(Icons.Filled.AddLocationAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(6.dp))
+                            val detourTxt = selected.detourMinutes?.let { " (+$it د)" } ?: ""
+                            Text("إضافة كمحطة$detourTxt", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Black)
+                        }
+                        OutlinedButton(
+                            onClick = { onStartNav(selected) },
+                            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("map_search_nav_btn")
+                        ) {
+                            Icon(Icons.Filled.Directions, contentDescription = "انطلق مباشرة", tint = SayAccent, modifier = Modifier.size(18.dp))
+                        }
+                    } else {
+                        Button(
+                            onClick = { onStartNav(selected) },
+                            colors = ButtonDefaults.buttonColors(containerColor = SayGreen),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1.35f)
+                                .height(48.dp)
+                                .testTag("map_search_nav_btn")
+                        ) {
+                            Icon(Icons.Filled.Directions, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("انطلق للمكان", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                        }
                     }
                     OutlinedButton(
                         onClick = { onSavePin(selected) },
@@ -671,14 +953,15 @@ fun MapSearchBottomDeck(
             ) {
                 itemsIndexed(state.results) { idx, place ->
                     val isSel = idx == selIdx
+                    val selBg = if (state.alongRoute) SayGreen else SayAccent
                     Surface(
                         onClick = { onSelectIndex(idx) },
                         shape = RoundedCornerShape(14.dp),
-                        color = if (isSel) SayAccent else hc.surface,
+                        color = if (isSel) selBg else hc.surface,
                         border = BorderStroke(1.dp, if (isSel) Color.White.copy(alpha = 0.6f) else hc.border),
                         shadowElevation = if (isSel) 6.dp else 3.dp,
                         modifier = Modifier
-                            .widthIn(min = 142.dp, max = 210.dp)
+                            .widthIn(min = 142.dp, max = 215.dp)
                             .heightIn(min = 52.dp)
                             .testTag("map_search_chip_$idx")
                     ) {
@@ -691,12 +974,12 @@ fun MapSearchBottomDeck(
                                 modifier = Modifier
                                     .size(24.dp)
                                     .clip(CircleShape)
-                                    .background(if (isSel) Color.White.copy(alpha = 0.24f) else SayAccent.copy(alpha = 0.16f)),
+                                    .background(if (isSel) Color.White.copy(alpha = 0.24f) else selBg.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     "${idx + 1}",
-                                    color = if (isSel) Color.White else SayAccent,
+                                    color = if (isSel) Color.White else selBg,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Black
                                 )
@@ -711,8 +994,16 @@ fun MapSearchBottomDeck(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val subParts = buildList {
-                                    place.dist?.let { add(GeoMath.fmtDist(it)) }
-                                    if (place.popularityPct > 0) add("🔥 ${place.popularityPct}%")
+                                    if (state.alongRoute && place.detourMinutes != null) {
+                                        add("+${place.detourMinutes} د")
+                                    } else {
+                                        place.dist?.let { add(GeoMath.fmtDist(it)) }
+                                    }
+                                    if (place.communityRating != null) {
+                                        add("⭐ ${"%.1f".format(Locale.US, place.communityRating)}")
+                                    } else if (place.popularityPct > 0) {
+                                        add("🔥 ${place.popularityPct}%")
+                                    }
                                 }.joinToString(" • ")
                                 if (subParts.isNotBlank()) {
                                     Text(

@@ -111,6 +111,9 @@ class CarTrackingService : Service() {
     @Volatile private var latestSent = true
     @Volatile private var lastSentAt = 0L
     @Volatile private var lastFixAt = System.currentTimeMillis()
+    @Volatile private var lastRawCallbackAt = System.currentTimeMillis()
+    @Volatile private var lastNotifAt = 0L
+    @Volatile private var lastNotifSummary = ""
     @Volatile private var netState = "—"
     @Volatile private var btState = "—"
     @Volatile private var gpsState = "ينتظر إشارة القمر الصناعي…"
@@ -381,8 +384,15 @@ class CarTrackingService : Service() {
             ignition = ignitionState
         )
         val igAr = if (ignitionState == "on") "شغالة" else "متوقفة"
-        val nm = getSystemService(NotificationManager::class.java)
-        nm?.notify(NOTIF_ID, buildNotification("السيارة $igAr • النت: $netState • بلوتوث: $btState"))
+        val summary = "السيارة $igAr • النت: $netState • بلوتوث: $btState"
+        val now = System.currentTimeMillis()
+        // Throttle foreground notification IPC so 1-2 Hz GPS updates never saturate SystemUI binder
+        if (summary != lastNotifSummary || now - lastNotifAt >= 15_000L) {
+            lastNotifSummary = summary
+            lastNotifAt = now
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIF_ID, buildNotification(summary))
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -397,13 +407,13 @@ class CarTrackingService : Service() {
             val hasNet = LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
 
             if (hasGps) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locListener, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, locListener, Looper.getMainLooper())
             }
             if (!raw) {
                 if (hasFused && Build.VERSION.SDK_INT >= 31) {
-                    val req = LocationRequest.Builder(1000L)
+                    val req = LocationRequest.Builder(750L)
                         .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
-                        .setMinUpdateIntervalMillis(750L)
+                        .setMinUpdateIntervalMillis(450L)
                         .setMinUpdateDistanceMeters(0f)
                         .build()
                     lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, mainExecutor, locListener)
@@ -413,7 +423,7 @@ class CarTrackingService : Service() {
                 }
             }
             if (!hasGps && !hasFused && !hasNet) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locListener, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, locListener, Looper.getMainLooper())
             }
 
             // Seed immediately from fresh last-known fix so position uploads on boot/startup right away
@@ -450,6 +460,7 @@ class CarTrackingService : Service() {
     }
 
     private fun onFix(loc: Location) {
+        lastRawCallbackAt = System.currentTimeMillis()
         val fix = gpsStabilizer.process(loc, allowCoarseColdStart = (latest == null))
         if (fix == null) {
             if (latest == null && loc.accuracy > 0f) {
@@ -510,9 +521,10 @@ class CarTrackingService : Service() {
     private fun startWatchdog() {
         watchdogJob = scope.launch {
             while (isActive) {
-                delay(10_000L)
-                if (System.currentTimeMillis() - lastFixAt > 18_000L) {
-                    lastFixAt = System.currentTimeMillis()
+                delay(12_000L)
+                // Only restart LocationManager if hardware actually stopped delivering callbacks (never on filtered/parked ticks!)
+                if (System.currentTimeMillis() - lastRawCallbackAt > 25_000L) {
+                    lastRawCallbackAt = System.currentTimeMillis()
                     gpsState = "انقطع الاستقبال — نعيد تشغيل الـ GPS…"
                     emitStatus()
                     launch(Dispatchers.Main) { startListening() }

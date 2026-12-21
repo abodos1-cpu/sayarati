@@ -32,6 +32,7 @@ import com.example.sayarati.data.MajorPoisRepo
 import com.example.sayarati.data.MapConfigState
 import com.example.sayarati.data.MapStyleEngine
 import com.example.sayarati.data.OsmNamesRepo
+import com.example.sayarati.data.PlaceReviewDoc
 import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.data.SmartIdentify
 import com.example.sayarati.data.SpeedLookup
@@ -181,14 +182,26 @@ data class ConvoyUiState(
 
 enum class SearchSortMode { NEAREST, POPULAR }
 
+enum class SearchQuickFilter(val label: String) {
+    ALL("الكل"),
+    OPEN_NOW("مفتوح الآن"),
+    DRIVE_THRU("درايف ثرو"),
+    OUTDOOR("جلسات خارجية"),
+    HIGH_DEMAND("إقبال عالي"),
+    FAMILY("عوائل")
+}
+
 data class SearchMapUiState(
     val active: Boolean = false,
     val loading: Boolean = false,
     val query: String = "",
     val category: NearbyCat? = null,
+    val rawResults: List<Place> = emptyList(),
     val results: List<Place> = emptyList(),
     val selectedIndex: Int = 0,
     val sortMode: SearchSortMode = SearchSortMode.NEAREST,
+    val filter: SearchQuickFilter = SearchQuickFilter.ALL,
+    val alongRoute: Boolean = false,
     val error: String? = null,
     val enrichingSelected: Boolean = false
 )
@@ -254,8 +267,16 @@ class SayaratiViewModel(
     private val _recommendedPlaces = MutableStateFlow<Set<String>>(emptySet())
     val recommendedPlaces: StateFlow<Set<String>> = _recommendedPlaces.asStateFlow()
 
+    private val _selectedPlaceReviews = MutableStateFlow<List<PlaceReviewDoc>>(emptyList())
+    val selectedPlaceReviews: StateFlow<List<PlaceReviewDoc>> = _selectedPlaceReviews.asStateFlow()
+
+    private val _reviewsLoading = MutableStateFlow(false)
+    val reviewsLoading: StateFlow<Boolean> = _reviewsLoading.asStateFlow()
+
     private var mapSearchJob: Job? = null
     private var enrichPlaceJob: Job? = null
+    private var placeReviewsJob: Job? = null
+    private var offRoadSpeedTicks: Int = 0
 
     private val _incomingPlace = MutableStateFlow<Place?>(null)
     val incomingPlace: StateFlow<Place?> = _incomingPlace.asStateFlow()
@@ -1579,14 +1600,14 @@ class SayaratiViewModel(
             if (hasGps) {
                 val l = makeListener()
                 phoneSelfListeners.add(l)
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, l, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, l, Looper.getMainLooper())
             }
             if (!rawOnly && hasFused && Build.VERSION.SDK_INT >= 31) {
                 val l = makeListener()
                 phoneSelfListeners.add(l)
-                val req = android.location.LocationRequest.Builder(1000L)
+                val req = android.location.LocationRequest.Builder(750L)
                     .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
-                    .setMinUpdateIntervalMillis(750L)
+                    .setMinUpdateIntervalMillis(450L)
                     .setMinUpdateDistanceMeters(0f)
                     .build()
                 lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, app.mainExecutor, l)
@@ -1611,13 +1632,32 @@ class SayaratiViewModel(
     fun applyPairJson(raw: String, silent: Boolean = false): Boolean {
         return runCatching {
             val obj = JSONObject(raw)
-            val id = obj.getString("id")
-            if (id.isBlank()) return false
-            val name = obj.optString("n", "سيارتي").ifBlank { "سيارتي" }
-            val uid = obj.optString("uid", "")
-            val db = obj.optString("db").ifBlank { Keys.firebaseUrl }
-            AppPrefs.pairJson = raw
-            phoneCloud = if (Keys.isSet(db)) CloudClient(db, id) else null
+            val id = obj.getString("id").trim()
+            if (!Regex("^[a-zA-Z0-9_-]{1,64}$").matches(id)) {
+                if (!silent) emitToast("رمز السيارة غير صالح")
+                return false
+            }
+            val name = obj.optString("n", "سيارتي").trim().ifBlank { "سيارتي" }.take(40)
+            val uid = obj.optString("uid", "").trim().take(128)
+            val rawDb = obj.optString("db", "").trim()
+            val validatedDb = if (rawDb.isNotBlank()) {
+                val checked = CloudClient.validateFirebaseRtdbBase(rawDb)
+                if (checked == null) {
+                    if (!silent) emitToast("رابط قاعدة البيانات في الرمز غير موثوق")
+                    return false
+                }
+                checked
+            } else {
+                CloudClient.validateFirebaseRtdbBase(Keys.firebaseUrl)
+            }
+            val sanitizedPair = JSONObject().apply {
+                put("id", id)
+                put("n", name)
+                if (uid.isNotBlank()) put("uid", uid)
+                if (validatedDb != null) put("db", validatedDb)
+            }.toString()
+            AppPrefs.pairJson = sanitizedPair
+            phoneCloud = if (validatedDb != null && Keys.isSet(validatedDb)) CloudClient(validatedDb, id) else null
             _phone.value = _phone.value.copy(paired = true, carId = id, pairedUid = uid, carName = name)
             phoneFirstCentered = false
             startMeshSightingObservers()
@@ -2573,7 +2613,7 @@ class SayaratiViewModel(
         return String.format(Locale.US, "%d:%02d %s", h12, m, suffix)
     }
 
-    // ---- Map-First Fast Search & Interactive Place Insights ----
+    // ---- Map-First Fast Search, On-Route Explorer & Cloud Community Place Insights ----
 
     private fun placeRecKey(p: Place): String =
         "${p.name}|${"%.4f".format(Locale.US, p.lat)}|${"%.4f".format(Locale.US, p.lng)}"
@@ -2581,26 +2621,87 @@ class SayaratiViewModel(
     fun togglePlaceRecommendation(place: Place) {
         val k = placeRecKey(place)
         val cur = _recommendedPlaces.value
-        if (k in cur) {
-            _recommendedPlaces.value = cur - k
-            emitToast("تم إلغاء الترشيح")
-        } else {
-            _recommendedPlaces.value = cur + k
-            emitToast("👍 تم إضافة ترشيحك لـ «${place.name}»")
+        val nowRecommended = k !in cur
+        _recommendedPlaces.value = if (nowRecommended) cur + k else cur - k
+        emitToast(if (nowRecommended) "👍 تم إضافة ترشيحك لـ «${place.name}»" else "تم إلغاء الترشيح")
+
+        if (activeUid.isNotBlank()) {
+            val existingMine = _selectedPlaceReviews.value.firstOrNull { it.userId == activeUid }
+            val rating = existingMine?.rating?.toInt()?.coerceIn(1, 5) ?: if (nowRecommended) 5 else 3
+            val comment = existingMine?.comment ?: ""
+            submitPlaceReview(place, rating, nowRecommended, comment, silent = true)
         }
     }
 
+    private fun isLikelyOpenNow(openingHours: String): Boolean {
+        val oh = openingHours.trim()
+        if (oh.isBlank()) return false
+        if (oh.equals("24/7", ignoreCase = true) || oh.contains("24/7", ignoreCase = true)) return true
+        val match = Regex("(\\d{1,2}):(\\d{2})\\s*-\\s*(\\d{1,2}):(\\d{2})").find(oh) ?: return false
+        val startMin = (match.groupValues[1].toIntOrNull() ?: return false) * 60 +
+            (match.groupValues[2].toIntOrNull() ?: 0)
+        val endMin = (match.groupValues[3].toIntOrNull() ?: return false) * 60 +
+            (match.groupValues[4].toIntOrNull() ?: 0)
+        val cal = Calendar.getInstance()
+        val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        return if (endMin >= startMin) {
+            nowMin in startMin..endMin
+        } else {
+            nowMin >= startMin || nowMin <= endMin
+        }
+    }
+
+    private fun matchesQuickFilter(p: Place, filter: SearchQuickFilter): Boolean = when (filter) {
+        SearchQuickFilter.ALL -> true
+        SearchQuickFilter.OPEN_NOW -> isLikelyOpenNow(p.openingHours)
+        SearchQuickFilter.DRIVE_THRU -> p.features.any { it.contains("درايف") }
+        SearchQuickFilter.OUTDOOR -> p.features.any { it.contains("خارجية") }
+        SearchQuickFilter.HIGH_DEMAND -> p.popularityPct >= 75 || (p.communityRating ?: 0.0) >= 4.2
+        SearchQuickFilter.FAMILY -> p.features.any { it.contains("عوائل") || it.contains("داخلية") }
+    }
+
     private fun sortSearchPlaces(places: List<Place>, mode: SearchSortMode): List<Place> = when (mode) {
-        SearchSortMode.NEAREST -> places.sortedBy { it.dist ?: Double.POSITIVE_INFINITY }
+        SearchSortMode.NEAREST -> places.sortedBy { it.detourMeters ?: it.dist ?: Double.POSITIVE_INFINITY }
         SearchSortMode.POPULAR -> places.sortedWith(
             compareByDescending<Place> { it.popularityPct }
-                .thenBy { it.dist ?: Double.POSITIVE_INFINITY }
+                .thenByDescending { it.communityRating ?: 0.0 }
+                .thenBy { it.detourMeters ?: it.dist ?: Double.POSITIVE_INFINITY }
         )
+    }
+
+    private fun applyFilterAndSort(
+        raw: List<Place>,
+        filter: SearchQuickFilter,
+        sortMode: SearchSortMode
+    ): List<Place> {
+        val filtered = if (filter == SearchQuickFilter.ALL) raw else raw.filter { matchesQuickFilter(it, filter) }
+        return sortSearchPlaces(filtered, sortMode)
+    }
+
+    fun setSearchFilter(filter: SearchQuickFilter) {
+        val cur = _searchMap.value
+        if (!cur.active) return
+        val filtered = applyFilterAndSort(cur.rawResults, filter, cur.sortMode)
+        val emptyMsg = if (filtered.isEmpty() && cur.rawResults.isNotEmpty()) {
+            "لا توجد نتائج تطابق «${filter.label}» — اضغط الكل لعرض جميع الخيارات"
+        } else null
+        _searchMap.value = cur.copy(
+            filter = filter,
+            results = filtered,
+            selectedIndex = 0,
+            error = emptyMsg
+        )
+        mapController.updateSearchResults(filtered, 0)
+        filtered.firstOrNull()?.let { first ->
+            loadPlaceReviews(first)
+            enrichSelectedSearchPlace(0)
+        }
     }
 
     fun searchNearbyOnMap(cat: NearbyCat) {
         mapSearchJob?.cancel()
         enrichPlaceJob?.cancel()
+        placeReviewsJob?.cancel()
         clearIdentify()
         pauseFollow()
         val origin = currentUserOrigin() ?: (mapController.camera.value.lat to mapController.camera.value.lng)
@@ -2609,7 +2710,9 @@ class SayaratiViewModel(
             active = true,
             loading = true,
             category = cat,
-            sortMode = sortMode
+            sortMode = sortMode,
+            filter = SearchQuickFilter.ALL,
+            alongRoute = false
         )
         mapController.updateSearchResults(emptyList())
         mapSearchJob = viewModelScope.launch {
@@ -2619,6 +2722,7 @@ class SayaratiViewModel(
                 if (found.isEmpty()) {
                     _searchMap.value = _searchMap.value.copy(
                         loading = false,
+                        rawResults = emptyList(),
                         results = emptyList(),
                         error = "ما لقينا ${cat.label} قريب في هذي المنطقة"
                     )
@@ -2626,18 +2730,146 @@ class SayaratiViewModel(
                     val sorted = sortSearchPlaces(found, sortMode)
                     _searchMap.value = _searchMap.value.copy(
                         loading = false,
+                        rawResults = sorted,
                         results = sorted,
                         selectedIndex = 0,
                         error = null
                     )
                     mapController.updateSearchResults(sorted, 0)
                     mapController.fitSearchResults(origin, sorted)
+                    loadPlaceReviews(sorted[0])
                 }
             }.onFailure {
                 _searchMap.value = _searchMap.value.copy(
                     loading = false,
+                    rawResults = emptyList(),
                     results = emptyList(),
                     error = "خوادم الخرائط مشغولة حالياً — أعد المحاولة بعد لحظة"
+                )
+            }
+        }
+    }
+
+    fun searchAlongRoute(cat: NearbyCat) {
+        val navState = _nav.value
+        val routePts = navState.route?.pts
+        if (!navState.active || routePts == null || routePts.size < 2) {
+            searchNearbyOnMap(cat)
+            return
+        }
+        mapSearchJob?.cancel()
+        enrichPlaceJob?.cancel()
+        placeReviewsJob?.cancel()
+        clearIdentify()
+        val origin = currentUserOrigin() ?: (routePts.first().first to routePts.first().second)
+        val sortMode = _searchMap.value.sortMode
+        _searchMap.value = SearchMapUiState(
+            active = true,
+            loading = true,
+            category = cat,
+            sortMode = sortMode,
+            filter = SearchQuickFilter.ALL,
+            alongRoute = true
+        )
+        mapController.updateSearchResults(emptyList())
+        mapSearchJob = viewModelScope.launch {
+            runCatching {
+                GeoAndRouting.findAlongRoute(cat, routePts, origin.first, origin.second)
+            }.onSuccess { found ->
+                if (found.isEmpty()) {
+                    _searchMap.value = _searchMap.value.copy(
+                        loading = false,
+                        rawResults = emptyList(),
+                        results = emptyList(),
+                        error = "ما لقينا ${cat.label} مباشر على طريقك — جرب تصنيف ثاني"
+                    )
+                } else {
+                    val sorted = sortSearchPlaces(found, sortMode)
+                    _searchMap.value = _searchMap.value.copy(
+                        loading = false,
+                        rawResults = sorted,
+                        results = sorted,
+                        selectedIndex = 0,
+                        error = null
+                    )
+                    mapController.updateSearchResults(sorted, 0)
+                    mapController.fitSearchResults(origin, sorted)
+                    loadPlaceReviews(sorted[0])
+                }
+            }.onFailure {
+                _searchMap.value = _searchMap.value.copy(
+                    loading = false,
+                    rawResults = emptyList(),
+                    results = emptyList(),
+                    error = "تعذر البحث على المسار حالياً — حاول مرة أخرى"
+                )
+            }
+        }
+    }
+
+    fun searchTextOnMap(rawQuery: String) {
+        val q = rawQuery.trim()
+        if (q.length < 2) return
+        AppPrefs.addRecentSearch(q)
+        mapSearchJob?.cancel()
+        enrichPlaceJob?.cancel()
+        placeReviewsJob?.cancel()
+        clearIdentify()
+        pauseFollow()
+        val origin = currentUserOrigin() ?: (mapController.camera.value.lat to mapController.camera.value.lng)
+        val sortMode = _searchMap.value.sortMode
+        _searchMap.value = SearchMapUiState(
+            active = true,
+            loading = true,
+            query = q,
+            category = null,
+            sortMode = sortMode,
+            filter = SearchQuickFilter.ALL,
+            alongRoute = false
+        )
+        mapController.updateSearchResults(emptyList())
+        mapSearchJob = viewModelScope.launch {
+            val linkPlace = LocationLinkParser.parseTextOrUrl(q)
+            if (linkPlace != null) {
+                val d = GeoMath.meters(origin.first, origin.second, linkPlace.lat, linkPlace.lng)
+                val list = listOf(linkPlace.copy(icon = "🔗", dist = d))
+                showPlacesOnMap(q, list, selectedIndex = 0)
+                return@launch
+            }
+            runCatching {
+                GeoAndRouting.search(q, origin.first, origin.second)
+            }.onSuccess { found ->
+                if (found.isEmpty()) {
+                    _searchMap.value = _searchMap.value.copy(
+                        loading = false,
+                        rawResults = emptyList(),
+                        results = emptyList(),
+                        error = "ما لقينا نتائج لـ «$q»"
+                    )
+                } else {
+                    val sorted = sortSearchPlaces(found, sortMode)
+                    _searchMap.value = _searchMap.value.copy(
+                        loading = false,
+                        rawResults = sorted,
+                        results = sorted,
+                        selectedIndex = 0,
+                        error = null
+                    )
+                    mapController.updateSearchResults(sorted, 0)
+                    if (sorted.size == 1) {
+                        mapController.goTo(sorted[0].lat, sorted[0].lng, 15.8)
+                    } else {
+                        mapController.fitSearchResults(origin, sorted)
+                    }
+                    enrichSelectedSearchPlace(0)
+                    loadPlaceReviews(sorted[0])
+                }
+            }.onFailure {
+                _searchMap.value = _searchMap.value.copy(
+                    loading = false,
+                    rawResults = emptyList(),
+                    results = emptyList(),
+                    error = "خوادم البحث مشغولة حالياً — حاول مرة أخرى"
                 )
             }
         }
@@ -2651,9 +2883,11 @@ class SayaratiViewModel(
     ) {
         mapSearchJob?.cancel()
         enrichPlaceJob?.cancel()
+        placeReviewsJob?.cancel()
         clearIdentify()
         pauseFollow()
         if (places.isEmpty()) return
+        if (query.trim().length >= 2) AppPrefs.addRecentSearch(query.trim())
         val origin = currentUserOrigin()
         val safeIdx = selectedIndex.coerceIn(0, places.lastIndex)
         _searchMap.value = SearchMapUiState(
@@ -2661,9 +2895,12 @@ class SayaratiViewModel(
             loading = false,
             query = query,
             category = category,
+            rawResults = places,
             results = places,
             selectedIndex = safeIdx,
             sortMode = SearchSortMode.NEAREST,
+            filter = SearchQuickFilter.ALL,
+            alongRoute = false,
             error = null
         )
         mapController.updateSearchResults(places, safeIdx)
@@ -2673,6 +2910,7 @@ class SayaratiViewModel(
             mapController.fitSearchResults(origin, places)
         }
         enrichSelectedSearchPlace(safeIdx)
+        loadPlaceReviews(places[safeIdx])
     }
 
     fun selectSearchResult(index: Int, zoomToPin: Boolean = true) {
@@ -2686,13 +2924,14 @@ class SayaratiViewModel(
             mapController.goTo(target.lat, target.lng, z)
         }
         enrichSelectedSearchPlace(index)
+        loadPlaceReviews(target)
     }
 
     fun toggleSearchSort() {
         val cur = _searchMap.value
         if (cur.results.size < 2) return
         val nextMode = if (cur.sortMode == SearchSortMode.NEAREST) SearchSortMode.POPULAR else SearchSortMode.NEAREST
-        val sorted = sortSearchPlaces(cur.results, nextMode)
+        val sorted = applyFilterAndSort(cur.rawResults, cur.filter, nextMode)
         _searchMap.value = cur.copy(
             sortMode = nextMode,
             results = sorted,
@@ -2701,15 +2940,111 @@ class SayaratiViewModel(
         mapController.updateSearchResults(sorted, 0)
         sorted.firstOrNull()?.let { first ->
             mapController.goTo(first.lat, first.lng, maxOf(15.0, mapController.camera.value.zoom.coerceAtMost(16.5)))
+            loadPlaceReviews(first)
         }
         enrichSelectedSearchPlace(0)
+    }
+
+    fun addStopFromMapSearch(place: Place) {
+        clearMapSearch()
+        addWaypointStop(place)
     }
 
     fun clearMapSearch() {
         mapSearchJob?.cancel()
         enrichPlaceJob?.cancel()
+        placeReviewsJob?.cancel()
         _searchMap.value = SearchMapUiState()
+        _selectedPlaceReviews.value = emptyList()
+        _reviewsLoading.value = false
         mapController.updateSearchResults(emptyList())
+    }
+
+    fun loadPlaceReviews(place: Place) {
+        placeReviewsJob?.cancel()
+        _selectedPlaceReviews.value = emptyList()
+        if (activeUid.isBlank()) {
+            _reviewsLoading.value = false
+            return
+        }
+        val key = fsRepo.placeKeyOf(place.name, place.lat, place.lng)
+        _reviewsLoading.value = true
+        placeReviewsJob = viewModelScope.launch {
+            fsRepo.observePlaceReviews(key)
+                .catch { _reviewsLoading.value = false }
+                .collect { reviews ->
+                    _reviewsLoading.value = false
+                    _selectedPlaceReviews.value = reviews
+                    val count = reviews.size
+                    val avg = if (count > 0) reviews.map { it.rating.toDouble() }.average() else null
+                    val recs = reviews.count { it.recommended }
+                    if (reviews.any { it.userId == activeUid && it.recommended }) {
+                        _recommendedPlaces.value = _recommendedPlaces.value + placeRecKey(place)
+                    }
+                    val cur = _searchMap.value
+                    if (cur.active && cur.results.isNotEmpty()) {
+                        fun mergePlace(p: Place): Place {
+                            if (p.lat != place.lat || p.lng != place.lng || p.name != place.name) return p
+                            val boost = when {
+                                avg == null -> 0
+                                avg >= 4.5 -> 8
+                                avg >= 4.0 -> 5
+                                avg <= 2.5 -> -8
+                                else -> 0
+                            } + (recs * 2).coerceAtMost(8)
+                            return p.copy(
+                                communityRating = avg,
+                                communityCount = count,
+                                communityRecommends = recs,
+                                popularityPct = (p.popularityPct + boost).coerceIn(35, 99)
+                            )
+                        }
+                        _searchMap.value = cur.copy(
+                            rawResults = cur.rawResults.map(::mergePlace),
+                            results = cur.results.map(::mergePlace)
+                        )
+                    }
+                }
+        }
+    }
+
+    fun submitPlaceReview(
+        place: Place,
+        rating: Int,
+        recommended: Boolean,
+        comment: String,
+        silent: Boolean = false
+    ) {
+        if (activeUid.isBlank()) {
+            if (!silent) emitToast("سجّل دخولك بحساب قوقل لمشاركة تقييمك مع مجتمع سيارتي")
+            return
+        }
+        val key = fsRepo.placeKeyOf(place.name, place.lat, place.lng)
+        val author = Firebase.auth.currentUser?.displayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: AppPrefs.carName.takeIf { it.isNotBlank() }
+            ?: "عضو سيارتي"
+        val catId = _searchMap.value.category?.id ?: ""
+        viewModelScope.launch {
+            val res = fsRepo.upsertPlaceReview(
+                placeKey = key,
+                placeName = place.name,
+                categoryId = catId,
+                authorName = author,
+                rating = rating.coerceIn(1, 5),
+                recommended = recommended,
+                comment = comment.trim().take(140),
+                lat = place.lat,
+                lng = place.lng
+            )
+            if (!silent) {
+                if (res.isSuccess) {
+                    if (recommended) _recommendedPlaces.value = _recommendedPlaces.value + placeRecKey(place)
+                    emitToast("⭐ شكراً لك! تم نشر تقييمك لـ «${place.name}» لمجتمع سيارتي")
+                } else {
+                    emitToast("تعذر حفظ التقييم حالياً — تأكد من الاتصال بالإنترنت")
+                }
+            }
+        }
     }
 
     private fun enrichSelectedSearchPlace(index: Int) {
@@ -2727,9 +3062,23 @@ class SayaratiViewModel(
             if (latest.active && index in latest.results.indices &&
                 latest.results[index].lat == place.lat && latest.results[index].lng == place.lng
             ) {
+                val merged = enriched.copy(
+                    detourMeters = latest.results[index].detourMeters,
+                    detourMinutes = latest.results[index].detourMinutes,
+                    communityRating = latest.results[index].communityRating,
+                    communityCount = latest.results[index].communityCount,
+                    communityRecommends = latest.results[index].communityRecommends
+                )
                 val updated = latest.results.toMutableList()
-                updated[index] = enriched
-                _searchMap.value = latest.copy(results = updated, enrichingSelected = false)
+                updated[index] = merged
+                val updatedRaw = latest.rawResults.map {
+                    if (it.lat == place.lat && it.lng == place.lng && it.name == place.name) merged else it
+                }
+                _searchMap.value = latest.copy(
+                    rawResults = updatedRaw,
+                    results = updated,
+                    enrichingSelected = false
+                )
             } else {
                 _searchMap.value = latest.copy(enrichingSelected = false)
             }
@@ -3055,30 +3404,45 @@ class SayaratiViewModel(
         val fallbackHdg = if (AppPrefs.mode.value == AppMode.PHONE) mapController.userHeading else mapController.heading
         val headingDeg = if (hdg >= 0) hdg.toDouble() else fallbackHdg.takeIf { it >= 0.0 }
 
-        if (kmh >= 4) {
-            // 1. Instant 0ms local road-corridor match on every GPS tick (updates immediately upon turning onto a new road!)
-            val localMatch = SpeedLookup.matchCached(lat, lng, headingDeg = headingDeg, speedKmh = kmh)
-            if (localMatch != null) {
-                speedCams = localMatch.cameras
-                if (localMatch.limit != null && localMatch.limit != _speed.value.limit) {
+        // 1. Instant 0ms local road-corridor match on every GPS tick (even at red lights / slow traffic!)
+        val localMatch = SpeedLookup.matchCached(lat, lng, headingDeg = headingDeg, speedKmh = kmh)
+        if (localMatch != null) {
+            speedCams = localMatch.cameras
+            if (localMatch.limit != null) {
+                offRoadSpeedTicks = 0
+                if (localMatch.limit != _speed.value.limit) {
                     _speed.value = _speed.value.copy(limit = localMatch.limit)
                 }
+            } else {
+                offRoadSpeedTicks++
+                if (offRoadSpeedTicks >= 2 && _speed.value.limit != null) {
+                    _speed.value = _speed.value.copy(limit = null)
+                }
             }
+        }
 
-            // 2. Refresh 450m road corridor asynchronously only when moving near cache edge or cache is empty
-            val needsNetworkCorridor = !SpeedLookup.hasFreshCacheFor(lat, lng)
-            val moved = if (lastSpeedLat == 0.0) 9999.0 else GeoMath.meters(lat, lng, lastSpeedLat, lastSpeedLng)
-            val dueNetwork = needsNetworkCorridor && (now - lastSpeedFetchAt > 4_500L || moved >= 150.0)
-            if (dueNetwork) {
-                lastSpeedFetchAt = now
-                lastSpeedLat = lat
-                lastSpeedLng = lng
-                if (headingDeg != null) lastSpeedHdg = headingDeg
-                viewModelScope.launch {
-                    val res = SpeedLookup.query(lat, lng, headingDeg = headingDeg, speedKmh = kmh) ?: return@launch
-                    speedCams = res.cameras
-                    if (res.limit != null) {
-                        _speed.value = _speed.value.copy(limit = res.limit)
+        // 2. Refresh 1.1km road corridor asynchronously when cache missing or approaching edge (works even when stopped!)
+        val needsNetworkCorridor = !SpeedLookup.hasFreshCacheFor(lat, lng)
+        val moved = if (lastSpeedLat == 0.0) 9999.0 else GeoMath.meters(lat, lng, lastSpeedLat, lastSpeedLng)
+        val dueNetwork = needsNetworkCorridor && (
+            (kmh >= 2 && (now - lastSpeedFetchAt > 4_000L || moved >= 140.0)) ||
+                (kmh < 2 && (lastSpeedFetchAt == 0L || moved >= 25.0) && now - lastSpeedFetchAt > 8_000L)
+            )
+        if (dueNetwork) {
+            lastSpeedFetchAt = now
+            lastSpeedLat = lat
+            lastSpeedLng = lng
+            if (headingDeg != null) lastSpeedHdg = headingDeg
+            viewModelScope.launch {
+                val res = SpeedLookup.query(lat, lng, headingDeg = headingDeg, speedKmh = kmh) ?: return@launch
+                speedCams = res.cameras
+                if (res.limit != null) {
+                    offRoadSpeedTicks = 0
+                    _speed.value = _speed.value.copy(limit = res.limit)
+                } else {
+                    offRoadSpeedTicks++
+                    if (offRoadSpeedTicks >= 2 && _speed.value.limit != null) {
+                        _speed.value = _speed.value.copy(limit = null)
                     }
                 }
             }
