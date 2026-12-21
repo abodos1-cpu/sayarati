@@ -652,13 +652,17 @@ fun MainMapScreen(
                 }
             }
 
-            // 3B. Pro Compass — directly draggable & resizable anywhere on screen
+            val searchFocus = searchMap.active && !hudEditMode
+            val navFocus = (nav.active || nav.previewMode) && !hudEditMode
+
+            // 3B. Pro Compass — hides during Search focus, scales down subtly during active Navigation
+            if (!searchFocus) {
             val compassPos = anchorFor("compass")
             DraggableHudSlot(
                 slotKey = "compass",
                 xFrac = compassPos.xFrac,
                 yFrac = compassPos.yFrac,
-                scale = compassPos.scale,
+                scale = if (navFocus) compassPos.scale * 0.80f else compassPos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
@@ -671,13 +675,15 @@ fun MainMapScreen(
             ) {
                 CompassButton(
                     bearing = camera.bearing,
-                    compact = isCompact,
+                    compact = isCompact || navFocus,
                     onResetNorth = { if (!hudEditMode) vm.mapController.resetNorth() },
                     onOpenProCompass = { if (!hudEditMode) openDesertGuideAtCurrent() }
                 )
             }
+            }
 
-            // 3B-2. Zoom In / Zoom Out / 3D Controls — classic default spot, freely draggable & resizable!
+            // 3B-2. Zoom In / Zoom Out / 3D Controls — auto-hides during Search & active Navigation for open view
+            if (!searchFocus && !navFocus) {
             val zoomPos = anchorFor("zoom_controls")
             DraggableHudSlot(
                 slotKey = "zoom_controls",
@@ -701,14 +707,16 @@ fun MainMapScreen(
                     onToggle3d = { if (!hudEditMode) vm.mapController.toggle3d() }
                 )
             }
+            }
 
-            // 3C. Side Controls — freely movable & resizable
+            // 3C. Side Controls — hides during Search, compact & minimal during Navigation
+            if (!searchFocus) {
             val sidePos = anchorFor("side_controls")
             DraggableHudSlot(
                 slotKey = "side_controls",
                 xFrac = sidePos.xFrac,
                 yFrac = sidePos.yFrac,
-                scale = sidePos.scale,
+                scale = if (navFocus) sidePos.scale * 0.82f else sidePos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
@@ -730,7 +738,7 @@ fun MainMapScreen(
                         onClick = { if (!hudEditMode) vm.cycleFollow() },
                         tag = "side_follow_btn"
                     )
-                    if (isPhone && phoneState.car != null) {
+                    if (!navFocus && isPhone && phoneState.car != null) {
                         SideBtn(
                             icon = Icons.Filled.DirectionsCar,
                             contentDescription = "وين سيارتي",
@@ -739,7 +747,7 @@ fun MainMapScreen(
                             tag = "side_find_car_btn"
                         )
                     }
-                    if (convoyState.active) {
+                    if (!navFocus && convoyState.active) {
                         SideBtn(
                             icon = Icons.Filled.Groups,
                             contentDescription = "القافلة (${convoyState.members.size})",
@@ -749,15 +757,18 @@ fun MainMapScreen(
                             tag = "side_convoy_btn"
                         )
                     }
-                    if (!isCompact) {
+                    if (!navFocus && !isCompact) {
                         SideBtn(Icons.Filled.Search, "بحث", { if (!hudEditMode) sheet = ActiveSheet.SEARCH }, compact = false, tag = "side_search_btn")
                     }
-                    SideBtn(Icons.Filled.Layers, "الطبقات", { if (!hudEditMode) sheet = ActiveSheet.LAYERS }, compact = isCompact, tag = "side_layers_btn")
+                    if (!navFocus) {
+                        SideBtn(Icons.Filled.Layers, "الطبقات", { if (!hudEditMode) sheet = ActiveSheet.LAYERS }, compact = isCompact, tag = "side_layers_btn")
+                    }
                 }
             }
+            }
 
-            // 3D. Current Location Coordinates Badge — auto-hides while top nav/alarm banner is open so they NEVER overlap!
-            if (hudEditMode || !showTopContextBanner) {
+            // 3D. Current Location Coordinates Badge — auto-hides during Search, Navigation, or top banner
+            if (hudEditMode || (!showTopContextBanner && !searchFocus && !navFocus)) {
                 val coordsPos = anchorFor("coords")
                 val badgePos = if (!isPhone) carStatus.pos else userPos
                 DraggableHudSlot(
@@ -811,13 +822,14 @@ fun MainMapScreen(
                 }
             }
 
-            // 3E-2. 1-Tap Quick Road Hazard Button — freely movable & resizable!
+            // 3E-2. 1-Tap Quick Road Hazard Button — hides during Search, slightly more compact during Navigation
+            if (!searchFocus) {
             val hazardBtnPos = anchorFor("hazard_btn")
             DraggableHudSlot(
                 slotKey = "hazard_btn",
                 xFrac = hazardBtnPos.xFrac,
                 yFrac = hazardBtnPos.yFrac,
-                scale = hazardBtnPos.scale,
+                scale = if (navFocus) hazardBtnPos.scale * 0.86f else hazardBtnPos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
@@ -832,7 +844,7 @@ fun MainMapScreen(
                     expanded = hazardBarOpen,
                     lastType = lastHazardType,
                     convoyActive = convoyState.active,
-                    compact = isCompact,
+                    compact = isCompact || navFocus,
                     editMode = hudEditMode,
                     onToggleBar = { hazardBarOpen = !hazardBarOpen },
                     onInstantDrop = {
@@ -841,9 +853,10 @@ fun MainMapScreen(
                     }
                 )
             }
+            }
 
-            // 3F. Bottom Navigation Bar — freely movable & resizable! (auto-hides while browsing Search results on map)
-            if (hudEditMode || !searchMap.active) {
+            // 3F. Bottom Navigation Bar — auto-hides during Search & Navigation so the map and road ahead stay clear!
+            if (hudEditMode || (!searchFocus && !navFocus)) {
                 val bottomPos = anchorFor("bottom_bar")
                 DraggableHudSlot(
                     slotKey = "bottom_bar",
@@ -865,7 +878,8 @@ fun MainMapScreen(
                 }
             }
 
-            // 3G. User-Added Custom Shortcuts — freely movable, resizable & removable
+            // 3G. User-Added Custom Shortcuts — auto-hides during Search & Navigation so icons never clutter the map!
+            if (hudEditMode || (!searchFocus && !navFocus)) {
             hudLayout.shortcuts.forEach { pin ->
                 val spec = HudShortcutCatalog.byId(pin.id) ?: return@forEach
                 val key = "sc_${pin.id}"
@@ -894,6 +908,7 @@ fun MainMapScreen(
                         onClick = { triggerCustomShortcut(pin.id) }
                     )
                 }
+            }
             }
         }
 

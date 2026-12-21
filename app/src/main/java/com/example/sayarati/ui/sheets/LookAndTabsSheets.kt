@@ -88,6 +88,7 @@ import kotlin.math.roundToInt
 fun LookSheetContent(vm: SayaratiViewModel) {
     val carCfg by AppPrefs.carIcon.collectAsState()
     val ui by AppPrefs.ui.collectAsState()
+    val mapVis by AppPrefs.mapVisual.collectAsState()
 
     var customHue by remember { mutableFloatStateOf(210f) }
     var customLight by remember { mutableFloatStateOf(0.5f) }
@@ -325,6 +326,184 @@ fun LookSheetContent(vm: SayaratiViewModel) {
                 valueRange = 0f..1f,
                 colors = SliderDefaults.colors(thumbColor = SayAccent, activeTrackColor = SayAccent)
             )
+        }
+
+        // ---- Navigation Route Line Customization (Remaining vs Passed) ----
+        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+        Text("خط الملاحة (تلوين وسماكة المسار)", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+
+        // Live preview of Passed -> Remaining Route split!
+        Surface(shape = RoundedCornerShape(14.dp), color = SayTileBg, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("معاينة خط الملاحة (الجزء المقطوع ← المتبقي أمامك)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val hidePassed = mapVis.routePassedColorHex.equals("none", true)
+                    val passedClr = if (hidePassed) Color.Transparent else runCatching { Color(android.graphics.Color.parseColor(mapVis.routePassedColorHex)) }.getOrDefault(Color(0xFF94A3B8))
+                    val activeClr = runCatching { Color(android.graphics.Color.parseColor(mapVis.routeColorHex)) }.getOrDefault(SayBlue)
+                    Box(
+                        modifier = Modifier
+                            .weight(0.42f)
+                            .height((mapVis.routeWidth * 0.8f).dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(passedClr.copy(alpha = if (hidePassed) 0.12f else 0.65f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .background(Color.White, CircleShape)
+                            .padding(2.dp)
+                            .background(activeClr, CircleShape)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(0.58f)
+                            .height(mapVis.routeWidth.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(activeClr)
+                    )
+                }
+                Text("لون المسار المتبقي أمامك:", color = SayTextSecondary, fontSize = 12.sp)
+                val routeColors = listOf(
+                    "#2563EB" to "أزرق",
+                    "#10B981" to "أخضر",
+                    "#F97316" to "برتقالي",
+                    "#8B5CF6" to "بنفسجي",
+                    "#EF4444" to "أحمر",
+                    "#EAB308" to "ذهبي"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    routeColors.forEach { (hex, label) ->
+                        val sel = mapVis.routeColorHex.equals(hex, ignoreCase = true)
+                        val swatch = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(SayBlue)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { AppPrefs.updateMapVisual(routeColorHex = hex) }
+                                .padding(4.dp)
+                                .testTag("route_color_${hex.removePrefix("#")}")
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Transparent,
+                                border = BorderStroke(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else Color.White.copy(alpha = 0.2f)),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(4.dp).background(swatch, CircleShape)
+                                ) {
+                                    if (sel) Text("✓", color = Color.White, fontWeight = FontWeight.Black)
+                                }
+                            }
+                            Text(label, color = if (sel) Color.White else SayMuted, fontSize = 11.sp)
+                        }
+                    }
+                }
+
+                Text("المسار الذي تعديته (خلفك):", color = SayTextSecondary, fontSize = 12.sp)
+                val passedStyles = listOf(
+                    "#94A3B8" to "رمادي مظلّل",
+                    "#475569" to "رمادي غامق",
+                    "#4ADE80" to "أخضر باهت",
+                    "none" to "إخفاء بعد المرور"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    passedStyles.forEach { (hex, label) ->
+                        val sel = mapVis.routePassedColorHex.equals(hex, ignoreCase = true)
+                        Surface(
+                            onClick = { AppPrefs.updateMapVisual(routePassedColorHex = hex) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (sel) SayAccent else Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, if (sel) SayAccent else Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("route_passed_$hex")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(label, color = Color.White, fontSize = 12.sp, fontWeight = if (sel) FontWeight.Black else FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("سماكة خط الملاحة", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                    Text("${mapVis.routeWidth.roundToInt()} dp", color = SayAccent, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = mapVis.routeWidth,
+                    onValueChange = { AppPrefs.updateMapVisual(routeWidth = it) },
+                    valueRange = 5.0f..13.0f,
+                    colors = SliderDefaults.colors(thumbColor = SayAccent, activeTrackColor = SayAccent)
+                )
+            }
+        }
+
+        // ---- Map Pins Customization (Search Pins + Saved Pins: Home / Work / Kashtat) ----
+        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+        Text("حجم وألوان الدبابيس على الخريطة", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Surface(shape = RoundedCornerShape(14.dp), color = SayTileBg, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("حجم دبابيس نتائج البحث", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                    Text("${(mapVis.searchPinScale * 100).roundToInt()}%", color = SayAccent, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = mapVis.searchPinScale,
+                    onValueChange = { AppPrefs.updateMapVisual(searchPinScale = it) },
+                    valueRange = 0.9f..2.0f,
+                    colors = SliderDefaults.colors(thumbColor = SayAccent, activeTrackColor = SayAccent)
+                )
+
+                Text("لون دبابيس البحث:", color = SayTextSecondary, fontSize = 12.sp)
+                val pinColors = listOf(
+                    "auto" to "تلقائي",
+                    "#EA580C" to "برتقالي",
+                    "#059669" to "أخضر",
+                    "#2563EB" to "أزرق",
+                    "#DC2626" to "أحمر",
+                    "#7C3AED" to "بنفسجي"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    pinColors.forEach { (hex, label) ->
+                        val sel = mapVis.searchPinColor.equals(hex, ignoreCase = true)
+                        val swatch = if (hex == "auto") SayAccent else runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(SayAccent)
+                        Surface(
+                            onClick = { AppPrefs.updateMapVisual(searchPinColor = hex) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (sel) swatch else Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(1.2.dp, if (sel) Color.White else swatch.copy(alpha = 0.55f)),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("search_pin_color_$hex")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("حجم دبابيس الأماكن المحفوظة (البيت/العمل/الكشتات)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("${(mapVis.savedPinScale * 100).roundToInt()}%", color = SayAccent, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = mapVis.savedPinScale,
+                    onValueChange = { AppPrefs.updateMapVisual(savedPinScale = it) },
+                    valueRange = 0.9f..2.0f,
+                    colors = SliderDefaults.colors(thumbColor = SayAccent, activeTrackColor = SayAccent)
+                )
+            }
         }
         Spacer(Modifier.height(10.dp))
     }

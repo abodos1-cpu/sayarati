@@ -56,6 +56,15 @@ data class CarIconConfig(
     val cone: Boolean = true
 )
 
+data class MapVisualConfig(
+    val searchPinScale: Float = 1.45f,
+    val searchPinColor: String = "auto",
+    val savedPinScale: Float = 1.45f,
+    val routeColorHex: String = "#2563EB",
+    val routePassedColorHex: String = "#94A3B8",
+    val routeWidth: Float = 8.5f
+)
+
 data class TabDef(
     val id: String,
     val label: String,
@@ -183,6 +192,9 @@ object AppPrefs {
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
 
+    private val _mapVisual = MutableStateFlow(MapVisualConfig())
+    val mapVisual: StateFlow<MapVisualConfig> = _mapVisual.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -252,6 +264,14 @@ object AppPrefs {
             else -> DisplayMode.AUTO
         }
         _recentSearches.value = loadRecentSearchesFromPrefs()
+        _mapVisual.value = MapVisualConfig(
+            searchPinScale = prefs.getFloat("vis_search_pin_scale", 1.45f).coerceIn(0.9f, 2.0f),
+            searchPinColor = prefs.getString("vis_search_pin_color", "auto") ?: "auto",
+            savedPinScale = prefs.getFloat("vis_saved_pin_scale", 1.45f).coerceIn(0.9f, 2.0f),
+            routeColorHex = prefs.getString("vis_route_color", "#2563EB") ?: "#2563EB",
+            routePassedColorHex = prefs.getString("vis_route_passed_color", "#94A3B8") ?: "#94A3B8",
+            routeWidth = prefs.getFloat("vis_route_width", 8.5f).coerceIn(5.0f, 13.0f)
+        )
     }
 
     fun setMode(m: AppMode) {
@@ -480,6 +500,33 @@ object AppPrefs {
             .putFloat("car_icon_size", next.size)
             .putBoolean("car_icon_rotate", next.rotate)
             .putBoolean("car_icon_cone", next.cone)
+            .apply()
+    }
+
+    fun updateMapVisual(
+        searchPinScale: Float = _mapVisual.value.searchPinScale,
+        searchPinColor: String = _mapVisual.value.searchPinColor,
+        savedPinScale: Float = _mapVisual.value.savedPinScale,
+        routeColorHex: String = _mapVisual.value.routeColorHex,
+        routePassedColorHex: String = _mapVisual.value.routePassedColorHex,
+        routeWidth: Float = _mapVisual.value.routeWidth
+    ) {
+        val next = MapVisualConfig(
+            searchPinScale = searchPinScale.coerceIn(0.9f, 2.0f),
+            searchPinColor = searchPinColor,
+            savedPinScale = savedPinScale.coerceIn(0.9f, 2.0f),
+            routeColorHex = routeColorHex,
+            routePassedColorHex = routePassedColorHex,
+            routeWidth = routeWidth.coerceIn(5.0f, 13.0f)
+        )
+        _mapVisual.value = next
+        prefs.edit()
+            .putFloat("vis_search_pin_scale", next.searchPinScale)
+            .putString("vis_search_pin_color", next.searchPinColor)
+            .putFloat("vis_saved_pin_scale", next.savedPinScale)
+            .putString("vis_route_color", next.routeColorHex)
+            .putString("vis_route_passed_color", next.routePassedColorHex)
+            .putFloat("vis_route_width", next.routeWidth)
             .apply()
     }
 

@@ -71,6 +71,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.example.sayarati.ui.map.ConvoyMapPin
+import com.example.sayarati.ui.map.MapFocusMode
 import com.example.sayarati.ui.map.SayMapController
 import java.security.SecureRandom
 import java.util.Calendar
@@ -464,6 +465,24 @@ class SayaratiViewModel(
         viewModelScope.launch {
             AppPrefs.carIcon.collect { cfg ->
                 mapController.redrawCar(cfg)
+            }
+        }
+        // Observe Map Visual customization (Route colors/width + Search & Saved pin sizes/colors)
+        viewModelScope.launch {
+            AppPrefs.mapVisual.collect { vis ->
+                mapController.applyMapVisualConfig(vis)
+            }
+        }
+        // Smart Map Focus Mode: auto-hide distracting layers (cell towers, micro-POIs) during Search & Navigation
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(_searchMap, _nav) { sm, nv ->
+                when {
+                    sm.active -> MapFocusMode.SEARCH
+                    nv.active || nv.previewMode -> MapFocusMode.NAVIGATION
+                    else -> MapFocusMode.NORMAL
+                }
+            }.collect { mode ->
+                mapController.setFocusMode(mode)
             }
         }
         // Keep UI in sync if user disarms Guard directly from Android Notification action
@@ -3308,7 +3327,26 @@ class SayaratiViewModel(
         }
         offCount = 0
         navIdx = bj
+        val a = r.pts[bj]
         val v = r.pts[bj + 1]
+        // Exact orthogonal projection onto active route segment so the passed segment shades smoothly behind the vehicle!
+        val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.15)
+        val dx = (v.second - a.second) * cosLat
+        val dy = v.first - a.first
+        val segLen2 = dx * dx + dy * dy
+        val frac = if (segLen2 > 1e-12) {
+            (((lng - a.second) * cosLat * dx + (lat - a.first) * dy) / segLen2).coerceIn(0.0, 1.0)
+        } else 0.0
+        val projPt = (a.first + (v.first - a.first) * frac) to (a.second + (v.second - a.second) * frac)
+        val passedPts = buildList(bj + 2) {
+            for (k in 0..bj) add(r.pts[k])
+            add(projPt)
+        }
+        val remainingPts = buildList(n - bj) {
+            add(projPt)
+            for (k in (bj + 1) until n) add(r.pts[k])
+        }
+        mapController.updateRouteProgress(passedPts, remainingPts)
         val toV = GeoMath.meters(lat, lng, v.first, v.second)
         val remaining = (r.cum[n - 1] - r.cum[bj + 1] + toV).coerceAtLeast(0.0)
         var nextStep: NavStep? = null

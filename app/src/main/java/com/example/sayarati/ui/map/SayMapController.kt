@@ -40,6 +40,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.CarIconConfig
+import com.example.sayarati.data.MapVisualConfig
 import com.example.sayarati.graphics.Car3DRenderer
 import com.example.sayarati.graphics.MapBitmaps
 import com.example.sayarati.model.FollowMode
@@ -119,6 +120,8 @@ data class SavedOfflineRegion(
     val region: OfflineRegion
 )
 
+enum class MapFocusMode { NORMAL, SEARCH, NAVIGATION }
+
 class SayMapController {
     var map: MapLibreMap? = null
         private set
@@ -153,6 +156,10 @@ class SayMapController {
     private var lastCarColor: String = "#2563EB"
     private var currentCarImageKey: String? = null
     private var routePts: List<Pair<Double, Double>>? = null
+    private var routePassedPts: List<Pair<Double, Double>> = emptyList()
+    private var routeRemainingPts: List<Pair<Double, Double>> = emptyList()
+    private var mapVisualCfg: MapVisualConfig = MapVisualConfig()
+    private var focusMode: MapFocusMode = MapFocusMode.NORMAL
     private var cachedConvoyPins: List<ConvoyMapPin> = emptyList()
     private var cachedHazards: List<RoadHazard> = emptyList()
     private var cachedHazardConvoyCode: String = ""
@@ -218,8 +225,15 @@ class SayMapController {
         addedHazardImages.clear()
         addedSearchImages.clear()
         ensureBaseSourcesAndLayers(s)
+        mapVisualCfg = AppPrefs.mapVisual.value
+        applyMapVisualToStyle(s)
+        applyFocusModeToStyle(s)
         if (altRoutePts.isNotEmpty()) updateAlternativeRoutes(altRoutePts)
-        routePts?.let { updateRoute(it) }
+        if (routeRemainingPts.size >= 2 || routePassedPts.size >= 2) {
+            updateRouteProgress(routePassedPts, routeRemainingPts)
+        } else {
+            routePts?.let { updateRoute(it) }
+        }
         if (routeStopPts.isNotEmpty()) updateRouteStops(routeStopPts)
         val uLa = userLat
         val uLo = userLng
@@ -288,28 +302,69 @@ class SayMapController {
                 )
             )
         }
-        // 2b. Primary Navigation Route line
-        if (s.getSource("say-route-src") == null) {
-            s.addSource(GeoJsonSource("say-route-src", emptyFc()))
+        // 2b. Passed Navigation Route segment (shaded/dimmed behind the vehicle)
+        if (s.getSource("say-route-passed-src") == null) {
+            s.addSource(GeoJsonSource("say-route-passed-src", emptyFc()))
             s.addLayer(
-                LineLayer("say-route-layer", "say-route-src").withProperties(
-                    PropertyFactory.lineColor("#2563EB"),
-                    PropertyFactory.lineWidth(7.5f),
-                    PropertyFactory.lineOpacity(0.95f),
+                LineLayer("say-route-passed-layer", "say-route-passed-src").withProperties(
+                    PropertyFactory.lineColor("#94A3B8"),
+                    PropertyFactory.lineWidth(6.5f),
+                    PropertyFactory.lineOpacity(0.55f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
             )
         }
-        // 2c. Mid-Trip Waypoint Stop markers
+        // 2c. Primary Remaining Navigation Route line + high-contrast casing
+        if (s.getSource("say-route-src") == null) {
+            s.addSource(GeoJsonSource("say-route-src", emptyFc()))
+            s.addLayer(
+                LineLayer("say-route-casing", "say-route-src").withProperties(
+                    PropertyFactory.lineColor("#0F172A"),
+                    PropertyFactory.lineWidth(12f),
+                    PropertyFactory.lineOpacity(0.52f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+                )
+            )
+            s.addLayer(
+                LineLayer("say-route-layer", "say-route-src").withProperties(
+                    PropertyFactory.lineColor("#2563EB"),
+                    PropertyFactory.lineWidth(8.5f),
+                    PropertyFactory.lineOpacity(0.96f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+                )
+            )
+        }
+        // 2d. Active Destination Pin Marker at route end
+        if (s.getSource("say-dest-src") == null) {
+            s.addSource(GeoJsonSource("say-dest-src", emptyFc()))
+            s.addLayer(
+                CircleLayer("say-dest-halo", "say-dest-src").withProperties(
+                    PropertyFactory.circleRadius(19f),
+                    PropertyFactory.circleColor("#EF4444"),
+                    PropertyFactory.circleOpacity(0.28f)
+                )
+            )
+            s.addLayer(
+                CircleLayer("say-dest-dot", "say-dest-src").withProperties(
+                    PropertyFactory.circleRadius(9.5f),
+                    PropertyFactory.circleColor("#DC2626"),
+                    PropertyFactory.circleStrokeColor("#FFFFFF"),
+                    PropertyFactory.circleStrokeWidth(3.2f)
+                )
+            )
+        }
+        // 2e. Mid-Trip Waypoint Stop markers
         if (s.getSource("say-stops-src") == null) {
             s.addSource(GeoJsonSource("say-stops-src", emptyFc()))
             s.addLayer(
                 CircleLayer("say-stops-layer", "say-stops-src").withProperties(
-                    PropertyFactory.circleRadius(8.5f),
+                    PropertyFactory.circleRadius(9.5f),
                     PropertyFactory.circleColor("#F59E0B"),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(2.6f)
+                    PropertyFactory.circleStrokeWidth(2.8f)
                 )
             )
         }
@@ -524,22 +579,22 @@ class SayMapController {
                 )
             )
         }
-        // 6. Saved Pins ("كشتاتي")
+        // 6. Saved Pins ("كشتاتي، البيت، العمل") — large, clear & customizable
         if (s.getSource("say-pins-src") == null) {
             s.addSource(GeoJsonSource("say-pins-src", emptyFc()))
             s.addLayer(
                 SymbolLayer("say-pins-layer", "say-pins-src").withProperties(
                     PropertyFactory.iconImage(Expression.get("img")),
-                    PropertyFactory.iconSize(0.55f),
+                    PropertyFactory.iconSize(0.60f * mapVisualCfg.savedPinScale),
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.textField(Expression.get("name")),
                     PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
-                    PropertyFactory.textSize(14f),
+                    PropertyFactory.textSize(15.5f),
                     PropertyFactory.textColor("#7C2D12"),
                     PropertyFactory.textHaloColor("#FFFFFF"),
-                    PropertyFactory.textHaloWidth(2f),
-                    PropertyFactory.textOffset(arrayOf(0f, 0.4f)),
+                    PropertyFactory.textHaloWidth(2.8f),
+                    PropertyFactory.textOffset(arrayOf(0f, 0.45f)),
                     PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP)
                 )
             )
@@ -784,22 +839,138 @@ class SayMapController {
         setGeoJson("say-stops-src", JSONObject().put("type", "FeatureCollection").put("features", features).toString())
     }
 
-    fun updateRoute(pts: List<Pair<Double, Double>>?) {
-        routePts = pts
-        if (pts == null || pts.size < 2) {
-            setGeoJson("say-route-src", emptyFc())
-            return
-        }
+    private fun lineStringFc(pts: List<Pair<Double, Double>>): String {
+        if (pts.size < 2) return emptyFc()
         val coords = JSONArray()
         pts.forEach { coords.put(JSONArray().put(it.second).put(it.first)) }
-        val fc = JSONObject().put("type", "FeatureCollection").put(
+        return JSONObject().put("type", "FeatureCollection").put(
             "features", JSONArray().put(
                 JSONObject().put("type", "Feature").put(
                     "geometry", JSONObject().put("type", "LineString").put("coordinates", coords)
                 )
             )
+        ).toString()
+    }
+
+    fun updateRoute(pts: List<Pair<Double, Double>>?) {
+        routePts = pts
+        routePassedPts = emptyList()
+        routeRemainingPts = pts ?: emptyList()
+        if (pts == null || pts.size < 2) {
+            setGeoJson("say-route-passed-src", emptyFc())
+            setGeoJson("say-route-src", emptyFc())
+            setGeoJson("say-dest-src", emptyFc())
+            return
+        }
+        setGeoJson("say-route-passed-src", emptyFc())
+        setGeoJson("say-route-src", lineStringFc(pts))
+        val end = pts.last()
+        setGeoJson("say-dest-src", pointFc(end.first, end.second, JSONObject()))
+    }
+
+    fun updateRouteProgress(
+        passedPts: List<Pair<Double, Double>>,
+        remainingPts: List<Pair<Double, Double>>
+    ) {
+        routePassedPts = passedPts
+        routeRemainingPts = remainingPts
+        val hidePassed = mapVisualCfg.routePassedColorHex.equals("none", ignoreCase = true)
+        setGeoJson("say-route-passed-src", if (hidePassed) emptyFc() else lineStringFc(passedPts))
+        setGeoJson("say-route-src", lineStringFc(remainingPts))
+        val end = remainingPts.lastOrNull() ?: routePts?.lastOrNull()
+        if (end != null) {
+            setGeoJson("say-dest-src", pointFc(end.first, end.second, JSONObject()))
+        }
+    }
+
+    fun applyMapVisualConfig(cfg: MapVisualConfig) {
+        val searchChanged = cfg.searchPinScale != mapVisualCfg.searchPinScale ||
+            cfg.searchPinColor != mapVisualCfg.searchPinColor
+        mapVisualCfg = cfg
+        val s = style ?: return
+        applyMapVisualToStyle(s)
+        if (searchChanged && cachedSearchResults.isNotEmpty()) {
+            updateSearchResults(cachedSearchResults, cachedSearchSelectedIdx)
+        }
+        if (routePassedPts.size >= 2 || routeRemainingPts.size >= 2) {
+            updateRouteProgress(routePassedPts, routeRemainingPts)
+        }
+    }
+
+    private fun applyMapVisualToStyle(s: Style) {
+        val cfg = mapVisualCfg
+        val routeColor = if (cfg.routeColorHex.startsWith("#")) cfg.routeColorHex else "#2563EB"
+        val hidePassed = cfg.routePassedColorHex.equals("none", ignoreCase = true)
+        val passedColor = if (!hidePassed && cfg.routePassedColorHex.startsWith("#")) cfg.routePassedColorHex else "#94A3B8"
+        val w = cfg.routeWidth.coerceIn(5.0f, 13.0f)
+
+        (s.getLayer("say-route-casing") as? LineLayer)?.setProperties(
+            PropertyFactory.lineWidth(w + 3.6f)
         )
-        setGeoJson("say-route-src", fc.toString())
+        (s.getLayer("say-route-layer") as? LineLayer)?.setProperties(
+            PropertyFactory.lineColor(routeColor),
+            PropertyFactory.lineWidth(w)
+        )
+        (s.getLayer("say-route-passed-layer") as? LineLayer)?.setProperties(
+            PropertyFactory.lineColor(passedColor),
+            PropertyFactory.lineWidth((w * 0.78f).coerceAtLeast(4.2f)),
+            PropertyFactory.lineOpacity(if (hidePassed) 0f else 0.52f)
+        )
+        val pinFactor = if (focusMode == MapFocusMode.NAVIGATION) 0.74f else 1.0f
+        (s.getLayer("say-pins-layer") as? SymbolLayer)?.setProperties(
+            PropertyFactory.iconSize(0.60f * cfg.savedPinScale * pinFactor),
+            PropertyFactory.textSize((14.0f + (cfg.savedPinScale - 1.0f) * 3.0f).coerceIn(13f, 18f))
+        )
+    }
+
+    fun setFocusMode(mode: MapFocusMode) {
+        if (focusMode == mode) return
+        focusMode = mode
+        val s = style ?: return
+        applyFocusModeToStyle(s)
+    }
+
+    private fun applyFocusModeToStyle(s: Style) {
+        fun setVis(layerId: String, visible: Boolean) {
+            s.getLayer(layerId)?.setProperties(
+                PropertyFactory.visibility(if (visible) Property.VISIBLE else Property.NONE)
+            )
+        }
+        when (focusMode) {
+            MapFocusMode.NORMAL -> {
+                setVis("say-towers-glow-layer", true)
+                setVis("say-towers-layer", true)
+                setVis("say-major-dot", true)
+                setVis("say-major-txt", true)
+                setVis("say-names-dot", true)
+                setVis("say-names-txt", true)
+                setVis("say-hazards-glow", true)
+                setVis("say-hazards-layer", true)
+            }
+            MapFocusMode.SEARCH -> {
+                // Hide distracting cell towers, micro-landmarks, and hazards so search pins shine cleanly!
+                setVis("say-towers-glow-layer", false)
+                setVis("say-towers-layer", false)
+                setVis("say-major-dot", false)
+                setVis("say-major-txt", false)
+                setVis("say-names-dot", false)
+                setVis("say-names-txt", false)
+                setVis("say-hazards-glow", false)
+                setVis("say-hazards-layer", false)
+            }
+            MapFocusMode.NAVIGATION -> {
+                // Laser focus on the active route, destination, stops, and road hazards — zero tower/POI clutter!
+                setVis("say-towers-glow-layer", false)
+                setVis("say-towers-layer", false)
+                setVis("say-major-dot", false)
+                setVis("say-major-txt", false)
+                setVis("say-names-dot", false)
+                setVis("say-names-txt", false)
+                setVis("say-hazards-glow", true)
+                setVis("say-hazards-layer", true)
+            }
+        }
+        applyMapVisualToStyle(s)
     }
 
     fun updateStart(pt: Pt?) {
@@ -1125,6 +1296,8 @@ class SayMapController {
             setGeoJson("say-search-src", emptyFc())
             return
         }
+        val cfg = mapVisualCfg
+        val pinColorKey = cfg.searchPinColor.replace("#", "")
         val feats = JSONArray()
         // Render unselected pins first so the selected pin draws cleanly on top
         val order = places.indices.sortedBy { if (it == selectedIndex) 1 else 0 }
@@ -1133,12 +1306,16 @@ class SayMapController {
             val isSel = idx == selectedIndex
             val rank = idx + 1
             val catKey = p.categoryId.ifBlank { "default" }
-            val imgKey = "srch-$catKey-$rank-${if (isSel) 1 else 0}"
+            val imgKey = "srch-$catKey-$pinColorKey-$rank-${if (isSel) 1 else 0}"
             if (addedSearchImages.add(imgKey)) {
-                runCatching { s.addImage(imgKey, MapBitmaps.renderSearchPin(catKey, isSel, rank)) }
+                runCatching {
+                    s.addImage(imgKey, MapBitmaps.renderSearchPin(catKey, isSel, rank, cfg.searchPinColor))
+                }
             }
             val cleanName = sanitizeMapLabel(p.name)
             val shortLabel = if (cleanName.length > 22) cleanName.take(21) + "…" else cleanName
+            val scaleFactor = (if (isSel) 0.78 else 0.62) * cfg.searchPinScale.toDouble()
+            val txtSize = (if (isSel) 14.5 else 12.8) + (cfg.searchPinScale - 1.0) * 2.4
             feats.put(
                 pointFeature(
                     p.lat,
@@ -1147,8 +1324,8 @@ class SayMapController {
                         .put("idx", idx)
                         .put("img", imgKey)
                         .put("name", shortLabel)
-                        .put("scale", if (isSel) 0.72 else 0.56)
-                        .put("txtSize", if (isSel) 14.0 else 12.0)
+                        .put("scale", scaleFactor.coerceIn(0.45, 1.55))
+                        .put("txtSize", txtSize.coerceIn(12.0, 18.5))
                         .put("txtColor", if (isSel) "#0F172A" else "#1E293B")
                 )
             )
@@ -1166,9 +1343,9 @@ class SayMapController {
         runCatching {
             val builder = LatLngBounds.Builder()
             origin?.let { builder.include(LatLng(it.first, it.second)) }
-            // Frame the closest 8 results so the user immediately sees nearby options cleanly without zooming out too far
+            // Frame the closest 8 results with generous open map space
             places.take(8).forEach { builder.include(LatLng(it.lat, it.lng)) }
-            m.animateCamera(CameraUpdateFactory.newLatLngBounds(builder.build(), 90, 180, 90, 360))
+            m.animateCamera(CameraUpdateFactory.newLatLngBounds(builder.build(), 80, 140, 80, 210))
         }
     }
 

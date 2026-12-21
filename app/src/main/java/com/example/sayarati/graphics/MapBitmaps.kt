@@ -734,48 +734,56 @@ object MapBitmaps {
 
     fun renderPin(shapeId: String?): Bitmap {
         val s = pinShapeById(shapeId)
-        val w = 96; val h = 108
+        val w = 124; val h = 142
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        val cx = 48f; val cy = 44f
+        val cx = w / 2f; val cy = 54f
+        val tipY = h - 8f
+
+        // Ground shadow ellipse
+        c.drawOval(
+            RectF(cx - 24f, tipY - 6f, cx + 24f, tipY + 7f),
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x45000000 }
+        )
 
         // Tail
         val tail = Path().apply {
-            moveTo(cx - 17f, cy + 28f)
-            lineTo(cx + 17f, cy + 28f)
-            lineTo(cx, h - 4f)
+            moveTo(cx - 24f, cy + 32f)
+            lineTo(cx + 24f, cy + 32f)
+            lineTo(cx, tipY)
             close()
         }
         c.drawPath(tail, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
         val tailIn = Path().apply {
-            moveTo(cx - 11f, cy + 29f)
-            lineTo(cx + 11f, cy + 29f)
-            lineTo(cx, h - 11f)
+            moveTo(cx - 16f, cy + 33f)
+            lineTo(cx + 16f, cy + 33f)
+            lineTo(cx, tipY - 10f)
             close()
         }
         c.drawPath(tailIn, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = s.colorInt })
 
-        // Circle badge
-        c.drawCircle(cx, cy, 38f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-        c.drawCircle(cx, cy, 32f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = s.colorInt })
+        // High-contrast circle badge with outer shadow ring
+        c.drawCircle(cx, cy, 48f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x26000000 })
+        c.drawCircle(cx, cy, 45f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        c.drawCircle(cx, cy, 38f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = s.colorInt })
 
         if (s.id == "tent") {
             val tent = Path().apply {
-                moveTo(cx, cy - 18f); lineTo(cx + 20f, cy + 15f); lineTo(cx - 20f, cy + 15f); close()
+                moveTo(cx, cy - 22f); lineTo(cx + 24f, cy + 18f); lineTo(cx - 24f, cy + 18f); close()
             }
             c.drawPath(tent, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
             val door = Path().apply {
-                moveTo(cx, cy - 2f); lineTo(cx + 7f, cy + 15f); lineTo(cx - 7f, cy + 15f); close()
+                moveTo(cx, cy - 3f); lineTo(cx + 9f, cy + 18f); lineTo(cx - 9f, cy + 18f); close()
             }
             c.drawPath(door, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = s.colorInt })
         } else {
             val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 36f
+                textSize = 44f
                 textAlign = Paint.Align.CENTER
                 typeface = Typeface.DEFAULT_BOLD
             }
-            c.drawText(s.symbol, cx, cy + 13f, tp)
+            c.drawText(s.symbol, cx, cy + 16f, tp)
         }
         return bmp
     }
@@ -1035,41 +1043,51 @@ object MapBitmaps {
      * Renders a crisp, high-contrast numbered teardrop search pin for plotting all nearby/search
      * results simultaneously on the map. Selected pins get an elevated glow ring and bolder scale.
      */
-    fun renderSearchPin(catId: String, selected: Boolean, rank: Int): Bitmap {
-        val w = if (selected) 108 else 86
-        val h = if (selected) 126 else 100
+    fun renderSearchPin(
+        catId: String,
+        selected: Boolean,
+        rank: Int,
+        customColorHex: String = "auto"
+    ): Bitmap {
+        val w = if (selected) 136 else 112
+        val h = if (selected) 158 else 130
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val cx = w / 2f
-        val cy = if (selected) 46f else 38f
-        val r = if (selected) 34f else 26f
-        val tipY = if (selected) 114f else 90f
+        val cy = if (selected) 58f else 48f
+        val r = if (selected) 43f else 34f
+        val tipY = if (selected) 144f else 118f
 
-        val baseColor = when (catId) {
-            "cafe" -> 0xFFB45309.toInt()       // Rich espresso amber
-            "restaurant" -> 0xFFEA580C.toInt() // Vibrant coral orange
-            "fuel" -> 0xFF059669.toInt()       // Emerald green
-            "mosque" -> 0xFF0D9488.toInt()     // Deep teal
-            "pharmacy", "hospital" -> 0xFFDC2626.toInt() // Medical crimson
-            "mall", "market" -> 0xFF4F46E5.toInt() // Indigo
-            "atm" -> 0xFF0284C7.toInt()        // Sky blue
-            "hotel" -> 0xFF7C3AED.toInt()      // Royal violet
-            "landmark" -> 0xFFD97706.toInt()   // Golden ochre
-            else -> 0xFF2563EB.toInt()         // Cobalt blue
+        val autoColor = when (catId) {
+            "cafe" -> 0xFFB45309.toInt()
+            "restaurant" -> 0xFFEA580C.toInt()
+            "fuel" -> 0xFF059669.toInt()
+            "mosque" -> 0xFF0D9488.toInt()
+            "pharmacy", "hospital" -> 0xFFDC2626.toInt()
+            "mall", "market" -> 0xFF4F46E5.toInt()
+            "atm" -> 0xFF0284C7.toInt()
+            "hotel" -> 0xFF7C3AED.toInt()
+            "landmark" -> 0xFFD97706.toInt()
+            else -> 0xFF2563EB.toInt()
+        }
+        val baseColor = if (customColorHex != "auto" && customColorHex.startsWith("#")) {
+            runCatching { Color.parseColor(customColorHex) }.getOrDefault(autoColor)
+        } else {
+            autoColor
         }
         val fillColor = if (selected) 0xFF0F172A.toInt() else baseColor
         val ringColor = if (selected) baseColor else 0xFFFFFFFF.toInt()
 
-        // Ground shadow ellipse at tip
+        // Crisp ground shadow ellipse at tip
         c.drawOval(
-            RectF(cx - r * 0.65f, tipY - 6f, cx + r * 0.65f, tipY + 7f),
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x44000000 }
+            RectF(cx - r * 0.65f, tipY - 7f, cx + r * 0.65f, tipY + 8f),
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x52000000 }
         )
 
         // Elevated halo glow for selected pin
         if (selected) {
-            c.drawCircle(cx, cy, r + 11f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = (baseColor and 0x00FFFFFF) or 0x44000000
+            c.drawCircle(cx, cy, r + 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = (baseColor and 0x00FFFFFF) or 0x4E000000
             })
         }
 
@@ -1087,24 +1105,24 @@ object MapBitmaps {
         })
         c.drawPath(pinPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = if (selected) 6f else 4.2f
+            strokeWidth = if (selected) 7.5f else 5.5f
             strokeJoin = Paint.Join.ROUND
             color = ringColor
         })
 
         // Inner circular accent disc when selected
         if (selected) {
-            c.drawCircle(cx, cy, r - 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            c.drawCircle(cx, cy, r - 7.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = baseColor
             })
         }
 
-        // Crisp rank number inside pin
+        // Bold high-legibility rank number inside pin
         val label = if (rank in 1..99) "$rank" else "•"
         val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFFFFFFFF.toInt()
             textAlign = Paint.Align.CENTER
-            textSize = if (selected) 34f else 27f
+            textSize = if (selected) 44f else 35f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val fm = txtPaint.fontMetrics

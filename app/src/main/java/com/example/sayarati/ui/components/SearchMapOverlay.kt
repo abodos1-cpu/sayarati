@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NearMe
@@ -44,6 +46,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -57,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.PlaceReviewDoc
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.NearbyCat
@@ -503,9 +508,8 @@ private fun InfoBadgePill(text: String, accent: Color, darkCard: Boolean) {
 }
 
 /**
- * Top floating Map Search Header Bar — shows active category/query count,
- * On-Route badge, Voice Mic button, Nearby/Popularity sort toggle,
- * quick category switcher, and instant client-side Quick Filter pills.
+ * Sleek single-row floating Map Search Header Bar — keeps the map wide open by default.
+ * Categories, Quick Filters, Sort, and Pin Size controls stay tucked behind a 1-tap Tune toggle.
  */
 @Composable
 fun MapSearchTopStrip(
@@ -519,18 +523,21 @@ fun MapSearchTopStrip(
     modifier: Modifier = Modifier
 ) {
     val hc = rememberHudColors()
+    var showFiltersDrawer by remember { mutableStateOf(false) }
     val baseTitle = when {
         state.category != null -> "${state.category.icon} ${state.category.label}"
         state.query.isNotBlank() -> "🔍 ${state.query}"
         else -> "نتائج البحث"
     }
-    val title = if (state.alongRoute) "$baseTitle • على طريقي 🛣️" else baseTitle
+    val title = if (state.alongRoute) "$baseTitle • على طريقي" else baseTitle
+    val hasActiveFilter = state.filter != SearchQuickFilter.ALL || state.sortMode == SearchSortMode.POPULAR
 
     Column(
         modifier = modifier
             .widthIn(max = 580.dp)
             .fillMaxWidth()
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 10.dp)
+            .animateContentSize(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Surface(
@@ -542,7 +549,7 @@ fun MapSearchTopStrip(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -557,25 +564,25 @@ fun MapSearchTopStrip(
                         .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onOpenSearchInput)
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .padding(horizontal = 4.dp, vertical = 3.dp)
                 ) {
                     Text(
                         text = title,
                         color = hc.textPrimary,
-                        fontSize = 14.5.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Black,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = when {
-                            state.loading -> if (state.alongRoute) "جاري البحث على مسارك…" else "جاري البحث السريع حولك…"
+                            state.loading -> if (state.alongRoute) "جاري البحث على مسارك…" else "جاري البحث…"
                             state.error != null -> state.error
-                            state.alongRoute -> "${state.results.size} خيار مباشر على طريقك • اضغط لإضافته كمحطة"
-                            else -> "${state.results.size} خيار معروض على الخريطة • اضغط أي دبوس"
+                            state.filter != SearchQuickFilter.ALL -> "${state.results.size} خيار • ${state.filter.label}"
+                            else -> "${state.results.size} خيار على الخريطة • اضغط أي دبوس"
                         },
                         color = if (state.error != null) SayRed else hc.textSecondary,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -585,41 +592,21 @@ fun MapSearchTopStrip(
                     CircularProgressIndicator(
                         modifier = Modifier
                             .padding(horizontal = 10.dp)
-                            .size(20.dp),
+                            .size(19.dp),
                         strokeWidth = 2.4.dp,
                         color = SayAccent
                     )
-                } else if (state.results.size > 1) {
-                    Surface(
-                        onClick = onToggleSort,
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (state.sortMode == SearchSortMode.POPULAR) SayAccent.copy(alpha = 0.18f) else hc.chipBg,
-                        border = BorderStroke(
-                            1.dp,
-                            if (state.sortMode == SearchSortMode.POPULAR) SayAccent else hc.border
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("map_search_sort_btn")
+                } else {
+                    // 1-tap toggle for Categories, Quick Filters, Sort & Pin Size (keeps map uncluttered by default!)
+                    IconButton(
+                        onClick = { showFiltersDrawer = !showFiltersDrawer },
+                        modifier = Modifier.testTag("map_search_filters_toggle_btn")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                if (state.sortMode == SearchSortMode.POPULAR) Icons.Filled.LocalFireDepartment else Icons.Filled.NearMe,
-                                contentDescription = "ترتيب النتائج",
-                                tint = if (state.sortMode == SearchSortMode.POPULAR) SayAccent else hc.textPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (state.sortMode == SearchSortMode.POPULAR) "الأكثر إقبالاً" else "الأقرب",
-                                color = if (state.sortMode == SearchSortMode.POPULAR) SayAccent else hc.textPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        Icon(
+                            Icons.Filled.Tune,
+                            contentDescription = "تصفية وتخصيص الدبابيس",
+                            tint = if (showFiltersDrawer || hasActiveFilter) SayAccent else hc.textPrimary
+                        )
                     }
                 }
 
@@ -641,71 +628,148 @@ fun MapSearchTopStrip(
             }
         }
 
-        // Quick 1-tap category switcher directly on the map
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            kNearbyCats.forEach { cat ->
-                val active = state.category?.id == cat.id
-                Surface(
-                    onClick = { onPickCategory(cat) },
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (active) (if (state.alongRoute) SayGreen else SayAccent) else hc.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (active) (if (state.alongRoute) SayGreen else SayAccent) else hc.border
-                    ),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("map_cat_${cat.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(cat.icon, fontSize = 14.sp)
-                        Text(
-                            cat.label,
-                            color = if (active) Color.White else hc.textPrimary,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-
-        // Instant 0ms Quick Filters row (only shown when results are loaded)
-        if (!state.loading && state.rawResults.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+        // Expandable Filter / Category / Sort / Pin-Size Drawer (hidden by default for maximum map visibility!)
+        if (showFiltersDrawer) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = hc.surface,
+                border = BorderStroke(1.dp, hc.border),
+                shadowElevation = 6.dp
             ) {
-                SearchQuickFilter.entries.forEach { f ->
-                    val selected = state.filter == f
-                    Surface(
-                        onClick = { onSelectFilter(f) },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (selected) SayBlue else hc.surface.copy(alpha = 0.92f),
-                        border = BorderStroke(1.dp, if (selected) SayBlue else hc.border),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    // Row 1: Sort + Quick Pin Size Preset
+                    Row(
                         modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("map_filter_${f.name.lowercase()}")
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = f.label,
-                            color = if (selected) Color.White else hc.textPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
-                        )
+                        if (state.results.size > 1) {
+                            Surface(
+                                onClick = onToggleSort,
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (state.sortMode == SearchSortMode.POPULAR) SayAccent else hc.chipBg,
+                                border = BorderStroke(1.dp, if (state.sortMode == SearchSortMode.POPULAR) SayAccent else hc.border),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("map_search_sort_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        if (state.sortMode == SearchSortMode.POPULAR) Icons.Filled.LocalFireDepartment else Icons.Filled.NearMe,
+                                        contentDescription = "ترتيب النتائج",
+                                        tint = if (state.sortMode == SearchSortMode.POPULAR) Color.White else hc.textPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (state.sortMode == SearchSortMode.POPULAR) "الأكثر إقبالاً" else "الأقرب",
+                                        color = if (state.sortMode == SearchSortMode.POPULAR) Color.White else hc.textPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        val pinSizes = listOf("دبوس عادي" to 1.05f, "دبوس كبير" to 1.45f, "دبوس ضخم" to 1.85f)
+                        val mapVisual by AppPrefs.mapVisual.collectAsState()
+                        val curScale = mapVisual.searchPinScale
+                        pinSizes.forEach { (label, sc) ->
+                            val isSel = kotlin.math.abs(curScale - sc) < 0.18f
+                            Surface(
+                                onClick = { AppPrefs.updateMapVisual(searchPinScale = sc) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isSel) SayBlue else hc.chipBg,
+                                border = BorderStroke(1.dp, if (isSel) SayBlue else hc.border),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (isSel) Color.White else hc.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Row 2: Instant Quick Filters
+                    if (state.rawResults.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SearchQuickFilter.entries.forEach { f ->
+                                val selected = state.filter == f
+                                Surface(
+                                    onClick = { onSelectFilter(f) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (selected) SayBlue else hc.chipBg,
+                                    border = BorderStroke(1.dp, if (selected) SayBlue else hc.border),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("map_filter_${f.name.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = f.label,
+                                        color = if (selected) Color.White else hc.textPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Row 3: Quick Category Switcher
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        kNearbyCats.forEach { cat ->
+                            val active = state.category?.id == cat.id
+                            Surface(
+                                onClick = {
+                                    showFiltersDrawer = false
+                                    onPickCategory(cat)
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (active) (if (state.alongRoute) SayGreen else SayAccent) else hc.chipBg,
+                                border = BorderStroke(1.dp, if (active) SayAccent else hc.border),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("map_cat_${cat.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(cat.icon, fontSize = 13.sp)
+                                    Text(
+                                        cat.label,
+                                        color = if (active) Color.White else hc.textPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -714,9 +778,10 @@ fun MapSearchTopStrip(
 }
 
 /**
- * Bottom floating interactive Place Card + horizontal mini-carousel of ALL mapped search options.
- * Supports On-Route detour badges & 1-tap "Add as Route Stop" during active navigation,
- * plus live Cloud Community ratings & reviews.
+ * Ultra-compact, collapsible floating bottom bar for mapped search results.
+ * - Default: Compact single-row preview card (~76dp) + slim numbered chips so 80%+ of the map stays clear.
+ * - Tap the card text to open full details (popularity, hours, phone, reviews, rating composer).
+ * - Tap the Hide chevron to collapse into a tiny floating pill so 92%+ of the map is wide open!
  */
 @Composable
 fun MapSearchBottomDeck(
@@ -734,13 +799,11 @@ fun MapSearchBottomDeck(
     modifier: Modifier = Modifier
 ) {
     if (state.results.isEmpty()) return
-    val context = LocalContext.current
     val hc = rememberHudColors()
     val selIdx = state.selectedIndex.coerceIn(0, state.results.lastIndex)
     val selected = state.results[selIdx]
-    val recKey = "${selected.name}|${"%.4f".format(Locale.US, selected.lat)}|${"%.4f".format(Locale.US, selected.lng)}"
-    val isRecommended = recKey in recommendedIds
     val listState = rememberLazyListState()
+    var minimized by remember(state.query, state.category?.id) { mutableStateOf(false) }
 
     LaunchedEffect(selIdx) {
         if (selIdx in state.results.indices) {
@@ -749,6 +812,7 @@ fun MapSearchBottomDeck(
     }
 
     val etaMinutes = selected.dist?.let { d -> ((d / 1000.0) / 42.0 * 60.0).roundToInt().coerceAtLeast(1) }
+    val accentColor = if (state.alongRoute) SayGreen else SayAccent
 
     Column(
         modifier = modifier
@@ -756,40 +820,91 @@ fun MapSearchBottomDeck(
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
             .animateContentSize(),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // 1. Selected Place Rich Details, Popularity & Community Reviews Card
+        if (minimized) {
+            // Tiny floating pill when hidden — leaves 92%+ of the map wide open!
+            Surface(
+                onClick = { minimized = false },
+                shape = RoundedCornerShape(999.dp),
+                color = if (hc.isDark) Color(0xF0111827) else Color(0xFAFFFFFF),
+                border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.7f)),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("map_search_expand_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "إظهار النتيجة", tint = accentColor, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "#${selIdx + 1} ${selected.name} • (${state.results.size} نتائج)",
+                        color = if (hc.isDark) Color.White else Color(0xFF0F172A),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            return
+        }
+
+        // 1. Ultra-Compact Single-Row Selected Place Card (Tap text area to open Full Details Sheet!)
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(18.dp),
             color = if (hc.isDark) Color(0xF5111827) else Color(0xFAFFFFFF),
-            border = BorderStroke(1.2.dp, (if (state.alongRoute) SayGreen else SayAccent).copy(alpha = 0.55f)),
-            shadowElevation = 12.dp,
+            border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.55f)),
+            shadowElevation = 10.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("map_search_selected_card")
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Hide / Minimize card button (48dp touch target)
+                IconButton(
+                    onClick = { minimized = true },
+                    modifier = Modifier.testTag("map_search_hide_card_btn")
+                ) {
+                    Icon(
+                        Icons.Filled.KeyboardArrowDown,
+                        contentDescription = "إخفاء بطاقة النتيجة",
+                        tint = if (hc.isDark) SayTextSecondary else Color(0xFF475569)
+                    )
+                }
+
+                // Tappable Place Summary -> opens Full Details Sheet on tap!
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onOpenDetails(selected) }
+                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                        .testTag("map_search_more_btn"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
-                            .background(if (state.alongRoute) SayGreen else SayAccent),
+                            .background(accentColor),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             "#${selIdx + 1}",
                             color = Color.White,
-                            fontSize = 14.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Black
                         )
                     }
@@ -797,222 +912,122 @@ fun MapSearchBottomDeck(
                         Text(
                             text = "${selected.icon} ${selected.name}",
                             color = if (hc.isDark) Color.White else Color(0xFF0F172A),
-                            fontSize = 16.sp,
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.Black,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val metaLine = buildList {
+                        val infoLine = buildList {
                             if (state.alongRoute && selected.detourMinutes != null) {
-                                add("🛣️ +${selected.detourMinutes} د على طريقك")
-                            }
-                            if (selected.sub.isNotBlank()) add(selected.sub)
-                            if (selected.dist != null) {
+                                add("+${selected.detourMinutes} د")
+                            } else if (selected.dist != null) {
                                 val distTxt = GeoMath.fmtDist(selected.dist)
-                                add(if (!state.alongRoute && etaMinutes != null) "$distTxt • ~$etaMinutes د" else distTxt)
+                                add(if (etaMinutes != null) "$distTxt • ~$etaMinutes د" else distTxt)
                             }
+                            if (selected.communityRating != null) {
+                                add("⭐ ${"%.1f".format(Locale.US, selected.communityRating)}")
+                            } else if (selected.popularityPct > 0) {
+                                add("🔥 ${selected.popularityPct}%")
+                            }
+                            add("اضغط للتفاصيل")
                         }.joinToString(" • ")
-                        if (metaLine.isNotBlank()) {
-                            Text(
-                                text = metaLine,
-                                color = if (state.alongRoute) SayGreen else (if (hc.isDark) SayTextSecondary else Color(0xFF475569)),
-                                fontSize = 12.sp,
-                                fontWeight = if (state.alongRoute) FontWeight.Bold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val uri = Uri.parse(
-                                "geo:${selected.lat},${selected.lng}?q=${Uri.encode("${selected.name} ${selected.address}")}"
-                            )
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        border = BorderStroke(1.dp, if (hc.isDark) Color.White.copy(alpha = 0.22f) else Color(0xFFCBD5E1)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("map_search_google_reviews_btn")
-                    ) {
-                        Icon(
-                            Icons.Filled.Star,
-                            contentDescription = "تقييمات قوقل",
-                            tint = Color(0xFFF59E0B),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
                         Text(
-                            "قوقل",
-                            color = if (hc.isDark) Color.White else Color(0xFF0F172A),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            text = infoLine,
+                            color = if (state.alongRoute) SayGreen else (if (hc.isDark) SayTextSecondary else Color(0xFF475569)),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                // Live Popularity / Demand Meter, Venue Metadata & Community Ratings
-                PlaceInsightsSection(
-                    place = selected,
-                    recommended = isRecommended,
-                    enriching = state.enrichingSelected,
-                    darkCard = hc.isDark,
-                    reviews = reviews,
-                    reviewsLoading = reviewsLoading,
-                    onToggleRecommend = { onToggleRecommend(selected) },
-                    onSubmitReview = if (onSubmitReview != null) {
-                        { rating, rec, note -> onSubmitReview(selected, rating, rec, note) }
-                    } else null
-                )
-
-                // Primary Actions Row (all 48.dp touch targets)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (state.alongRoute && onAddRouteStop != null) {
-                        Button(
-                            onClick = { onAddRouteStop(selected) },
-                            colors = ButtonDefaults.buttonColors(containerColor = SayGreen),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1.45f)
-                                .height(48.dp)
-                                .testTag("map_search_add_stop_btn")
-                        ) {
-                            Icon(Icons.Filled.AddLocationAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
-                            Spacer(Modifier.width(6.dp))
-                            val detourTxt = selected.detourMinutes?.let { " (+$it د)" } ?: ""
-                            Text("إضافة كمحطة$detourTxt", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Black)
-                        }
-                        OutlinedButton(
-                            onClick = { onStartNav(selected) },
-                            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f)),
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("map_search_nav_btn")
-                        ) {
-                            Icon(Icons.Filled.Directions, contentDescription = "انطلق مباشرة", tint = SayAccent, modifier = Modifier.size(18.dp))
-                        }
-                    } else {
-                        Button(
-                            onClick = { onStartNav(selected) },
-                            colors = ButtonDefaults.buttonColors(containerColor = SayGreen),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1.35f)
-                                .height(48.dp)
-                                .testTag("map_search_nav_btn")
-                        ) {
-                            Icon(Icons.Filled.Directions, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("انطلق للمكان", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { onSavePin(selected) },
-                        border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f)),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                // Compact Primary Go / Add-Stop CTA (48dp height)
+                if (state.alongRoute && onAddRouteStop != null) {
+                    Button(
+                        onClick = { onAddRouteStop(selected) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SayGreen),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier
                             .height(48.dp)
-                            .testTag("map_search_save_btn")
+                            .testTag("map_search_add_stop_btn")
                     ) {
-                        Icon(Icons.Filled.BookmarkAdd, contentDescription = "حفظ", tint = SayAccent, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Filled.AddLocationAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("محطة", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
                     }
-                    OutlinedButton(
-                        onClick = { onOpenDetails(selected) },
-                        border = BorderStroke(1.dp, if (hc.isDark) Color.White.copy(alpha = 0.25f) else Color(0xFFCBD5E1)),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
+                } else {
+                    Button(
+                        onClick = { onStartNav(selected) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SayGreen),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
                         modifier = Modifier
                             .height(48.dp)
-                            .testTag("map_search_more_btn")
+                            .testTag("map_search_nav_btn")
                     ) {
-                        Text(
-                            "المزيد",
-                            color = if (hc.isDark) Color.White else Color(0xFF0F172A),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Icon(Icons.Filled.Directions, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("انطلق", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
                     }
                 }
             }
         }
 
-        // 2. Horizontal Quick Picker Strip for ALL options on the map
+        // 2. Slim Horizontal Quick Picker Strip for ALL options on the map
         if (state.results.size > 1) {
             LazyRow(
                 state = listState,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 itemsIndexed(state.results) { idx, place ->
                     val isSel = idx == selIdx
-                    val selBg = if (state.alongRoute) SayGreen else SayAccent
                     Surface(
                         onClick = { onSelectIndex(idx) },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isSel) selBg else hc.surface,
-                        border = BorderStroke(1.dp, if (isSel) Color.White.copy(alpha = 0.6f) else hc.border),
-                        shadowElevation = if (isSel) 6.dp else 3.dp,
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isSel) accentColor else hc.surface,
+                        border = BorderStroke(1.dp, if (isSel) Color.White.copy(alpha = 0.65f) else hc.border),
+                        shadowElevation = if (isSel) 5.dp else 2.dp,
                         modifier = Modifier
-                            .widthIn(min = 142.dp, max = 215.dp)
-                            .heightIn(min = 52.dp)
+                            .widthIn(min = 112.dp, max = 185.dp)
+                            .minimumInteractiveComponentSize()
                             .testTag("map_search_chip_$idx")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSel) Color.White.copy(alpha = 0.24f) else selBg.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    "${idx + 1}",
-                                    color = if (isSel) Color.White else selBg,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Black
-                                )
+                            Text(
+                                "#${idx + 1}",
+                                color = if (isSel) Color.White else accentColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Text(
+                                text = place.name,
+                                color = if (isSel) Color.White else hc.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            val tag = if (state.alongRoute && place.detourMinutes != null) {
+                                "+${place.detourMinutes}د"
+                            } else {
+                                place.dist?.let { GeoMath.fmtDist(it) }
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+                            if (!tag.isNullOrBlank()) {
                                 Text(
-                                    text = place.name,
-                                    color = if (isSel) Color.White else hc.textPrimary,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = tag,
+                                    color = if (isSel) Color.White.copy(alpha = 0.9f) else hc.textSecondary,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1
                                 )
-                                val subParts = buildList {
-                                    if (state.alongRoute && place.detourMinutes != null) {
-                                        add("+${place.detourMinutes} د")
-                                    } else {
-                                        place.dist?.let { add(GeoMath.fmtDist(it)) }
-                                    }
-                                    if (place.communityRating != null) {
-                                        add("⭐ ${"%.1f".format(Locale.US, place.communityRating)}")
-                                    } else if (place.popularityPct > 0) {
-                                        add("🔥 ${place.popularityPct}%")
-                                    }
-                                }.joinToString(" • ")
-                                if (subParts.isNotBlank()) {
-                                    Text(
-                                        text = subParts,
-                                        color = if (isSel) Color.White.copy(alpha = 0.88f) else hc.textSecondary,
-                                        fontSize = 11.sp,
-                                        maxLines = 1
-                                    )
-                                }
                             }
                         }
                     }
