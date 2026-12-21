@@ -1031,6 +1031,88 @@ object MapBitmaps {
         return bmp
     }
 
+    /**
+     * Renders a crisp, high-contrast numbered teardrop search pin for plotting all nearby/search
+     * results simultaneously on the map. Selected pins get an elevated glow ring and bolder scale.
+     */
+    fun renderSearchPin(catId: String, selected: Boolean, rank: Int): Bitmap {
+        val w = if (selected) 108 else 86
+        val h = if (selected) 126 else 100
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val cx = w / 2f
+        val cy = if (selected) 46f else 38f
+        val r = if (selected) 34f else 26f
+        val tipY = if (selected) 114f else 90f
+
+        val baseColor = when (catId) {
+            "cafe" -> 0xFFB45309.toInt()       // Rich espresso amber
+            "restaurant" -> 0xFFEA580C.toInt() // Vibrant coral orange
+            "fuel" -> 0xFF059669.toInt()       // Emerald green
+            "mosque" -> 0xFF0D9488.toInt()     // Deep teal
+            "pharmacy", "hospital" -> 0xFFDC2626.toInt() // Medical crimson
+            "mall", "market" -> 0xFF4F46E5.toInt() // Indigo
+            "atm" -> 0xFF0284C7.toInt()        // Sky blue
+            "hotel" -> 0xFF7C3AED.toInt()      // Royal violet
+            "landmark" -> 0xFFD97706.toInt()   // Golden ochre
+            else -> 0xFF2563EB.toInt()         // Cobalt blue
+        }
+        val fillColor = if (selected) 0xFF0F172A.toInt() else baseColor
+        val ringColor = if (selected) baseColor else 0xFFFFFFFF.toInt()
+
+        // Ground shadow ellipse at tip
+        c.drawOval(
+            RectF(cx - r * 0.65f, tipY - 6f, cx + r * 0.65f, tipY + 7f),
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x44000000 }
+        )
+
+        // Elevated halo glow for selected pin
+        if (selected) {
+            c.drawCircle(cx, cy, r + 11f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = (baseColor and 0x00FFFFFF) or 0x44000000
+            })
+        }
+
+        // Teardrop silhouette
+        val pinPath = Path().apply {
+            addCircle(cx, cy, r, Path.Direction.CW)
+            moveTo(cx - r * 0.72f, cy + r * 0.52f)
+            lineTo(cx, tipY)
+            lineTo(cx + r * 0.72f, cy + r * 0.52f)
+            close()
+        }
+        c.drawPath(pinPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = fillColor
+        })
+        c.drawPath(pinPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = if (selected) 6f else 4.2f
+            strokeJoin = Paint.Join.ROUND
+            color = ringColor
+        })
+
+        // Inner circular accent disc when selected
+        if (selected) {
+            c.drawCircle(cx, cy, r - 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = baseColor
+            })
+        }
+
+        // Crisp rank number inside pin
+        val label = if (rank in 1..99) "$rank" else "•"
+        val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFFFFFFF.toInt()
+            textAlign = Paint.Align.CENTER
+            textSize = if (selected) 34f else 27f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val fm = txtPaint.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) / 2f
+        c.drawText(label, cx, baseline, txtPaint)
+        return bmp
+    }
+
     fun generateQr(data: String, size: Int = 512): Bitmap {
         val hints = mapOf(EncodeHintType.MARGIN to 1, EncodeHintType.CHARACTER_SET to "UTF-8")
         val matrix = QRCodeWriter().encode(data, BarcodeFormat.QR_CODE, size, size, hints)

@@ -179,6 +179,20 @@ data class ConvoyUiState(
     val error: String? = null
 )
 
+enum class SearchSortMode { NEAREST, POPULAR }
+
+data class SearchMapUiState(
+    val active: Boolean = false,
+    val loading: Boolean = false,
+    val query: String = "",
+    val category: NearbyCat? = null,
+    val results: List<Place> = emptyList(),
+    val selectedIndex: Int = 0,
+    val sortMode: SearchSortMode = SearchSortMode.NEAREST,
+    val error: String? = null,
+    val enrichingSelected: Boolean = false
+)
+
 class SayaratiViewModel(
     application: Application,
     private val fsRepo: SayaratiFirestoreRepository,
@@ -233,6 +247,15 @@ class SayaratiViewModel(
 
     private val _convoy = MutableStateFlow(ConvoyUiState())
     val convoy: StateFlow<ConvoyUiState> = _convoy.asStateFlow()
+
+    private val _searchMap = MutableStateFlow(SearchMapUiState())
+    val searchMap: StateFlow<SearchMapUiState> = _searchMap.asStateFlow()
+
+    private val _recommendedPlaces = MutableStateFlow<Set<String>>(emptySet())
+    val recommendedPlaces: StateFlow<Set<String>> = _recommendedPlaces.asStateFlow()
+
+    private var mapSearchJob: Job? = null
+    private var enrichPlaceJob: Job? = null
 
     private val _incomingPlace = MutableStateFlow<Place?>(null)
     val incomingPlace: StateFlow<Place?> = _incomingPlace.asStateFlow()
@@ -2396,6 +2419,27 @@ class SayaratiViewModel(
         val zoom = mapController.camera.value.zoom
         val cfg = MapStyleEngine.config.value
 
+        // Check if user tapped directly on one of the active Map Search Result pins
+        val srch = _searchMap.value
+        if (srch.active && srch.results.isNotEmpty()) {
+            val tapRadiusM = when {
+                zoom >= 16.0 -> 38.0
+                zoom >= 14.0 -> 95.0
+                zoom >= 12.0 -> 260.0
+                else -> 650.0
+            }
+            val hitIdx = srch.results
+                .mapIndexed { idx, p -> idx to GeoMath.meters(lat, lng, p.lat, p.lng) }
+                .filter { it.second <= tapRadiusM }
+                .minByOrNull { it.second }
+                ?.first
+            if (hitIdx != null) {
+                clearIdentify()
+                selectSearchResult(hitIdx, zoomToPin = false)
+                return
+            }
+        }
+
         // Check if user tapped directly on a Road Hazard marker
         if (cfg.has("hazards") && _roadHazards.value.isNotEmpty()) {
             val tapRadiusM = when {
@@ -2529,7 +2573,171 @@ class SayaratiViewModel(
         return String.format(Locale.US, "%d:%02d %s", h12, m, suffix)
     }
 
+    // ---- Map-First Fast Search & Interactive Place Insights ----
+
+    private fun placeRecKey(p: Place): String =
+        "${p.name}|${"%.4f".format(Locale.US, p.lat)}|${"%.4f".format(Locale.US, p.lng)}"
+
+    fun togglePlaceRecommendation(place: Place) {
+        val k = placeRecKey(place)
+        val cur = _recommendedPlaces.value
+        if (k in cur) {
+            _recommendedPlaces.value = cur - k
+            emitToast("تم إلغاء الترشيح")
+        } else {
+            _recommendedPlaces.value = cur + k
+            emitToast("👍 تم إضافة ترشيحك لـ «${place.name}»")
+        }
+    }
+
+    private fun sortSearchPlaces(places: List<Place>, mode: SearchSortMode): List<Place> = when (mode) {
+        SearchSortMode.NEAREST -> places.sortedBy { it.dist ?: Double.POSITIVE_INFINITY }
+        SearchSortMode.POPULAR -> places.sortedWith(
+            compareByDescending<Place> { it.popularityPct }
+                .thenBy { it.dist ?: Double.POSITIVE_INFINITY }
+        )
+    }
+
+    fun searchNearbyOnMap(cat: NearbyCat) {
+        mapSearchJob?.cancel()
+        enrichPlaceJob?.cancel()
+        clearIdentify()
+        pauseFollow()
+        val origin = currentUserOrigin() ?: (mapController.camera.value.lat to mapController.camera.value.lng)
+        val sortMode = _searchMap.value.sortMode
+        _searchMap.value = SearchMapUiState(
+            active = true,
+            loading = true,
+            category = cat,
+            sortMode = sortMode
+        )
+        mapController.updateSearchResults(emptyList())
+        mapSearchJob = viewModelScope.launch {
+            runCatching {
+                GeoAndRouting.findNearby(cat, origin.first, origin.second)
+            }.onSuccess { found ->
+                if (found.isEmpty()) {
+                    _searchMap.value = _searchMap.value.copy(
+                        loading = false,
+                        results = emptyList(),
+                        error = "ما لقينا ${cat.label} قريب في هذي المنطقة"
+                    )
+                } else {
+                    val sorted = sortSearchPlaces(found, sortMode)
+                    _searchMap.value = _searchMap.value.copy(
+                        loading = false,
+                        results = sorted,
+                        selectedIndex = 0,
+                        error = null
+                    )
+                    mapController.updateSearchResults(sorted, 0)
+                    mapController.fitSearchResults(origin, sorted)
+                }
+            }.onFailure {
+                _searchMap.value = _searchMap.value.copy(
+                    loading = false,
+                    results = emptyList(),
+                    error = "خوادم الخرائط مشغولة حالياً — أعد المحاولة بعد لحظة"
+                )
+            }
+        }
+    }
+
+    fun showPlacesOnMap(
+        query: String,
+        places: List<Place>,
+        selectedIndex: Int = 0,
+        category: NearbyCat? = null
+    ) {
+        mapSearchJob?.cancel()
+        enrichPlaceJob?.cancel()
+        clearIdentify()
+        pauseFollow()
+        if (places.isEmpty()) return
+        val origin = currentUserOrigin()
+        val safeIdx = selectedIndex.coerceIn(0, places.lastIndex)
+        _searchMap.value = SearchMapUiState(
+            active = true,
+            loading = false,
+            query = query,
+            category = category,
+            results = places,
+            selectedIndex = safeIdx,
+            sortMode = SearchSortMode.NEAREST,
+            error = null
+        )
+        mapController.updateSearchResults(places, safeIdx)
+        if (places.size == 1) {
+            mapController.goTo(places[0].lat, places[0].lng, 15.8)
+        } else {
+            mapController.fitSearchResults(origin, places)
+        }
+        enrichSelectedSearchPlace(safeIdx)
+    }
+
+    fun selectSearchResult(index: Int, zoomToPin: Boolean = true) {
+        val cur = _searchMap.value
+        if (index !in cur.results.indices) return
+        val target = cur.results[index]
+        _searchMap.value = cur.copy(selectedIndex = index)
+        mapController.updateSearchResults(cur.results, index)
+        if (zoomToPin) {
+            val z = maxOf(15.2, mapController.camera.value.zoom.coerceAtMost(16.8))
+            mapController.goTo(target.lat, target.lng, z)
+        }
+        enrichSelectedSearchPlace(index)
+    }
+
+    fun toggleSearchSort() {
+        val cur = _searchMap.value
+        if (cur.results.size < 2) return
+        val nextMode = if (cur.sortMode == SearchSortMode.NEAREST) SearchSortMode.POPULAR else SearchSortMode.NEAREST
+        val sorted = sortSearchPlaces(cur.results, nextMode)
+        _searchMap.value = cur.copy(
+            sortMode = nextMode,
+            results = sorted,
+            selectedIndex = 0
+        )
+        mapController.updateSearchResults(sorted, 0)
+        sorted.firstOrNull()?.let { first ->
+            mapController.goTo(first.lat, first.lng, maxOf(15.0, mapController.camera.value.zoom.coerceAtMost(16.5)))
+        }
+        enrichSelectedSearchPlace(0)
+    }
+
+    fun clearMapSearch() {
+        mapSearchJob?.cancel()
+        enrichPlaceJob?.cancel()
+        _searchMap.value = SearchMapUiState()
+        mapController.updateSearchResults(emptyList())
+    }
+
+    private fun enrichSelectedSearchPlace(index: Int) {
+        enrichPlaceJob?.cancel()
+        val cur = _searchMap.value
+        val place = cur.results.getOrNull(index) ?: return
+        if (place.openingHours.isNotBlank() && place.features.isNotEmpty()) return
+        val origin = currentUserOrigin()
+        _searchMap.value = cur.copy(enrichingSelected = true)
+        enrichPlaceJob = viewModelScope.launch {
+            val enriched = runCatching {
+                GeoAndRouting.enrichPlace(place, origin?.first, origin?.second)
+            }.getOrDefault(place)
+            val latest = _searchMap.value
+            if (latest.active && index in latest.results.indices &&
+                latest.results[index].lat == place.lat && latest.results[index].lng == place.lng
+            ) {
+                val updated = latest.results.toMutableList()
+                updated[index] = enriched
+                _searchMap.value = latest.copy(results = updated, enrichingSelected = false)
+            } else {
+                _searchMap.value = latest.copy(enrichingSelected = false)
+            }
+        }
+    }
+
     fun startNavigation(lat: Double, lng: Double, name: String) {
+        clearMapSearch()
         val origin = currentUserOrigin()
         if (origin == null) {
             emitToast("ننتظر إشارة الـ GPS عشان نبدأ الملاحة")

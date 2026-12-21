@@ -48,6 +48,7 @@ import com.example.sayarati.model.IdentifyHit
 import com.example.sayarati.model.MajorPoi
 import com.example.sayarati.model.NamedPlace
 import com.example.sayarati.model.Pin
+import com.example.sayarati.model.Place
 import com.example.sayarati.model.Pt
 import com.example.sayarati.model.RoadHazard
 import com.example.sayarati.model.Tower
@@ -155,9 +156,12 @@ class SayMapController {
     private var cachedConvoyPins: List<ConvoyMapPin> = emptyList()
     private var cachedHazards: List<RoadHazard> = emptyList()
     private var cachedHazardConvoyCode: String = ""
+    private var cachedSearchResults: List<Place> = emptyList()
+    private var cachedSearchSelectedIdx: Int = -1
     private val addedPinImages = mutableSetOf<String>()
     private val addedTowerImages = mutableSetOf<String>()
     private val addedHazardImages = mutableSetOf<String>()
+    private val addedSearchImages = mutableSetOf<String>()
 
     // 60 FPS smooth marker animators (prevents choppy jumping during navigation)
     private var carAnimator: ValueAnimator? = null
@@ -206,6 +210,7 @@ class SayMapController {
         addedPinImages.clear()
         addedTowerImages.clear()
         addedHazardImages.clear()
+        addedSearchImages.clear()
         ensureBaseSourcesAndLayers(s)
         if (altRoutePts.isNotEmpty()) updateAlternativeRoutes(altRoutePts)
         routePts?.let { updateRoute(it) }
@@ -225,6 +230,9 @@ class SayMapController {
         if (cachedHazards.isNotEmpty()) {
             updateHazards(cachedHazards, cachedHazardConvoyCode)
         }
+        if (cachedSearchResults.isNotEmpty()) {
+            updateSearchResults(cachedSearchResults, cachedSearchSelectedIdx)
+        }
         refreshCarProjection(AppPrefs.carIcon.value)
         refreshUserProjection()
     }
@@ -242,6 +250,7 @@ class SayMapController {
         addedPinImages.clear()
         addedTowerImages.clear()
         addedHazardImages.clear()
+        addedSearchImages.clear()
     }
 
     private fun emptyFc(): String = """{"type":"FeatureCollection","features":[]}"""
@@ -602,6 +611,29 @@ class SayMapController {
                     PropertyFactory.circleColor("#EF4444"),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
                     PropertyFactory.circleStrokeWidth(3f)
+                )
+            )
+        }
+        // 8a. Interactive Search & Nearby Results Pins ("نتائج البحث على الخريطة")
+        if (s.getSource("say-search-src") == null) {
+            s.addSource(GeoJsonSource("say-search-src", emptyFc()))
+            s.addLayer(
+                SymbolLayer("say-search-layer", "say-search-src").withProperties(
+                    PropertyFactory.iconImage(Expression.get("img")),
+                    PropertyFactory.iconSize(Expression.get("scale")),
+                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
+                    PropertyFactory.textField(Expression.get("name")),
+                    PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                    PropertyFactory.textSize(Expression.get("txtSize")),
+                    PropertyFactory.textColor(Expression.get("txtColor")),
+                    PropertyFactory.textHaloColor("#FFFFFF"),
+                    PropertyFactory.textHaloWidth(2.4f),
+                    PropertyFactory.textOffset(arrayOf(0f, 0.35f)),
+                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textMaxWidth(9.5f),
+                    PropertyFactory.textOptional(true)
                 )
             )
         }
@@ -1069,6 +1101,61 @@ class SayMapController {
             feats.put(pointFeature(p.lat, p.lng, JSONObject().put("img", imgKey).put("name", sanitizeMapLabel(p.name))))
         }
         setGeoJson("say-pins-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
+    }
+
+    fun updateSearchResults(places: List<Place>, selectedIndex: Int = -1) {
+        cachedSearchResults = places
+        cachedSearchSelectedIdx = selectedIndex
+        val s = style ?: return
+        if (places.isEmpty()) {
+            setGeoJson("say-search-src", emptyFc())
+            return
+        }
+        val feats = JSONArray()
+        // Render unselected pins first so the selected pin draws cleanly on top
+        val order = places.indices.sortedBy { if (it == selectedIndex) 1 else 0 }
+        for (idx in order) {
+            val p = places[idx]
+            val isSel = idx == selectedIndex
+            val rank = idx + 1
+            val catKey = p.categoryId.ifBlank { "default" }
+            val imgKey = "srch-$catKey-$rank-${if (isSel) 1 else 0}"
+            if (addedSearchImages.add(imgKey)) {
+                runCatching { s.addImage(imgKey, MapBitmaps.renderSearchPin(catKey, isSel, rank)) }
+            }
+            val cleanName = sanitizeMapLabel(p.name)
+            val shortLabel = if (cleanName.length > 22) cleanName.take(21) + "…" else cleanName
+            feats.put(
+                pointFeature(
+                    p.lat,
+                    p.lng,
+                    JSONObject()
+                        .put("idx", idx)
+                        .put("img", imgKey)
+                        .put("name", shortLabel)
+                        .put("scale", if (isSel) 0.72 else 0.56)
+                        .put("txtSize", if (isSel) 14.0 else 12.0)
+                        .put("txtColor", if (isSel) "#0F172A" else "#1E293B")
+                )
+            )
+        }
+        setGeoJson("say-search-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
+    }
+
+    fun fitSearchResults(origin: Pair<Double, Double>?, places: List<Place>) {
+        val m = map ?: return
+        if (places.isEmpty()) return
+        if (places.size == 1) {
+            m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(places[0].lat, places[0].lng), 15.5))
+            return
+        }
+        runCatching {
+            val builder = LatLngBounds.Builder()
+            origin?.let { builder.include(LatLng(it.first, it.second)) }
+            // Frame the closest 8 results so the user immediately sees nearby options cleanly without zooming out too far
+            places.take(8).forEach { builder.include(LatLng(it.lat, it.lng)) }
+            m.animateCamera(CameraUpdateFactory.newLatLngBounds(builder.build(), 90, 180, 90, 360))
+        }
     }
 
     fun updateHazards(hazards: List<RoadHazard>, activeConvoyCode: String = "") {

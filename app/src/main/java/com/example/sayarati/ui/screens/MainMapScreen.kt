@@ -137,6 +137,9 @@ import com.example.sayarati.ui.components.IdentifyBubbleCard
 import com.example.sayarati.ui.components.LocalHudDark
 import com.example.sayarati.ui.components.LocalMapDark
 import com.example.sayarati.ui.components.ActiveHazardAlertBanner
+import androidx.activity.compose.BackHandler
+import com.example.sayarati.ui.components.MapSearchBottomDeck
+import com.example.sayarati.ui.components.MapSearchTopStrip
 import com.example.sayarati.ui.components.ProNavBanner
 import com.example.sayarati.ui.components.QuickHazardDropBar
 import com.example.sayarati.ui.components.QuickHazardFloatingButton
@@ -228,8 +231,13 @@ fun MainMapScreen(
     val selectedHazard by vm.selectedHazard.collectAsState()
     val lastHazardType by vm.lastHazardType.collectAsState()
     val updateNotice by AppUpdateMonitor.notice.collectAsState()
+    val searchMap by vm.searchMap.collectAsState()
+    val recommendedPlaces by vm.recommendedPlaces.collectAsState()
 
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
+    BackHandler(enabled = searchMap.active && sheet == ActiveSheet.NONE) {
+        vm.clearMapSearch()
+    }
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
     var desertGuideTarget by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
     var statusExpanded by remember { mutableStateOf(false) }
@@ -824,24 +832,26 @@ fun MainMapScreen(
                 )
             }
 
-            // 3F. Bottom Navigation Bar — freely movable & resizable!
-            val bottomPos = anchorFor("bottom_bar")
-            DraggableHudSlot(
-                slotKey = "bottom_bar",
-                xFrac = bottomPos.xFrac,
-                yFrac = bottomPos.yFrac,
-                scale = bottomPos.scale,
-                containerWidthPx = containerW,
-                containerHeightPx = containerH,
-                editMode = hudEditMode,
-                selected = selectedHudKey == "bottom_bar",
-                onSelect = { selectSlot("bottom_bar") },
-                onDirectCustomize = { directCustomizeSlot("bottom_bar") },
-                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "bottom_bar", x, y) },
-                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "bottom_bar", s) }
-            ) {
-                Box(modifier = Modifier.width(barWidth)) {
-                    SayNavBar(items = navTabs, compact = isCompact, includeNavPadding = false)
+            // 3F. Bottom Navigation Bar — freely movable & resizable! (auto-hides while browsing Search results on map)
+            if (hudEditMode || !searchMap.active) {
+                val bottomPos = anchorFor("bottom_bar")
+                DraggableHudSlot(
+                    slotKey = "bottom_bar",
+                    xFrac = bottomPos.xFrac,
+                    yFrac = bottomPos.yFrac,
+                    scale = bottomPos.scale,
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
+                    editMode = hudEditMode,
+                    selected = selectedHudKey == "bottom_bar",
+                    onSelect = { selectSlot("bottom_bar") },
+                    onDirectCustomize = { directCustomizeSlot("bottom_bar") },
+                    onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "bottom_bar", x, y) },
+                    onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "bottom_bar", s) }
+                ) {
+                    Box(modifier = Modifier.width(barWidth)) {
+                        SayNavBar(items = navTabs, compact = isCompact, includeNavPadding = false)
+                    }
                 }
             }
 
@@ -989,12 +999,58 @@ fun MainMapScreen(
                 }
             }
         }
+
+        // 4A. Map-First Search Explorer Overlay (plots ALL nearest options directly on the map + rich popularity/details deck)
+        AnimatedVisibility(
+            visible = searchMap.active && !hudEditMode && !nav.active && !nav.previewMode,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 8.dp)
+                .zIndex(24f)
+        ) {
+            MapSearchTopStrip(
+                state = searchMap,
+                onPickCategory = { cat -> vm.searchNearbyOnMap(cat) },
+                onOpenSearchInput = { sheet = ActiveSheet.SEARCH },
+                onToggleSort = { vm.toggleSearchSort() },
+                onClose = { vm.clearMapSearch() }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = searchMap.active && searchMap.results.isNotEmpty() && !hudEditMode && !nav.active && !nav.previewMode,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 10.dp)
+                .zIndex(24f)
+        ) {
+            MapSearchBottomDeck(
+                state = searchMap,
+                recommendedIds = recommendedPlaces,
+                onSelectIndex = { idx -> vm.selectSearchResult(idx, zoomToPin = true) },
+                onStartNav = { p -> vm.startNavigation(p.lat, p.lng, p.name) },
+                onOpenDetails = { p ->
+                    selectedPlace = p
+                    sheet = ActiveSheet.PLACE
+                },
+                onSavePin = { p ->
+                    pinDraft = Triple(p.lat, p.lng, p.name)
+                },
+                onToggleRecommend = { p -> vm.togglePlaceRecommendation(p) }
+            )
+        }
         } // end CompositionLocalProvider(LocalHudDark, LocalMapDark)
 
         // 4B. Compact Home-Screen App Update Notification Pill (appears only when a newer version is ready to download)
         val activeUpdate = updateNotice
         AnimatedVisibility(
-            visible = activeUpdate != null && !hudEditMode && !nav.active && !nav.previewMode,
+            visible = activeUpdate != null && !hudEditMode && !nav.active && !nav.previewMode && !searchMap.active,
             enter = fadeIn() + slideInVertically { -it / 2 },
             exit = fadeOut() + slideOutVertically { -it / 2 },
             modifier = Modifier
@@ -1179,18 +1235,26 @@ fun MainMapScreen(
                 ActiveSheet.SEARCH -> SearchSheetContent(
                     vm = vm,
                     onPlaceSelected = { p ->
-                        vm.pauseFollow()
-                        vm.mapController.updatePicked(p.lat, p.lng)
-                        vm.mapController.goTo(p.lat, p.lng, 15.0)
-                        selectedPlace = p
-                        sheet = ActiveSheet.PLACE
+                        sheet = ActiveSheet.NONE
+                        vm.showPlacesOnMap(p.name, listOf(p), selectedIndex = 0)
+                    },
+                    onShowAllOnMap = { q, places, selIdx ->
+                        sheet = ActiveSheet.NONE
+                        vm.showPlacesOnMap(q, places, selectedIndex = selIdx)
+                    },
+                    onPickCategoryOnMap = { cat ->
+                        sheet = ActiveSheet.NONE
+                        vm.searchNearbyOnMap(cat)
                     }
                 )
                 ActiveSheet.PLACE -> selectedPlace?.let { p ->
+                    val recKey = "${p.name}|${"%.4f".format(Locale.US, p.lat)}|${"%.4f".format(Locale.US, p.lng)}"
                     PlaceSheetContent(
                         place = p,
                         userOrigin = vm.currentUserOrigin(),
                         hits = if (identify.lat == p.lat && identify.lng == p.lng) identify.hits else emptyList(),
+                        recommended = recKey in recommendedPlaces,
+                        onToggleRecommend = { vm.togglePlaceRecommendation(p) },
                         onStartNav = {
                             sheet = ActiveSheet.NONE
                             vm.startNavigation(p.lat, p.lng, p.name)

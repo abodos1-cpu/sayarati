@@ -158,7 +158,20 @@ data class Place(
     val lat: Double,
     val lng: Double,
     val dist: Double? = null,
-    val icon: String = "📍"
+    val icon: String = "📍",
+    val categoryId: String = "",
+    val categoryLabel: String = "",
+    val brand: String = "",
+    val cuisine: String = "",
+    val openingHours: String = "",
+    val phone: String = "",
+    val website: String = "",
+    val address: String = "",
+    val features: List<String> = emptyList(),
+    val popularityPct: Int = 0,
+    val popularityLabel: String = "",
+    val peakStatus: String = "",
+    val osmId: String = ""
 )
 
 data class NearbyCat(

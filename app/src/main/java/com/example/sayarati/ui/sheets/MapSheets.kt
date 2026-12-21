@@ -95,6 +95,7 @@ import com.example.sayarati.model.IdentifyHit
 import com.example.sayarati.model.NearbyCat
 import com.example.sayarati.model.Place
 import com.example.sayarati.model.kNearbyCats
+import com.example.sayarati.ui.components.PlaceInsightsSection
 import com.example.sayarati.ui.map.SavedOfflineRegion
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBlue
@@ -693,38 +694,43 @@ private fun AddCustomMapDialog(onDismiss: () -> Unit, onAdd: (String, String) ->
 @Composable
 fun SearchSheetContent(
     vm: SayaratiViewModel,
-    onPlaceSelected: (Place) -> Unit
+    onPlaceSelected: (Place) -> Unit,
+    onShowAllOnMap: (query: String, places: List<Place>, selectedIndex: Int) -> Unit,
+    onPickCategoryOnMap: (NearbyCat) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
-    var activeCat by remember { mutableStateOf<NearbyCat?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(query) {
         val q = query.trim()
         if (q.length < 2) {
-            if (activeCat == null) results = emptyList()
+            results = emptyList()
+            errorMsg = null
             return@LaunchedEffect
         }
-        activeCat = null
-        delay(450L)
+        delay(340L)
         loading = true
         errorMsg = null
-        val origin = vm.currentUserOrigin()
+        val origin = vm.currentUserOrigin() ?: (vm.mapController.camera.value.lat to vm.mapController.camera.value.lng)
         // Support pasting WhatsApp / Google Maps links or raw coordinates directly into Search!
         val linkPlace = LocationLinkParser.parseTextOrUrl(q)
         if (linkPlace != null) {
-            val d = origin?.let { GeoMath.meters(it.first, it.second, linkPlace.lat, linkPlace.lng) }
+            val d = GeoMath.meters(origin.first, origin.second, linkPlace.lat, linkPlace.lng)
             results = listOf(linkPlace.copy(icon = "🔗", dist = d))
             loading = false
             return@LaunchedEffect
         }
-        val found = GeoAndRouting.search(q, origin?.first, origin?.second)
-        results = found
+        val found = runCatching { GeoAndRouting.search(q, origin.first, origin.second) }.getOrNull()
         loading = false
-        if (found.isEmpty()) errorMsg = "ما لقينا نتائج لـ «$q»"
+        if (found == null) {
+            results = emptyList()
+            errorMsg = "خوادم البحث مشغولة حالياً — جرب مرة ثانية"
+        } else {
+            results = found
+            if (found.isEmpty()) errorMsg = "ما لقينا نتائج لـ «$q»"
+        }
     }
 
     Column(
@@ -732,15 +738,20 @@ fun SearchSheetContent(
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .heightIn(min = 320.dp, max = 560.dp),
+            .heightIn(min = 340.dp, max = 580.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("البحث والأماكن القريبة", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        Text("البحث والأقرب على الخريطة", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
+        Text(
+            "اختر أي تصنيف لعرض جميع الخيارات القريبة مباشرة على الخريطة مع نسبة الإقبال",
+            color = SayMuted,
+            fontSize = 12.sp
+        )
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
             singleLine = true,
-            placeholder = { Text("ابحث عن مكان، فيضة، أو الصق رابط واتساب/إحداثية…") },
+            placeholder = { Text("ابحث عن مطعم، كوفي، فيضة، أو الصق رابط…") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = if (query.isNotEmpty()) {
                 {
@@ -752,7 +763,7 @@ fun SearchSheetContent(
             modifier = Modifier.fillMaxWidth().testTag("search_input")
         )
 
-        // 11 Nearby categories
+        // 11 Instant Map-First Nearby Categories
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -761,53 +772,62 @@ fun SearchSheetContent(
         ) {
             kNearbyCats.forEach { cat ->
                 FilterChip(
-                    selected = activeCat?.id == cat.id,
-                    onClick = {
-                        activeCat = cat
-                        query = ""
-                        scope.launch {
-                            loading = true
-                            errorMsg = null
-                            val origin = vm.currentUserOrigin()
-                            if (origin == null) {
-                                errorMsg = "ننتظر موقعك لتحديد الأقرب"
-                                loading = false
-                                return@launch
-                            }
-                            runCatching {
-                                GeoAndRouting.findNearby(cat, origin.first, origin.second)
-                            }.onSuccess {
-                                results = it
-                                if (it.isEmpty()) errorMsg = "ما لقينا ${cat.label} قريب خلال 30 كم"
-                            }.onFailure {
-                                errorMsg = "تعذّر البحث — تأكد من النت"
-                            }
-                            loading = false
-                        }
-                    },
-                    label = { Text("${cat.icon} ${cat.label}", fontSize = 13.sp) },
+                    selected = false,
+                    onClick = { onPickCategoryOnMap(cat) },
+                    label = { Text("${cat.icon} ${cat.label}", fontSize = 13.sp, fontWeight = FontWeight.Bold) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = SayAccent,
-                        selectedLabelColor = Color.White
-                    )
+                        containerColor = SayTileBg,
+                        labelColor = Color.White
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("search_cat_${cat.id}")
                 )
             }
         }
 
         if (loading) {
-            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = SayAccent)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(color = SayAccent, modifier = Modifier.size(24.dp), strokeWidth = 2.6.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("جاري البحث السريع حولك…", color = SayTextSecondary, fontSize = 14.sp)
             }
         } else if (errorMsg != null) {
             Text(errorMsg!!, color = SayTextSecondary, fontSize = 14.sp, modifier = Modifier.padding(12.dp))
-        } else {
+        } else if (results.isNotEmpty()) {
+            // Instant "Show ALL options on the map" primary CTA
+            Button(
+                onClick = { onShowAllOnMap(query.trim(), results, 0) },
+                colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("search_show_all_map_btn")
+            ) {
+                Icon(Icons.Filled.Map, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "عرض جميع الخيارات على الخريطة (${results.size})",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+
             LazyColumn(
                 modifier = Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(results) { p ->
+                items(results.indices.toList()) { idx ->
+                    val p = results[idx]
                     Surface(
-                        onClick = { onPlaceSelected(p) },
+                        onClick = {
+                            if (results.size > 1) {
+                                onShowAllOnMap(query.trim(), results, idx)
+                            } else {
+                                onPlaceSelected(p)
+                            }
+                        },
                         shape = RoundedCornerShape(14.dp),
                         color = SayTileBg
                     ) {
@@ -818,13 +838,30 @@ fun SearchSheetContent(
                             Text(p.icon, fontSize = 22.sp)
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(p.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    p.name,
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 if (p.sub.isNotBlank()) {
                                     Text(p.sub, color = SayMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            if (p.dist != null) {
-                                Text(GeoMath.fmtDist(p.dist), color = SayAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Column(horizontalAlignment = Alignment.End) {
+                                if (p.dist != null) {
+                                    Text(GeoMath.fmtDist(p.dist), color = SayAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (p.popularityPct > 0) {
+                                    Text(
+                                        "🔥 ${p.popularityPct}%",
+                                        color = SayGreen,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -840,18 +877,33 @@ fun PlaceSheetContent(
     place: Place,
     userOrigin: Pair<Double, Double>?,
     hits: List<IdentifyHit>,
+    recommended: Boolean = false,
+    onToggleRecommend: (() -> Unit)? = null,
     onStartNav: () -> Unit,
     onSavePin: () -> Unit,
     onOpenDesertGuide: () -> Unit,
     onCopyCoords: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val coords = "${"%.5f".format(Locale.US, place.lat)}, ${"%.5f".format(Locale.US, place.lng)}"
-    val distText = remember(place, userOrigin) {
+    var detailedPlace by remember(place.lat, place.lng, place.name) { mutableStateOf(place) }
+    var enriching by remember(place.lat, place.lng, place.name) { mutableStateOf(false) }
+
+    LaunchedEffect(place.lat, place.lng, place.name) {
+        if (place.openingHours.isBlank() || place.popularityPct == 0) {
+            enriching = true
+            detailedPlace = runCatching {
+                GeoAndRouting.enrichPlace(place, userOrigin?.first, userOrigin?.second)
+            }.getOrDefault(place)
+            enriching = false
+        }
+    }
+
+    val coords = "${"%.5f".format(Locale.US, detailedPlace.lat)}, ${"%.5f".format(Locale.US, detailedPlace.lng)}"
+    val distText = remember(detailedPlace, userOrigin) {
         if (userOrigin == null) null
         else {
-            val d = GeoMath.meters(userOrigin.first, userOrigin.second, place.lat, place.lng)
-            val b = GeoMath.bearing(userOrigin.first, userOrigin.second, place.lat, place.lng)
+            val d = GeoMath.meters(userOrigin.first, userOrigin.second, detailedPlace.lat, detailedPlace.lng)
+            val b = GeoMath.bearing(userOrigin.first, userOrigin.second, detailedPlace.lat, detailedPlace.lng)
             "${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}"
         }
     }
@@ -864,13 +916,23 @@ fun PlaceSheetContent(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(place.name, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
-        if (place.sub.isNotBlank()) {
-            Text(place.sub, color = SayTextSecondary, fontSize = 14.sp)
+        Text("${detailedPlace.icon} ${detailedPlace.name}", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        if (detailedPlace.sub.isNotBlank()) {
+            Text(detailedPlace.sub, color = SayTextSecondary, fontSize = 14.sp)
         }
         if (distText != null) {
             Text("يبعد عنك: $distText", color = SayAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
+
+        // Rich Venue Details & Live Popularity/Demand Meter
+        PlaceInsightsSection(
+            place = detailedPlace,
+            recommended = recommended,
+            enriching = enriching,
+            darkCard = true,
+            onToggleRecommend = onToggleRecommend
+        )
+
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Text("📍 $coords", color = SayMuted, fontSize = 13.sp)
         }
