@@ -129,6 +129,9 @@ class SayMapController {
     private val _car3DFrame = MutableStateFlow(Car3DFrame())
     val car3DFrame: StateFlow<Car3DFrame> = _car3DFrame.asStateFlow()
 
+    private val _user3DFrame = MutableStateFlow(Car3DFrame())
+    val user3DFrame: StateFlow<Car3DFrame> = _user3DFrame.asStateFlow()
+
     var carLat: Double? = null
         private set
     var carLng: Double? = null
@@ -139,9 +142,13 @@ class SayMapController {
         private set
     var heading: Double = 0.0
         private set
+    var userHeading: Double = 0.0
+        private set
 
     private var prevLat: Double? = null
     private var prevLng: Double? = null
+    private var prevUserLat: Double? = null
+    private var prevUserLng: Double? = null
     private var lastCarColor: String = "#2563EB"
     private var currentCarImageKey: String? = null
     private var routePts: List<Pair<Double, Double>>? = null
@@ -160,6 +167,12 @@ class SayMapController {
     private var animCarHdg: Double = 0.0
     private var animUserLat: Double? = null
     private var animUserLng: Double? = null
+    private var animUserHdg: Double = 0.0
+    private var userUse3DArrow: Boolean = false
+    private var userArrowModelId: String = "arrow"
+    private var userArrowColorInt: Int = 0xFF0EA5E9.toInt()
+    private var userArrowScale: Float = 1.08f
+    private var userArrowShowCone: Boolean = true
     private var lastRenderedTilt: Double = 0.0
     private var lastRenderedBearing: Double = 0.0
     private val linearInterpolator = LinearInterpolator()
@@ -179,9 +192,11 @@ class SayMapController {
                 tilt = pos.tilt
             )
             refreshCarProjection(AppPrefs.carIcon.value)
+            refreshUserProjection()
         }
         m.addOnCameraIdleListener {
             refreshCarProjection(AppPrefs.carIcon.value)
+            refreshUserProjection()
         }
     }
 
@@ -198,7 +213,11 @@ class SayMapController {
         val uLa = userLat
         val uLo = userLng
         if (uLa != null && uLo != null) {
-            setGeoJson("say-user-src", pointFc(uLa, uLo, JSONObject()))
+            if (userUse3DArrow) {
+                setGeoJson("say-user-src", emptyFc())
+            } else {
+                setGeoJson("say-user-src", pointFc(uLa, uLo, JSONObject()))
+            }
         }
         if (cachedConvoyPins.isNotEmpty()) {
             updateConvoyMembers(cachedConvoyPins)
@@ -207,6 +226,7 @@ class SayMapController {
             updateHazards(cachedHazards, cachedHazardConvoyCode)
         }
         refreshCarProjection(AppPrefs.carIcon.value)
+        refreshUserProjection()
     }
 
     fun detach() {
@@ -218,6 +238,7 @@ class SayMapController {
         map = null
         currentCarImageKey = null
         _car3DFrame.value = Car3DFrame(visible = false)
+        _user3DFrame.value = Car3DFrame(visible = false)
         addedPinImages.clear()
         addedTowerImages.clear()
         addedHazardImages.clear()
@@ -760,36 +781,133 @@ class SayMapController {
         setGeoJson("say-picked-src", pointFc(lat, lng, JSONObject()))
     }
 
-    fun updateUserLocation(lat: Double?, lng: Double?) {
+    private fun renderUserAt(lat: Double, lng: Double, hdgDeg: Double) {
+        if (!userUse3DArrow) {
+            if (_user3DFrame.value.visible) _user3DFrame.value = Car3DFrame(visible = false)
+            return
+        }
+        val m = map ?: return
+        val cam = m.cameraPosition
+        val camBearing = cam.bearing
+        val camTilt = cam.tilt.coerceIn(0.0, 66.0)
+        val pt = runCatching { m.projection.toScreenLocation(LatLng(lat, lng)) }.getOrNull() ?: return
+        val relYaw = (((hdgDeg - camBearing) % 360.0) + 360.0) % 360.0
+        _user3DFrame.value = Car3DFrame(
+            visible = true,
+            screenX = pt.x,
+            screenY = pt.y,
+            relYawDeg = relYaw.toFloat(),
+            pitchDeg = camTilt.toFloat(),
+            zoom = cam.zoom,
+            modelId = userArrowModelId,
+            colorInt = userArrowColorInt,
+            sizeScale = userArrowScale,
+            showCone = userArrowShowCone
+        )
+    }
+
+    private fun refreshUserProjection() {
+        if (!userUse3DArrow) return
+        val la = animUserLat ?: userLat ?: return
+        val lo = animUserLng ?: userLng ?: return
+        renderUserAt(la, lo, animUserHdg)
+    }
+
+    fun updateUserHeading(hdgDeg: Double) {
+        if (!hdgDeg.isFinite()) return
+        val norm = ((hdgDeg % 360.0) + 360.0) % 360.0
+        userHeading = norm
+        val delta = shortestAngleDelta(animUserHdg, norm)
+        animUserHdg = ((animUserHdg + delta * 0.45) % 360.0 + 360.0) % 360.0
+        refreshUserProjection()
+    }
+
+    fun updateUserLocation(
+        lat: Double?,
+        lng: Double?,
+        hdgDeg: Double? = null,
+        use3DArrow: Boolean = false,
+        modelId: String = "arrow",
+        colorInt: Int = 0xFF0EA5E9.toInt(),
+        sizeScale: Float = 1.08f,
+        showCone: Boolean = true
+    ) {
         userLat = lat
         userLng = lng
+        userUse3DArrow = use3DArrow
+        userArrowModelId = modelId
+        userArrowColorInt = colorInt
+        userArrowScale = sizeScale
+        userArrowShowCone = showCone
+
         if (lat == null || lng == null) {
             userAnimator?.cancel()
             animUserLat = null
             animUserLng = null
+            prevUserLat = null
+            prevUserLng = null
             setGeoJson("say-user-src", emptyFc())
+            _user3DFrame.value = Car3DFrame(visible = false)
             return
         }
+
+        if (hdgDeg != null && hdgDeg.isFinite() && hdgDeg >= 0.0) {
+            userHeading = ((hdgDeg % 360.0) + 360.0) % 360.0
+            prevUserLat = lat
+            prevUserLng = lng
+        } else if (prevUserLat == null || prevUserLng == null) {
+            prevUserLat = lat
+            prevUserLng = lng
+        } else if (GeoMath.meters(prevUserLat!!, prevUserLng!!, lat, lng) > 4.5) {
+            userHeading = GeoMath.bearing(prevUserLat!!, prevUserLng!!, lat, lng)
+            prevUserLat = lat
+            prevUserLng = lng
+        }
+
+        if (use3DArrow) {
+            // Hide legacy flat blue circle when rendering the real-time 3D directional arrow + beam
+            setGeoJson("say-user-src", emptyFc())
+        } else {
+            _user3DFrame.value = Car3DFrame(visible = false)
+        }
+
         val startLat = animUserLat
         val startLng = animUserLng
-        if (startLat == null || startLng == null || GeoMath.meters(startLat, startLng, lat, lng) > 400.0 || GeoMath.meters(startLat, startLng, lat, lng) < 0.4) {
+        val startHdg = animUserHdg
+        val targetHdg = userHeading
+        val distM = if (startLat != null && startLng != null) GeoMath.meters(startLat, startLng, lat, lng) else 9999.0
+
+        if (startLat == null || startLng == null || distM > 400.0 || distM < 0.35) {
             userAnimator?.cancel()
             animUserLat = lat
             animUserLng = lng
-            setGeoJson("say-user-src", pointFc(lat, lng, JSONObject()))
+            animUserHdg = targetHdg
+            if (use3DArrow) {
+                renderUserAt(lat, lng, targetHdg)
+            } else {
+                setGeoJson("say-user-src", pointFc(lat, lng, JSONObject()))
+            }
             return
         }
+
+        val hdgDelta = shortestAngleDelta(startHdg, targetHdg)
         userAnimator?.cancel()
         userAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 900L
+            duration = 880L
             interpolator = linearInterpolator
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
                 val curLat = startLat + (lat - startLat) * f
                 val curLng = startLng + (lng - startLng) * f
+                val curHdg = ((startHdg + hdgDelta * f) % 360.0 + 360.0) % 360.0
                 animUserLat = curLat
                 animUserLng = curLng
-                setGeoJson("say-user-src", pointFc(curLat, curLng, JSONObject()))
+                animUserHdg = curHdg
+                if (userUse3DArrow) {
+                    renderUserAt(curLat, curLng, curHdg)
+                } else {
+                    setGeoJson("say-user-src", pointFc(curLat, curLng, JSONObject()))
+                }
             }
             start()
         }
@@ -1524,33 +1642,38 @@ fun Car3DOverlay(
     controller: SayMapController,
     modifier: Modifier = Modifier
 ) {
-    val frame by controller.car3DFrame.collectAsState()
+    val carFrame by controller.car3DFrame.collectAsState()
+    val userFrame by controller.user3DFrame.collectAsState()
     val renderer = remember { Car3DRenderer() }
     val density = LocalDensity.current.density
 
     Canvas(modifier = modifier) {
-        if (!frame.visible) return@Canvas
         val margin = 380f
-        if (frame.screenX < -margin || frame.screenX > size.width + margin ||
-            frame.screenY < -margin || frame.screenY > size.height + margin
-        ) return@Canvas
+        fun drawFrame(f: Car3DFrame) {
+            if (!f.visible) return
+            if (f.screenX < -margin || f.screenX > size.width + margin ||
+                f.screenY < -margin || f.screenY > size.height + margin
+            ) return
 
-        val zoomScale = Car3DRenderer.zoomScaleFactor(frame.zoom)
-        val pitchBoost = 1f + (frame.pitchDeg / 60f).coerceIn(0f, 1.1f) * 0.16f
-        val unitPx = 27.5f * density * zoomScale * pitchBoost * frame.sizeScale.coerceIn(0.5f, 2.2f)
+            val zoomScale = Car3DRenderer.zoomScaleFactor(f.zoom)
+            val pitchBoost = 1f + (f.pitchDeg / 60f).coerceIn(0f, 1.1f) * 0.16f
+            val unitPx = 27.5f * density * zoomScale * pitchBoost * f.sizeScale.coerceIn(0.5f, 2.2f)
 
-        drawIntoCanvas { canvas ->
-            renderer.draw(
-                canvas = canvas.nativeCanvas,
-                screenX = frame.screenX,
-                screenY = frame.screenY,
-                modelId = frame.modelId,
-                bodyColor = frame.colorInt,
-                relYawDeg = frame.relYawDeg,
-                pitchDeg = frame.pitchDeg,
-                unitScalePx = unitPx,
-                showCone = frame.showCone
-            )
+            drawIntoCanvas { canvas ->
+                renderer.draw(
+                    canvas = canvas.nativeCanvas,
+                    screenX = f.screenX,
+                    screenY = f.screenY,
+                    modelId = f.modelId,
+                    bodyColor = f.colorInt,
+                    relYawDeg = f.relYawDeg,
+                    pitchDeg = f.pitchDeg,
+                    unitScalePx = unitPx,
+                    showCone = f.showCone
+                )
+            }
         }
+        drawFrame(carFrame)
+        drawFrame(userFrame)
     }
 }

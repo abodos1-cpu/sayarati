@@ -111,12 +111,11 @@ class CarTrackingService : Service() {
     @Volatile private var latestSent = true
     @Volatile private var lastSentAt = 0L
     @Volatile private var lastFixAt = System.currentTimeMillis()
-    @Volatile private var skipped = 0
     @Volatile private var netState = "—"
     @Volatile private var btState = "—"
     @Volatile private var gpsState = "ينتظر إشارة القمر الصناعي…"
     @Volatile private var lastBleAt = 0L
-    @Volatile private var lastProvider: String = ""
+    private val gpsStabilizer = GpsStabilizer(coldStartMaxAccM = 120f, lockedMaxAccM = 40f)
 
     // Ignition & Parking Security Telemetry
     @Volatile private var ignitionState: String = "on"
@@ -404,12 +403,13 @@ class CarTrackingService : Service() {
                 if (hasFused && Build.VERSION.SDK_INT >= 31) {
                     val req = LocationRequest.Builder(1000L)
                         .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
-                        .setMinUpdateIntervalMillis(500L)
+                        .setMinUpdateIntervalMillis(750L)
                         .setMinUpdateDistanceMeters(0f)
                         .build()
                     lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, mainExecutor, locListener)
-                } else if (hasNet) {
-                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000L, 0f, locListener, Looper.getMainLooper())
+                } else if (!hasGps && hasNet) {
+                    // Only fall back to coarse network provider when neither GPS nor Fused is enabled
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, locListener, Looper.getMainLooper())
                 }
             }
             if (!hasGps && !hasFused && !hasNet) {
@@ -450,72 +450,31 @@ class CarTrackingService : Service() {
     }
 
     private fun onFix(loc: Location) {
-        val now = System.currentTimeMillis()
-        val fixAgeSec = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000_000.0
-        if (fixAgeSec > 35.0 && latest != null) return
-
-        val prov = loc.provider ?: ""
-        val prev = latest
-        // Prefer GPS/Fused over coarse network fixes when recent
-        if (prov == LocationManager.NETWORK_PROVIDER && prev != null &&
-            (lastProvider == LocationManager.GPS_PROVIDER || lastProvider == LocationManager.FUSED_PROVIDER) &&
-            now - prev.t < 15_000L && loc.accuracy > prev.acc + 15
-        ) {
-            return
-        }
-
-        if (prev == null && loc.accuracy > 180f && prov == LocationManager.NETWORK_PROVIDER) {
-            gpsState = "جاري تحسين دقة الموقع (${loc.accuracy.roundToInt()} م)…"
-            emitStatus()
-            return
-        }
-
-        if (prev != null && skipped < 4) {
-            val dt = (now - prev.t) / 1000.0
-            val jump = GeoMath.meters(prev.lat, prev.lng, loc.latitude, loc.longitude)
-            val weak = loc.accuracy > 95f && now - prev.t < 15_000L && loc.accuracy > prev.acc * 2.0f
-            val impossible = dt > 0 && dt < 20 && jump / dt > 95.0 && loc.accuracy > 25f
-            if (weak || impossible) {
-                skipped++
-                return
+        val fix = gpsStabilizer.process(loc, allowCoarseColdStart = (latest == null))
+        if (fix == null) {
+            if (latest == null && loc.accuracy > 0f) {
+                gpsState = "جاري تحسين دقة الـ GPS (${loc.accuracy.roundToInt()} م)…"
+                emitStatus()
             }
+            return
         }
 
+        val now = fix.timestampMs
         lastFixAt = now
-        skipped = 0
-        lastProvider = prov
-
-        // Light stationary jitter filter only when truly parked (< 0.5 m/s and < 5m drift)
-        val useLat: Double
-        val useLng: Double
-        if (prev != null && loc.speed < 0.5f) {
-            val jump = GeoMath.meters(prev.lat, prev.lng, loc.latitude, loc.longitude)
-            val jitterThresh = minOf(8.0, maxOf(4.5, loc.accuracy.toDouble() * 0.45))
-            if (jump < jitterThresh && loc.accuracy >= prev.acc) {
-                useLat = prev.lat
-                useLng = prev.lng
-            } else {
-                useLat = loc.latitude
-                useLng = loc.longitude
-            }
-        } else {
-            useLat = loc.latitude
-            useLng = loc.longitude
-        }
-
-        val moving = loc.speed > 0.8f
-        val hdg = when {
-            moving && loc.hasBearing() -> (loc.bearing.roundToInt() % 360 + 360) % 360
-            prev != null && GeoMath.meters(prev.lat, prev.lng, useLat, useLng) > 4.0 ->
-                (GeoMath.bearing(prev.lat, prev.lng, useLat, useLng).roundToInt() % 360 + 360) % 360
-            prev != null -> prev.hdg
-            else -> -1
-        }
-        val spd = (loc.speed * 3.6f).roundToInt().coerceIn(0, 400)
-        val p = Pt(useLat, useLng, now, spd = spd, acc = loc.accuracy.roundToInt(), hdg = hdg)
+        val p = Pt(
+            lat = fix.lat,
+            lng = fix.lng,
+            t = now,
+            spd = fix.speedKmh,
+            acc = fix.accuracyM,
+            hdg = fix.headingDeg
+        )
         val firstFix = latest == null
         latest = p
         latestSent = false
+
+        val spd = fix.speedKmh
+        val prov = fix.provider
 
         // Detect unauthorized towing/movement while car ignition is OFF (in sleep/standby mode)
         if (ignitionState == "off") {

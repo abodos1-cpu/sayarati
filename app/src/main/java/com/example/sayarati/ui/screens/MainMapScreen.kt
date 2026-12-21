@@ -75,10 +75,16 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -150,6 +156,7 @@ import com.example.sayarati.ui.map.Car3DOverlay
 import com.example.sayarati.ui.map.SayMapView
 import com.example.sayarati.ui.viewmodel.SpeedUiState
 import com.example.sayarati.ui.sheets.AboutDialog
+import com.example.sayarati.ui.sheets.AppUpdateMonitor
 import com.example.sayarati.ui.sheets.AppUpdateSheetContent
 import com.example.sayarati.ui.sheets.ConvoySheetContent
 import com.example.sayarati.ui.sheets.DesertGuideSheetContent
@@ -220,6 +227,7 @@ fun MainMapScreen(
     val activeHazardWarning by vm.activeHazardWarning.collectAsState()
     val selectedHazard by vm.selectedHazard.collectAsState()
     val lastHazardType by vm.lastHazardType.collectAsState()
+    val updateNotice by AppUpdateMonitor.notice.collectAsState()
 
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
@@ -235,6 +243,11 @@ fun MainMapScreen(
     var showGpsDialog by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+
+    // Silent background check for a newer app release (Play Store / GitHub)
+    LaunchedEffect(Unit) {
+        AppUpdateMonitor.checkInBackground(context)
+    }
 
     // Auto-open PlaceSheet when user opens a WhatsApp / Google Maps / geo: location link
     LaunchedEffect(incomingPlace) {
@@ -456,7 +469,9 @@ fun MainMapScreen(
             )
         }
 
-        val barWidth = (maxWidth - 20.dp).coerceAtMost(600.dp)
+        val screenWidth = maxWidth
+        val isLandscapeCar = screenWidth > maxHeight && screenWidth >= 560.dp
+        val barWidth = (screenWidth - 20.dp).coerceAtMost(600.dp)
         fun selectSlot(key: String) {
             selectedHudKey = key
         }
@@ -500,10 +515,22 @@ fun MainMapScreen(
             if (showTopContextBanner) {
                 val topPos = anchorFor("top_bar")
                 val hc = rememberHudColors()
+                // On wide landscape car head-units, keep the nav banner sleek & corner-docked (~336dp)
+                // so the entire central road view ahead of the 3D car stays 100% unobstructed!
+                val isNavBannerOnly = activePreview == null && (nav.active || (nav.loading && nav.route == null))
+                val smartBannerWidth = if (isLandscapeCar && isNavBannerOnly) {
+                    (screenWidth * 0.42f).coerceIn(290.dp, 350.dp)
+                } else {
+                    barWidth
+                }
+                val isDefaultCenterTop = kotlin.math.abs(topPos.xFrac - 0.50f) < 0.06f
+                val effectiveTopX = if (isLandscapeCar && isNavBannerOnly && isDefaultCenterTop && !hudEditMode) 0.77f else topPos.xFrac
+                val effectiveTopY = if (isLandscapeCar && isNavBannerOnly && topPos.yFrac < 0.14f && !hudEditMode) 0.10f else topPos.yFrac
+
                 DraggableHudSlot(
                     slotKey = "top_bar",
-                    xFrac = topPos.xFrac,
-                    yFrac = topPos.yFrac,
+                    xFrac = effectiveTopX,
+                    yFrac = effectiveTopY,
                     scale = topPos.scale,
                     containerWidthPx = containerW,
                     containerHeightPx = containerH,
@@ -514,7 +541,7 @@ fun MainMapScreen(
                     onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "top_bar", x, y) },
                     onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "top_bar", s) }
                 ) {
-                    Box(modifier = Modifier.width(barWidth)) {
+                    Box(modifier = Modifier.width(smartBannerWidth)) {
                         if (activePreview != null) {
                             GlassCard(
                                 modifier = Modifier.fillMaxWidth().testTag("trip_preview_banner"),
@@ -711,29 +738,31 @@ fun MainMapScreen(
                 }
             }
 
-            // 3D. Current Location Coordinates Badge — ALWAYS visible, freely movable & resizable!
-            val coordsPos = anchorFor("coords")
-            val badgePos = if (!isPhone) carStatus.pos else userPos
-            DraggableHudSlot(
-                slotKey = "coords",
-                xFrac = coordsPos.xFrac,
-                yFrac = coordsPos.yFrac,
-                scale = coordsPos.scale,
-                containerWidthPx = containerW,
-                containerHeightPx = containerH,
-                editMode = hudEditMode,
-                selected = selectedHudKey == "coords",
-                onSelect = { selectSlot("coords") },
-                onDirectCustomize = { directCustomizeSlot("coords") },
-                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "coords", x, y) },
-                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "coords", s) }
-            ) {
-                CoordsBadge(
-                    lat = badgePos?.lat ?: camera.lat,
-                    lng = badgePos?.lng ?: camera.lng,
-                    compact = isCompact,
-                    onCopy = { if (!hudEditMode) copyText(it, "تم نسخ الإحداثية ✅") }
-                )
+            // 3D. Current Location Coordinates Badge — auto-hides while top nav/alarm banner is open so they NEVER overlap!
+            if (hudEditMode || !showTopContextBanner) {
+                val coordsPos = anchorFor("coords")
+                val badgePos = if (!isPhone) carStatus.pos else userPos
+                DraggableHudSlot(
+                    slotKey = "coords",
+                    xFrac = coordsPos.xFrac,
+                    yFrac = coordsPos.yFrac,
+                    scale = coordsPos.scale,
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
+                    editMode = hudEditMode,
+                    selected = selectedHudKey == "coords",
+                    onSelect = { selectSlot("coords") },
+                    onDirectCustomize = { directCustomizeSlot("coords") },
+                    onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "coords", x, y) },
+                    onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "coords", s) }
+                ) {
+                    CoordsBadge(
+                        lat = badgePos?.lat ?: camera.lat,
+                        lng = badgePos?.lng ?: camera.lng,
+                        compact = isCompact,
+                        onCopy = { if (!hudEditMode) copyText(it, "تم نسخ الإحداثية ✅") }
+                    )
+                }
             }
 
             // 3E. Speed Badge — freely movable & resizable
@@ -859,12 +888,12 @@ fun MainMapScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .widthIn(max = 580.dp)
+                    .widthIn(max = if (isLandscapeCar) 430.dp else 560.dp)
                     .navigationBarsPadding()
                     .padding(
                         start = if (isCompact) 10.dp else 12.dp,
                         end = if (isCompact) 10.dp else 12.dp,
-                        bottom = if (isCompact) 88.dp else 102.dp
+                        bottom = if (isLandscapeCar) 76.dp else if (isCompact) 88.dp else 100.dp
                     )
                     .zIndex(15f),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -961,6 +990,63 @@ fun MainMapScreen(
             }
         }
         } // end CompositionLocalProvider(LocalHudDark, LocalMapDark)
+
+        // 4B. Compact Home-Screen App Update Notification Pill (appears only when a newer version is ready to download)
+        val activeUpdate = updateNotice
+        AnimatedVisibility(
+            visible = activeUpdate != null && !hudEditMode && !nav.active && !nav.previewMode,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 46.dp, start = 14.dp, end = 14.dp)
+                .zIndex(22f)
+        ) {
+            if (activeUpdate != null) {
+                val darkPill = isNightUi
+                Surface(
+                    onClick = { sheet = ActiveSheet.APP_UPDATE },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (darkPill) Color(0xF00A2218) else Color(0xF7ECFDF5),
+                    border = BorderStroke(1.2.dp, if (darkPill) SayGreen.copy(alpha = 0.72f) else Color(0xFF16A34A)),
+                    shadowElevation = 7.dp,
+                    modifier = Modifier.testTag("home_update_notice_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SystemUpdate,
+                            contentDescription = "تحديث متاح",
+                            tint = if (darkPill) SayGreen else Color(0xFF15803D),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "تحديث جديد (${activeUpdate.versionLabel}) • اضغط للتنزيل",
+                            color = if (darkPill) Color.White else Color(0xFF064E3B),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        IconButton(
+                            onClick = { AppUpdateMonitor.dismissCurrent() },
+                            modifier = Modifier.testTag("home_update_notice_dismiss")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "إخفاء إشعار التحديث",
+                                tint = if (darkPill) Color(0xFFCBD5E1) else Color(0xFF166534),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         // 5. Tiny Unobtrusive Floating Mini-Pill in HUD Edit Mode (zero instruction banner!)
         if (hudEditMode) {

@@ -100,10 +100,56 @@ fun LookSheetContent(vm: SayaratiViewModel) {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("شكل السيارة والواجهة", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        Text("اختيار أفاتار المركبة والمظهر", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
 
-        // Car Models Carousel
-        Text("شكل المؤشر على الخريطة", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        // Hero 3D Showroom Stage (live preview of selected 3D vehicle on teal pedestal ring)
+        val activeModel = remember(carCfg.modelId) { MapBitmaps.carModelById(carCfg.modelId) }
+        val activeColorLabel = remember(carCfg.colorHex) {
+            MapBitmaps.carColorPresets.firstOrNull { it.first.equals(carCfg.colorHex, ignoreCase = true) }?.second
+                ?: "لون مخصص"
+        }
+        val heroBmp = remember(carCfg.modelId, carCfg.colorHex, carCfg.cone) {
+            com.example.sayarati.graphics.Car3DRenderer.renderPreviewBitmap(
+                modelId = carCfg.modelId,
+                hexColor = carCfg.colorHex,
+                autoHex = "#F8FAFC",
+                showCone = carCfg.cone,
+                sizePx = 360,
+                showPedestalRing = true
+            ).asImageBitmap()
+        }
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFF1A2535),
+            border = BorderStroke(1.dp, Color(0xFF22D3EE).copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 12.dp)
+            ) {
+                Image(
+                    bitmap = heroBmp,
+                    contentDescription = activeModel.name,
+                    modifier = Modifier.size(164.dp)
+                )
+                Text(
+                    text = activeModel.name,
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Text(
+                    text = "اللون: $activeColorLabel",
+                    color = Color(0xFF67E8F9),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Car Models Horizontal Carousel
+        Text("اختر شكل السيارة أو المؤشر", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -111,23 +157,33 @@ fun LookSheetContent(vm: SayaratiViewModel) {
             MapBitmaps.carModels.forEach { m ->
                 val selected = carCfg.modelId == m.id
                 val bmp = remember(m.id, carCfg.colorHex, carCfg.cone) {
-                    MapBitmaps.renderCar(m.id, carCfg.colorHex, "#2563EB", carCfg.cone, scale = 0.9f).asImageBitmap()
+                    com.example.sayarati.graphics.Car3DRenderer.renderPreviewBitmap(
+                        modelId = m.id,
+                        hexColor = carCfg.colorHex,
+                        autoHex = "#F8FAFC",
+                        showCone = carCfg.cone,
+                        sizePx = 220,
+                        showPedestalRing = selected
+                    ).asImageBitmap()
                 }
                 Surface(
                     onClick = {
                         AppPrefs.updateCarIcon(modelId = m.id)
                         vm.pushLookToCloud()
                     },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (selected) SayAccent.copy(alpha = 0.22f) else SayTileBg,
-                    border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.1f)),
-                    modifier = Modifier.width(96.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (selected) Color(0xFF0F766E).copy(alpha = 0.28f) else SayTileBg,
+                    border = BorderStroke(
+                        if (selected) 2.dp else 1.dp,
+                        if (selected) Color(0xFF22D3EE) else Color.White.copy(alpha = 0.10f)
+                    ),
+                    modifier = Modifier.width(106.dp)
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
                     ) {
-                        Image(bitmap = bmp, contentDescription = m.name, modifier = Modifier.size(68.dp))
+                        Image(bitmap = bmp, contentDescription = m.name, modifier = Modifier.size(78.dp))
                         Spacer(Modifier.height(4.dp))
                         Text(m.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
@@ -135,36 +191,53 @@ fun LookSheetContent(vm: SayaratiViewModel) {
             }
         }
 
-        // Color Presets
-        Text("لون السيارة", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        // Color Presets (Clean circular swatches with active outer ring)
+        Text("اللون", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             MapBitmaps.carColorPresets.forEach { (hex, label) ->
                 val selected = carCfg.colorHex.equals(hex, ignoreCase = true)
                 val swatch = if (hex == "auto") SayBlue else runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(SayBlue)
+                val isLightSwatch = hex.equals("#F8FAFC", true) || hex.equals("#FACC15", true) || hex.equals("#D2B48C", true)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable {
                             AppPrefs.updateCarIcon(colorHex = hex)
                             vm.pushLookToCloud()
                         }
                         .padding(4.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .background(swatch, CircleShape)
-                            .padding(2.dp)
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        border = BorderStroke(
+                            if (selected) 2.5.dp else 1.dp,
+                            if (selected) Color(0xFF22D3EE) else Color.White.copy(alpha = 0.18f)
+                        ),
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        if (selected) Text("✓", color = Color.White, fontWeight = FontWeight.Black)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .padding(4.dp)
+                                .background(swatch, CircleShape)
+                        ) {
+                            if (selected) {
+                                Text(
+                                    "✓",
+                                    color = if (isLightSwatch) Color(0xFF0F172A) else Color.White,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 16.sp
+                                )
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(3.dp))
-                    Text(label, color = if (selected) SayAccent else SayMuted, fontSize = 11.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(label, color = if (selected) Color(0xFF67E8F9) else SayMuted, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
                 }
             }
         }

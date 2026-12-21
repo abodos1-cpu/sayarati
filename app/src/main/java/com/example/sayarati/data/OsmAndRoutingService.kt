@@ -1986,12 +1986,44 @@ object SmartIdentify {
  * directional maxspeed:forward/backward tags, and accurate Saudi statutory defaults.
  */
 object SpeedLookup {
-    data class SpeedData(val limit: Int?, val cameras: List<Pair<Double, Double>>, val roadName: String = "")
+    data class SpeedData(
+        val limit: Int?,
+        val cameras: List<Pair<Double, Double>>,
+        val roadName: String = "",
+        val fromCache: Boolean = false
+    )
+
+    private data class CachedWay(
+        val id: Long,
+        val highway: String,
+        val name: String,
+        val ref: String,
+        val oneway: String,
+        val lanes: Int,
+        val isDual: Boolean,
+        val maxspeed: Int?,
+        val maxspeedFwd: Int?,
+        val maxspeedBwd: Int?,
+        val advisory: Int?,
+        val pts: List<Pair<Double, Double>>,
+        val minLat: Double,
+        val maxLat: Double,
+        val minLng: Double,
+        val maxLng: Double
+    )
+
+    private data class CorridorCache(
+        val centerLat: Double,
+        val centerLng: Double,
+        val fetchedAtMs: Long,
+        val ways: List<CachedWay>,
+        val cameras: List<Pair<Double, Double>>
+    )
 
     private val fastClient: OkHttpClient by lazy {
         HttpShared.client.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
             .build()
     }
 
@@ -2002,16 +2034,39 @@ object SpeedLookup {
         "living_street", "service"
     )
 
-    private fun angleDiffDeg(a: Double, b: Double): Double {
-        val d = abs(((a - b) % 360.0 + 540.0) % 360.0 - 180.0)
-        return d
-    }
+    private val MAIN_ARTERIES = setOf("motorway", "trunk", "primary", "secondary")
+    private val EXPRESSWAYS = setOf("motorway", "trunk")
+    private val SIDE_OR_SERVICE = setOf("service", "living_street", "residential")
+
+    private const val CACHE_RADIUS_M = 450
+    private const val CACHE_VALID_MOVE_M = 250.0
+    private const val CACHE_TTL_MS = 180_000L
+
+    @Volatile private var cache: CorridorCache? = null
+    @Volatile private var fetchInFlight = false
+    @Volatile private var lastFailedFetchAtMs = 0L
+
+    // Road-continuity lock & anti-glitch hysteresis
+    private val lock = Any()
+    private var lastWayId: Long = -1L
+    private var lastRoadName: String = ""
+    private var lastRoadRef: String = ""
+    private var lastHighway: String = ""
+    private var lastLimit: Int? = null
+    private var lastMatchAtMs: Long = 0L
+    private var lastHeadingDeg: Double = -1.0
+    private var pendingDowngradeLimit: Int? = null
+    private var pendingDowngradeCount: Int = 0
+
+    private fun angleDiffDeg(a: Double, b: Double): Double =
+        abs(((a - b) % 360.0 + 540.0) % 360.0 - 180.0)
 
     private fun parseSpeedVal(raw: String?): Int? {
         if (raw.isNullOrBlank()) return null
         val s = raw.trim().lowercase(Locale.US)
         when (s) {
             "sa:motorway", "motorway" -> return 120
+            "sa:trunk", "trunk" -> return 100
             "sa:rural", "rural" -> return 100
             "sa:urban", "urban" -> return 80
             "none", "signals", "variable" -> return null
@@ -2021,22 +2076,34 @@ object SpeedLookup {
         return kmh.takeIf { it in 20..160 }
     }
 
-    private fun saudiDefaultLimit(highway: String, tags: JSONObject): Int? {
-        val lanes = tags.optString("lanes").toIntOrNull() ?: 0
-        val oneway = tags.optString("oneway").lowercase(Locale.US)
-        val isDual = oneway == "yes" || oneway == "1" || tags.optString("dual_carriageway") == "yes"
-        return when (highway) {
+    private fun saudiDefaultLimit(w: CachedWay): Int? {
+        return when (w.highway) {
             "motorway" -> 120
             "motorway_link" -> 80
-            "trunk" -> if (isDual || lanes >= 3) 100 else 90
+            "trunk" -> when {
+                w.lanes >= 4 && w.isDual -> 110
+                w.isDual || w.lanes >= 3 || w.ref.isNotEmpty() -> 100
+                else -> 90
+            }
             "trunk_link" -> 70
-            "primary" -> if (lanes >= 4 && isDual) 90 else 80
+            "primary" -> when {
+                w.lanes >= 4 && w.isDual -> 90
+                w.isDual || w.lanes >= 3 -> 80
+                else -> 80
+            }
             "primary_link" -> 60
-            "secondary" -> if (lanes >= 3 && isDual) 80 else 70
+            "secondary" -> when {
+                w.lanes >= 3 && w.isDual -> 80
+                w.isDual || w.lanes >= 3 -> 80
+                else -> 70
+            }
             "secondary_link" -> 60
-            "tertiary", "tertiary_link", "unclassified" -> 60
+            "tertiary" -> if (w.lanes >= 3 && w.isDual) 70 else 60
+            "tertiary_link" -> 60
+            "unclassified" -> if (w.lanes >= 3 && w.isDual) 70 else 60
             "residential" -> 50
-            "living_street", "service" -> 30
+            "service" -> 40
+            "living_street" -> 30
             else -> null
         }
     }
@@ -2044,6 +2111,7 @@ object SpeedLookup {
     private fun postOverpassFast(query: String): JSONObject? {
         val endpoints = listOf(
             "https://overpass-api.de/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter",
             "https://overpass.kumi.systems/api/interpreter",
             "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
         )
@@ -2060,28 +2128,76 @@ object SpeedLookup {
         return null
     }
 
+    /** Returns true if our local 450m road corridor covers (lat, lng) cleanly without a network call. */
+    fun hasFreshCacheFor(lat: Double, lng: Double): Boolean {
+        val c = cache ?: return false
+        val age = System.currentTimeMillis() - c.fetchedAtMs
+        return age <= CACHE_TTL_MS && GeoMath.meters(lat, lng, c.centerLat, c.centerLng) <= CACHE_VALID_MOVE_M
+    }
+
+    /** Instant (< 1 ms) local road-corridor speed matching using cached OSM road geometries. */
+    fun matchCached(
+        lat: Double,
+        lng: Double,
+        headingDeg: Double? = null,
+        speedKmh: Int = 0
+    ): SpeedData? {
+        val c = cache ?: return null
+        if (GeoMath.meters(lat, lng, c.centerLat, c.centerLng) > CACHE_RADIUS_M - 30.0) return null
+        return matchAgainst(c, lat, lng, headingDeg, speedKmh, fromCache = true)
+    }
+
+    /**
+     * Fetches the surrounding 450m road network + 2km speed cameras if outside our cached corridor,
+     * then runs high-precision geometric + directional + continuity speed-limit matching.
+     */
     suspend fun query(
         lat: Double,
         lng: Double,
         headingDeg: Double? = null,
         speedKmh: Int = 0
     ): SpeedData? = withContext(Dispatchers.IO) {
-        val q = "[out:json][timeout:10];(" +
-            """way(around:45,$lat,$lng)["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service)$"];""" +
-            """node(around:1500,$lat,$lng)["highway"="speed_camera"];""" +
-            ");out body geom;"
-        val data = postOverpassFast(q) ?: return@withContext null
-        val els = data.optJSONArray("elements") ?: return@withContext SpeedData(null, emptyList())
+        val cur = cache
+        val now = System.currentTimeMillis()
+        val needsRefresh = cur == null ||
+            now - cur.fetchedAtMs > CACHE_TTL_MS ||
+            GeoMath.meters(lat, lng, cur.centerLat, cur.centerLng) > CACHE_VALID_MOVE_M
 
-        val cams = mutableListOf<Pair<Double, Double>>()
-        val hasHeading = headingDeg != null && headingDeg in 0.0..360.0 && speedKmh >= 10
+        if (needsRefresh && !fetchInFlight && now - lastFailedFetchAtMs > 4_000L) {
+            fetchInFlight = true
+            try {
+                val q = "[out:json][timeout:10];(" +
+                    """way(around:$CACHE_RADIUS_M,$lat,$lng)["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|service)$"];""" +
+                    """node(around:2000,$lat,$lng)["highway"="speed_camera"];""" +
+                    ");out body geom;"
+                val data = postOverpassFast(q)
+                if (data != null) {
+                    val parsed = parseCorridor(lat, lng, data)
+                    if (parsed != null) {
+                        cache = parsed
+                    }
+                } else {
+                    lastFailedFetchAtMs = System.currentTimeMillis()
+                }
+            } finally {
+                fetchInFlight = false
+            }
+        }
 
-        var bestScore = Double.POSITIVE_INFINITY
-        var bestLimit: Int? = null
-        var bestRoadName = ""
+        val activeCache = cache ?: return@withContext null
+        if (GeoMath.meters(lat, lng, activeCache.centerLat, activeCache.centerLng) > CACHE_RADIUS_M + 40.0) {
+            return@withContext null
+        }
+        matchAgainst(activeCache, lat, lng, headingDeg, speedKmh, fromCache = !needsRefresh)
+    }
+
+    private fun parseCorridor(centerLat: Double, centerLng: Double, data: JSONObject): CorridorCache? {
+        val els = data.optJSONArray("elements") ?: return null
+        val ways = ArrayList<CachedWay>(els.length())
+        val cams = ArrayList<Pair<Double, Double>>()
 
         for (i in 0 until els.length()) {
-            val m = els.getJSONObject(i)
+            val m = els.optJSONObject(i) ?: continue
             val type = m.optString("type")
             val tags = m.optJSONObject("tags") ?: continue
 
@@ -2096,90 +2212,290 @@ object SpeedLookup {
             val geom = m.optJSONArray("geometry") ?: continue
             if (geom.length() < 2) continue
 
-            // Find exact closest segment along this road way & its bearing
+            val pts = ArrayList<Pair<Double, Double>>(geom.length())
+            var minLa = Double.POSITIVE_INFINITY
+            var maxLa = Double.NEGATIVE_INFINITY
+            var minLo = Double.POSITIVE_INFINITY
+            var maxLo = Double.NEGATIVE_INFINITY
+            for (k in 0 until geom.length()) {
+                val p = geom.getJSONObject(k)
+                val la = p.getDouble("lat")
+                val lo = p.getDouble("lon")
+                pts.add(la to lo)
+                if (la < minLa) minLa = la
+                if (la > maxLa) maxLa = la
+                if (lo < minLo) minLo = lo
+                if (lo > maxLo) maxLo = lo
+            }
+
+            val oneway = tags.optString("oneway").lowercase(Locale.US)
+            val lanes = tags.optString("lanes").toIntOrNull()
+                ?: tags.optString("lanes:forward").toIntOrNull()
+                ?: 0
+            val isDual = oneway == "yes" || oneway == "1" ||
+                tags.optString("dual_carriageway") == "yes" ||
+                hw == "motorway"
+
+            ways.add(
+                CachedWay(
+                    id = m.optLong("id", -1L),
+                    highway = hw,
+                    name = tags.optString("name:ar").ifBlank { tags.optString("name") },
+                    ref = tags.optString("ref").trim(),
+                    oneway = oneway,
+                    lanes = lanes,
+                    isDual = isDual,
+                    maxspeed = parseSpeedVal(tags.optString("maxspeed")),
+                    maxspeedFwd = parseSpeedVal(tags.optString("maxspeed:forward")),
+                    maxspeedBwd = parseSpeedVal(tags.optString("maxspeed:backward")),
+                    advisory = parseSpeedVal(tags.optString("maxspeed:advisory"))
+                        ?: parseSpeedVal(tags.optString("maxspeed:variable")),
+                    pts = pts,
+                    minLat = minLa,
+                    maxLat = maxLa,
+                    minLng = minLo,
+                    maxLng = maxLo
+                )
+            )
+        }
+        return CorridorCache(
+            centerLat = centerLat,
+            centerLng = centerLng,
+            fetchedAtMs = System.currentTimeMillis(),
+            ways = ways,
+            cameras = cams
+        )
+    }
+
+    private fun matchAgainst(
+        corridor: CorridorCache,
+        lat: Double,
+        lng: Double,
+        headingDeg: Double?,
+        speedKmh: Int,
+        fromCache: Boolean
+    ): SpeedData {
+        val now = System.currentTimeMillis()
+        val hasHeading = headingDeg != null && headingDeg in 0.0..360.0 && speedKmh >= 8
+
+        val prevWayId: Long
+        val prevRoadName: String
+        val prevRoadRef: String
+        val prevHighway: String
+        val prevLimit: Int?
+        val prevFresh: Boolean
+        val clearlyTurned: Boolean
+        synchronized(lock) {
+            prevWayId = lastWayId
+            prevRoadName = lastRoadName
+            prevRoadRef = lastRoadRef
+            prevHighway = lastHighway
+            prevLimit = lastLimit
+            prevFresh = now - lastMatchAtMs <= 30_000L
+            clearlyTurned = hasHeading && headingDeg != null && lastHeadingDeg >= 0.0 &&
+                angleDiffDeg(headingDeg, lastHeadingDeg) >= 26.0
+        }
+
+        // First pass: check if any aligned main artery exists nearby (so frontage/service roads can't hijack)
+        var hasAlignedExpresswayNearby = false
+        var hasAlignedArteryNearby = false
+        var prevRoadMinDist = Double.POSITIVE_INFINITY
+
+        data class Candidate(
+            val way: CachedWay,
+            val distM: Double,
+            val segBearing: Double,
+            val travelingForward: Boolean,
+            val alignDiff: Double,
+            val wrongWay: Boolean
+        )
+
+        val candidates = ArrayList<Candidate>(12)
+        val padDeg = 0.00055 // ~60m quick bounding-box pre-filter
+
+        for (w in corridor.ways) {
+            if (lat < w.minLat - padDeg || lat > w.maxLat + padDeg ||
+                lng < w.minLng - padDeg || lng > w.maxLng + padDeg
+            ) continue
+
             var minDistM = Double.POSITIVE_INFINITY
             var segBearing = 0.0
-            for (k in 0 until geom.length() - 1) {
-                val p1 = geom.getJSONObject(k)
-                val p2 = geom.getJSONObject(k + 1)
-                val a = p1.getDouble("lat") to p1.getDouble("lon")
-                val b = p2.getDouble("lat") to p2.getDouble("lon")
+            for (k in 0 until w.pts.size - 1) {
+                val a = w.pts[k]
+                val b = w.pts[k + 1]
                 val d = GeoMath.segDist(lat, lng, a, b)
                 if (d < minDistM) {
                     minDistM = d
                     segBearing = GeoMath.bearing(a.first, a.second, b.first, b.second)
                 }
             }
-            if (minDistM > 48.0) continue
+            if (minDistM > 42.0) continue
 
-            val oneway = tags.optString("oneway").lowercase(Locale.US)
-            val isImplicitOneway = hw == "motorway" || hw == "motorway_link"
-            val isFwdOneway = oneway == "yes" || oneway == "1" || (isImplicitOneway && oneway != "no" && oneway != "-1")
-            val isRevOneway = oneway == "-1"
+            val isImplicitOneway = w.highway == "motorway" || w.highway == "motorway_link"
+            val isFwdOneway = w.oneway == "yes" || w.oneway == "1" || (isImplicitOneway && w.oneway != "no" && w.oneway != "-1")
+            val isRevOneway = w.oneway == "-1"
 
-            var score = minDistM
             var travelingForward = true
+            var alignDiff = 0.0
+            var wrongWay = false
 
             if (hasHeading && headingDeg != null) {
                 val fwdDiff = angleDiffDeg(headingDeg, segBearing)
                 val revDiff = angleDiffDeg(headingDeg, (segBearing + 180.0) % 360.0)
                 travelingForward = fwdDiff <= revDiff
-
                 when {
                     isFwdOneway -> {
-                        // Strongly reject opposite-direction divided carriageway
-                        score += when {
-                            fwdDiff <= 25.0 -> -6.0
-                            fwdDiff <= 45.0 -> 4.0
-                            fwdDiff <= 95.0 -> 38.0
-                            else -> 80.0
-                        }
+                        alignDiff = fwdDiff
+                        wrongWay = fwdDiff > 95.0
                     }
                     isRevOneway -> {
-                        score += when {
-                            revDiff <= 25.0 -> -6.0
-                            revDiff <= 45.0 -> 4.0
-                            revDiff <= 95.0 -> 38.0
-                            else -> 80.0
-                        }
+                        alignDiff = revDiff
+                        wrongWay = revDiff > 95.0
                     }
                     else -> {
-                        val bestAlign = minOf(fwdDiff, revDiff)
-                        // Strongly reject perpendicular cross-streets
-                        score += when {
-                            bestAlign <= 25.0 -> -5.0
-                            bestAlign <= 45.0 -> 4.0
-                            bestAlign <= 65.0 -> 24.0
-                            else -> 50.0
-                        }
+                        alignDiff = minOf(fwdDiff, revDiff)
                     }
                 }
             }
 
-            // Road-hierarchy consistency: prevent adjacent 60 km/h service/frontage roads from overriding 80/100/120 arteries
-            val isMainArtery = hw in setOf("motorway", "trunk", "primary", "secondary")
-            val isSideOrService = hw in setOf("service", "living_street", "residential")
-            if (speedKmh >= 62 && isSideOrService) score += 34.0
-            else if (speedKmh >= 78 && hw in setOf("tertiary", "unclassified")) score += 16.0
-            else if (speedKmh >= 50 && isMainArtery && minDistM <= 24.0) score -= 5.0
+            if (minDistM <= 28.0 && (!hasHeading || alignDiff <= 32.0)) {
+                if (w.highway in EXPRESSWAYS) hasAlignedExpresswayNearby = true
+                if (w.highway in MAIN_ARTERIES) hasAlignedArteryNearby = true
+            }
+            val isSamePrev = prevFresh && (
+                w.id == prevWayId ||
+                    (prevRoadRef.isNotEmpty() && w.ref == prevRoadRef) ||
+                    (prevRoadName.isNotEmpty() && w.name == prevRoadName)
+                )
+            if (isSamePrev && minDistM < prevRoadMinDist) {
+                prevRoadMinDist = minDistM
+            }
 
-            // Resolve directional maxspeed first, then general maxspeed, then accurate Saudi statutory default
-            val dirTag = if (travelingForward) "maxspeed:forward" else "maxspeed:backward"
-            val parsedLimit = parseSpeedVal(tags.optString(dirTag))
-                ?: parseSpeedVal(tags.optString("maxspeed"))
-                ?: parseSpeedVal(tags.optString("maxspeed:advisory"))
-                ?: parseSpeedVal(tags.optString("maxspeed:variable"))
-                ?: saudiDefaultLimit(hw, tags)
+            candidates.add(Candidate(w, minDistM, segBearing, travelingForward, alignDiff, wrongWay))
+        }
 
-            // Slight tie-break bonus if the road has an explicit OSM maxspeed tag on a matching road
-            if (tags.has("maxspeed") || tags.has(dirTag)) score -= 2.5
+        if (candidates.isEmpty()) {
+            return SpeedData(null, corridor.cameras, "", fromCache)
+        }
 
-            if (parsedLimit != null && score < bestScore) {
+        var bestScore = Double.POSITIVE_INFINITY
+        var bestCand: Candidate? = null
+        var bestLimit: Int? = null
+
+        for (c in candidates) {
+            val w = c.way
+            var score = c.distM
+
+            // 1. Directional & Cross-Street Scoring (reject bridges/underpasses/opposite carriageways)
+            if (hasHeading) {
+                if (c.wrongWay) {
+                    score += 95.0
+                } else {
+                    score += when {
+                        c.alignDiff <= 18.0 -> -8.0
+                        c.alignDiff <= 32.0 -> -2.0
+                        c.alignDiff <= 50.0 -> 14.0
+                        c.alignDiff <= 70.0 -> 42.0
+                        else -> 75.0
+                    }
+                }
+            }
+
+            // 2. Road-Continuity Hysteresis (prevents traffic jams on a 100/120 highway dropping to 60 frontage road)
+            val isSameRoad = prevFresh && (
+                w.id == prevWayId ||
+                    (prevRoadRef.isNotEmpty() && w.ref == prevRoadRef) ||
+                    (prevRoadName.isNotEmpty() && w.name == prevRoadName)
+                )
+            if (isSameRoad && !c.wrongWay && c.distM <= 28.0) {
+                score -= 10.5
+            } else if (prevFresh && !clearlyTurned && prevHighway in MAIN_ARTERIES && prevRoadMinDist <= 26.0) {
+                if (w.highway in SIDE_OR_SERVICE || w.highway == "tertiary" || w.highway == "unclassified") {
+                    score += 18.0
+                }
+            }
+
+            // 3. Speed-Plausibility & Parallel Frontage/Service Road Rejection
+            if (speedKmh >= 85) {
+                if (w.highway in EXPRESSWAYS && c.distM <= 28.0 && (!hasHeading || c.alignDiff <= 30.0)) {
+                    score -= 9.0
+                } else if (hasAlignedExpresswayNearby && w.highway !in EXPRESSWAYS) {
+                    score += 24.0
+                }
+            }
+            if (speedKmh >= 66) {
+                if (w.highway in SIDE_OR_SERVICE) score += 45.0
+                else if (w.highway in setOf("tertiary", "unclassified") && hasAlignedArteryNearby) score += 24.0
+                else if (w.highway in MAIN_ARTERIES && c.distM <= 24.0) score -= 6.5
+            } else if (speedKmh >= 50) {
+                if (w.highway in SIDE_OR_SERVICE && hasAlignedArteryNearby) score += 26.0
+                else if (w.highway in MAIN_ARTERIES && c.distM <= 20.0) score -= 4.0
+            }
+
+            // 4. Resolve explicit directional maxspeed -> maxspeed -> advisory -> Saudi arterial default
+            val explicitDir = if (c.travelingForward) w.maxspeedFwd else w.maxspeedBwd
+            val explicit = explicitDir ?: w.maxspeed
+            // Guard against mis-tagged low limits (< 60) on main motorways (e.g. toll/ramp node bleed)
+            val sanitizedExplicit = if (explicit != null && w.highway == "motorway" && explicit < 60) null else explicit
+            val resolvedLimit = sanitizedExplicit ?: w.advisory ?: saudiDefaultLimit(w) ?: continue
+
+            if (sanitizedExplicit != null) score -= 2.5
+
+            if (score < bestScore) {
                 bestScore = score
-                bestLimit = parsedLimit
-                bestRoadName = tags.optString("name:ar").ifBlank { tags.optString("name") }
+                bestCand = c
+                bestLimit = resolvedLimit
             }
         }
-        SpeedData(bestLimit, cams, bestRoadName)
+
+        val winner = bestCand ?: return SpeedData(null, corridor.cameras, "", fromCache)
+        val rawLimit = bestLimit ?: return SpeedData(null, corridor.cameras, "", fromCache)
+
+        // 5. Temporal anti-glitch lock: confirm sudden straightaway downgrades across 2 consecutive ticks
+        val confirmedLimit: Int
+        synchronized(lock) {
+            val isSuddenStraightDowngrade = prevFresh &&
+                prevLimit != null &&
+                rawLimit < prevLimit &&
+                !clearlyTurned &&
+                prevRoadMinDist <= 26.0 &&
+                winner.way.id != prevWayId
+
+            if (isSuddenStraightDowngrade) {
+                if (pendingDowngradeLimit == rawLimit) {
+                    pendingDowngradeCount++
+                } else {
+                    pendingDowngradeLimit = rawLimit
+                    pendingDowngradeCount = 1
+                }
+                if (pendingDowngradeCount >= 2) {
+                    confirmedLimit = rawLimit
+                    lastWayId = winner.way.id
+                    lastRoadName = winner.way.name
+                    lastRoadRef = winner.way.ref
+                    lastHighway = winner.way.highway
+                    lastLimit = rawLimit
+                    lastMatchAtMs = now
+                    if (hasHeading && headingDeg != null) lastHeadingDeg = headingDeg
+                    pendingDowngradeLimit = null
+                    pendingDowngradeCount = 0
+                } else {
+                    confirmedLimit = prevLimit!!
+                }
+            } else {
+                confirmedLimit = rawLimit
+                lastWayId = winner.way.id
+                lastRoadName = winner.way.name
+                lastRoadRef = winner.way.ref
+                lastHighway = winner.way.highway
+                lastLimit = rawLimit
+                lastMatchAtMs = now
+                if (hasHeading && headingDeg != null) lastHeadingDeg = headingDeg
+                pendingDowngradeLimit = null
+                pendingDowngradeCount = 0
+            }
+        }
+
+        return SpeedData(confirmedLimit, corridor.cameras, winner.way.name, fromCache)
     }
 }

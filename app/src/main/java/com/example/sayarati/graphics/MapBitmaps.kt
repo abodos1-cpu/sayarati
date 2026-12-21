@@ -34,35 +34,39 @@ data class PinShapeDef(
 
 object MapBitmaps {
     val carModels = listOf(
+        CarModelDef("safari_pickup", "بيك أب سفاري", "safari_pickup", 168f, 92f, 0.25f, 0.34f),
+        CarModelDef("suv", "جيب فاخر", "suv", 158f, 88f, 0.21f, 0.58f),
+        CarModelDef("sedan", "سيدان سبورت", "sedan", 160f, 80f, 0.25f, 0.42f),
         CarModelDef("arrow", "سهم 3D", "arrow", 132f, 108f, 0f, 0f),
         CarModelDef("puck", "مؤشر دائري", "puck", 128f, 128f, 0f, 0f),
-        CarModelDef("suv", "جيب فاخر", "suv", 156f, 84f, 0.21f, 0.57f),
+        CarModelDef("luxury", "رنج فخمة", "luxury", 160f, 88f, 0.22f, 0.56f),
         CarModelDef("x4", "جيب برّي 4x4", "x4", 162f, 90f, 0.19f, 0.59f),
-        CarModelDef("pickup", "بكب / شاص", "pickup", 176f, 82f, 0.20f, 0.30f),
-        CarModelDef("sedan", "سيدان", "sedan", 158f, 74f, 0.23f, 0.42f),
+        CarModelDef("rally", "رالي دكار", "rally", 166f, 94f, 0.20f, 0.54f),
+        CarModelDef("classic", "جيب كلاسيك", "classic", 152f, 84f, 0.23f, 0.55f),
+        CarModelDef("pickup", "شاص / بكب", "pickup", 176f, 82f, 0.20f, 0.30f),
+        CarModelDef("cyber", "سايبر 4x4", "cyber", 174f, 88f, 0.26f, 0.40f),
+        CarModelDef("hyper", "سوبركار GT", "hyper", 162f, 90f, 0.34f, 0.34f),
         CarModelDef("sport", "سبورت كوبيه", "sport", 156f, 82f, 0.33f, 0.33f),
         CarModelDef("small", "مدمجة", "small", 122f, 68f, 0.19f, 0.54f)
     )
 
     val carColorPresets = listOf(
-        "auto" to "تلقائي",
-        "#2563EB" to "أزرق",
-        "#38BDF8" to "سماوي",
-        "#14B8A6" to "تركوازي",
-        "#22C55E" to "أخضر",
-        "#A3E635" to "ليموني",
+        "#F8FAFC" to "أبيض جليدي",
+        "#111827" to "أسود ملكي",
+        "#78909C" to "رمادي معدني",
+        "#EF4444" to "أحمر رياضي",
+        "#0EA5E9" to "أزرق سماوي",
+        "#0F766E" to "تركوازي",
         "#FACC15" to "أصفر",
+        "#A855F7" to "بنفسجي",
+        "auto" to "تلقائي",
+        "#2563EB" to "أزرق ملكي",
+        "#22C55E" to "أخضر",
         "#F97316" to "برتقالي",
-        "#EF4444" to "أحمر",
-        "#EC4899" to "وردي",
-        "#8B5CF6" to "بنفسجي",
-        "#92400E" to "بني",
         "#D2B48C" to "رملي",
         "#B8860B" to "ذهبي",
-        "#F5F5F5" to "أبيض",
         "#9CA3AF" to "فضي",
-        "#4B5563" to "رمادي",
-        "#111827" to "أسود"
+        "#4B5563" to "رمادي داكن"
     )
 
     val pinShapes = listOf(

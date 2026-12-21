@@ -68,12 +68,92 @@ import com.google.android.play.core.install.model.AppUpdateType
 import com.google.android.play.core.install.model.InstallStatus
 import com.google.android.play.core.install.model.UpdateAvailability
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+
+data class AvailableUpdateNotice(
+    val versionLabel: String,
+    val title: String,
+    val directDownloadUrl: String = "",
+    val isPlayUpdate: Boolean = false
+)
+
+/**
+ * Lightweight background update monitor so the Home Screen can display a sleek
+ * 1-tap notification pill whenever a newer app version is available to download.
+ */
+object AppUpdateMonitor {
+    private val _notice = MutableStateFlow<AvailableUpdateNotice?>(null)
+    val notice: StateFlow<AvailableUpdateNotice?> = _notice.asStateFlow()
+
+    @Volatile private var dismissedForTag: String? = null
+    @Volatile private var lastCheckMs: Long = 0L
+
+    fun dismissCurrent() {
+        dismissedForTag = _notice.value?.versionLabel
+        _notice.value = null
+    }
+
+    internal fun publish(notice: AvailableUpdateNotice?) {
+        if (notice == null) {
+            _notice.value = null
+            return
+        }
+        if (dismissedForTag != null && dismissedForTag == notice.versionLabel) return
+        _notice.value = notice
+    }
+
+    suspend fun checkInBackground(context: android.content.Context, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastCheckMs < 180_000L) return
+        lastCheckMs = now
+
+        // 1. Check Google Play In-App Update availability (non-blocking)
+        runCatching {
+            val mgr = AppUpdateManagerFactory.create(context.applicationContext)
+            mgr.appUpdateInfo.addOnSuccessListener { info ->
+                val available = info.installStatus() == InstallStatus.DOWNLOADED ||
+                    (info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
+                        (info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE) || info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE)))
+                if (available) {
+                    val code = info.availableVersionCode()
+                    publish(
+                        AvailableUpdateNotice(
+                            versionLabel = "v$code",
+                            title = if (info.installStatus() == InstallStatus.DOWNLOADED) "التحديث جاهز للتثبيت" else "يتوفر تحديث جديد للتطبيق",
+                            isPlayUpdate = true
+                        )
+                    )
+                }
+            }
+        }
+
+        // 2. Check configured GitHub release (fast 4s timeout, cached)
+        val slug = normalizeRepoInput(AppPrefs.updateRepo)
+        if (slug.isBlank()) return
+        fetchLatestRelease(slug, forceRefresh = force).onSuccess { rel ->
+            if (rel.hasNewer) {
+                publish(
+                    AvailableUpdateNotice(
+                        versionLabel = rel.tag.ifBlank { rel.title },
+                        title = rel.title.ifBlank { "إصدار جديد ${rel.tag}" },
+                        directDownloadUrl = rel.directDownloadUrl,
+                        isPlayUpdate = false
+                    )
+                )
+            } else if (_notice.value?.isPlayUpdate != true) {
+                publish(null)
+            }
+        }
+    }
+}
 
 private val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 private val BUILD_TAG_REGEX = Regex("-b(\\d+)$")
@@ -325,7 +405,21 @@ fun AppUpdateSheetContent() {
         scope.launch {
             val res = fetchLatestRelease(slug, forceRefresh = forceRefresh)
             checkState = res.fold(
-                onSuccess = { UpdateCheckState.Ready(it) },
+                onSuccess = { rel ->
+                    if (rel.hasNewer) {
+                        AppUpdateMonitor.publish(
+                            AvailableUpdateNotice(
+                                versionLabel = rel.tag.ifBlank { rel.title },
+                                title = rel.title.ifBlank { "إصدار جديد ${rel.tag}" },
+                                directDownloadUrl = rel.directDownloadUrl,
+                                isPlayUpdate = false
+                            )
+                        )
+                    } else {
+                        AppUpdateMonitor.publish(null)
+                    }
+                    UpdateCheckState.Ready(rel)
+                },
                 onFailure = { UpdateCheckState.Error(it.message ?: "تعذّر التحقق من التحديث.") }
             )
         }

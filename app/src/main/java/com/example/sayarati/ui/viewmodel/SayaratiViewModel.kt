@@ -5,6 +5,10 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -58,6 +62,7 @@ import com.example.sayarati.service.CarSecurityNotifier
 import com.example.sayarati.service.CarTrackingService
 import com.example.sayarati.service.GnssMonitor
 import com.example.sayarati.service.GnssState
+import com.example.sayarati.service.GpsStabilizer
 import com.example.sayarati.service.MeshBeaconHit
 import com.example.sayarati.service.PhoneGuardService
 import com.example.sayarati.service.VoiceEngine
@@ -320,6 +325,11 @@ class SayaratiViewModel(
     private var lastBtRecordedPt: Pt? = null
     private var lastPhoneSelfPt: Pt? = null
     private val phoneSelfListeners = mutableListOf<LocationListener>()
+    private val phoneGpsStabilizer = GpsStabilizer(coldStartMaxAccM = 160f, lockedMaxAccM = 45f)
+    private var phoneCompassListener: SensorEventListener? = null
+    private var phoneCompassHeadingDeg: Double = -1.0
+    private var lastCompassPushMs: Long = 0L
+    private var lastPhoneSpeedKmh: Int = 0
     private var syncedLocalPinsOnce = false
     private val pendingLocalPinIds = ConcurrentHashMap.newKeySet<String>()
     private val deletedLocalPinIds = ConcurrentHashMap.newKeySet<String>()
@@ -844,23 +854,29 @@ class SayaratiViewModel(
 
     private fun applyCarFix(lat: Double, lng: Double, src: Pt) {
         val moving = src.spd >= 3
-        mapController.updateCar(lat, lng, "#2563EB", hdg = src.hdg, moving = moving)
+        val navState = _nav.value
+        val (displayLat, displayLng) = if (navState.active && navState.route != null && navState.route.pts.size >= 2) {
+            GpsStabilizer.snapToActiveRoute(lat, lng, src.hdg, navState.route.pts)
+        } else {
+            lat to lng
+        }
+        mapController.updateCar(displayLat, displayLng, "#2563EB", hdg = src.hdg, moving = moving)
         if (!initialCenteredOnUser) {
             initialCenteredOnUser = true
-            mapController.goTo(lat, lng, 15.0)
+            mapController.goTo(displayLat, displayLng, 15.0)
         }
-        if (_nav.value.active) updateNavProgress(lat, lng, src.acc)
-        checkOffTrailReturnAlert(lat, lng)
-        checkRoadHazardProximity(lat, lng, src.spd, if (src.hdg >= 0) src.hdg else mapController.heading.roundToInt())
-        maybePublishConvoyFix(lat, lng, src.spd, src.hdg)
+        if (navState.active) updateNavProgress(displayLat, displayLng, src.acc)
+        checkOffTrailReturnAlert(displayLat, displayLng)
+        checkRoadHazardProximity(displayLat, displayLng, src.spd, if (src.hdg >= 0) src.hdg else mapController.heading.roundToInt())
+        maybePublishConvoyFix(displayLat, displayLng, src.spd, src.hdg)
         mapController.followUpdate(
             mode = _followMode.value,
-            lat = lat,
-            lng = lng,
+            lat = displayLat,
+            lng = displayLng,
             heading = if (src.hdg >= 0) src.hdg.toDouble() else mapController.heading,
             speed = src.spd,
-            toNext = if (_nav.value.active) _nav.value.toNext else null,
-            navActive = _nav.value.active
+            toNext = if (navState.active) navState.toNext else null,
+            navActive = navState.active
         )
     }
 
@@ -1360,55 +1376,131 @@ class SayaratiViewModel(
             "خرائط قوقل: https://maps.google.com/?q=$latStr,$lngStr"
     }
 
+    private fun pushPhoneMarkerToMap(lat: Double, lng: Double, gpsHdgDeg: Int) {
+        val isPhoneMode = AppPrefs.mode.value == AppMode.PHONE
+        val navActive = _nav.value.active
+        val cfg = AppPrefs.carIcon.value
+        val resolvedHdg: Double? = when {
+            gpsHdgDeg >= 0 && lastPhoneSpeedKmh >= 4 -> gpsHdgDeg.toDouble()
+            isPhoneMode && phoneCompassHeadingDeg >= 0.0 -> phoneCompassHeadingDeg
+            gpsHdgDeg >= 0 -> gpsHdgDeg.toDouble()
+            else -> null
+        }
+        val arrowColor = if (navActive) 0xFF2563EB.toInt() else 0xFF0EA5E9.toInt()
+        val arrowScale = if (navActive) {
+            maxOf(1.18f, cfg.size)
+        } else {
+            maxOf(1.04f, cfg.size * 0.96f)
+        }
+        mapController.updateUserLocation(
+            lat = lat,
+            lng = lng,
+            hdgDeg = resolvedHdg,
+            use3DArrow = isPhoneMode,
+            modelId = "arrow",
+            colorInt = arrowColor,
+            sizeScale = arrowScale,
+            showCone = true
+        )
+    }
+
+    private fun startPhoneCompass() {
+        if (phoneCompassListener != null) return
+        val sm = getApplication<Application>().getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        val sensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) ?: return
+        val rotMatrix = FloatArray(9)
+        val orientation = FloatArray(3)
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                if (AppPrefs.mode.value != AppMode.PHONE) return
+                SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+                SensorManager.getOrientation(rotMatrix, orientation)
+                val rawDeg = ((Math.toDegrees(orientation[0].toDouble()) % 360.0) + 360.0) % 360.0
+                if (!rawDeg.isFinite()) return
+
+                val prev = phoneCompassHeadingDeg
+                phoneCompassHeadingDeg = if (prev < 0.0) {
+                    rawDeg
+                } else {
+                    var delta = (rawDeg - prev) % 360.0
+                    if (delta > 180.0) delta -= 360.0
+                    if (delta < -180.0) delta += 360.0
+                    ((prev + delta * 0.22) % 360.0 + 360.0) % 360.0
+                }
+
+                // When stationary/walking slowly, rotate the phone's 3D arrow + heading beam smoothly with the compass
+                val now = SystemClock.elapsedRealtime()
+                if (lastPhoneSpeedKmh < 5 && _userPos.value != null && now - lastCompassPushMs >= 60L) {
+                    lastCompassPushMs = now
+                    mapController.updateUserHeading(phoneCompassHeadingDeg)
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        phoneCompassListener = listener
+        runCatching { sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI) }
+    }
+
+    private fun stopPhoneCompass() {
+        val listener = phoneCompassListener ?: return
+        phoneCompassListener = null
+        val sm = getApplication<Application>().getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        runCatching { sm?.unregisterListener(listener) }
+    }
+
     @android.annotation.SuppressLint("MissingPermission")
     private fun startPhoneSelfGps() {
         if (!hasLocationPermission() || phoneSelfListeners.isNotEmpty()) return
         val app = getApplication<Application>()
         val lm = app.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        startPhoneCompass()
 
         fun handlePhoneLocation(loc: Location, fromLiveStream: Boolean) {
-            // Accept up to 350m accuracy for map display so indoors & quick cold-starts work immediately
-            if (loc.accuracy > 350f) return
-            val prev = lastFreshUserLoc
-            if (prev != null && loc.provider == LocationManager.NETWORK_PROVIDER &&
-                prev.provider == LocationManager.GPS_PROVIDER &&
-                (SystemClock.elapsedRealtimeNanos() - prev.elapsedRealtimeNanos) < 25_000_000_000L &&
-                prev.accuracy < loc.accuracy
-            ) {
-                return
-            }
+            val fix = phoneGpsStabilizer.process(loc, allowCoarseColdStart = (_userPos.value == null)) ?: return
             lastFreshUserLoc = loc
-            val spdKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).roundToInt().coerceIn(0, 400) else 0
-            val hdg = if (loc.hasBearing() && spdKmh >= 3) loc.bearing.roundToInt() else -1
-            val now = System.currentTimeMillis()
-            val pt = Pt(loc.latitude, loc.longitude, now, spd = spdKmh, acc = loc.accuracy.roundToInt(), hdg = hdg)
+            lastPhoneSpeedKmh = fix.speedKmh
+
+            val navState = _nav.value
+            val (displayLat, displayLng) = if (navState.active && navState.route != null && navState.route.pts.size >= 2) {
+                GpsStabilizer.snapToActiveRoute(fix.lat, fix.lng, fix.headingDeg, navState.route.pts)
+            } else {
+                fix.lat to fix.lng
+            }
+
+            val pt = Pt(displayLat, displayLng, fix.timestampMs, spd = fix.speedKmh, acc = fix.accuracyM, hdg = fix.headingDeg)
             _userPos.value = pt
-            mapController.updateUserLocation(loc.latitude, loc.longitude)
+            pushPhoneMarkerToMap(displayLat, displayLng, fix.headingDeg)
 
             if (!initialCenteredOnUser) {
                 initialCenteredOnUser = true
-                mapController.goTo(loc.latitude, loc.longitude, 15.5)
+                mapController.goTo(displayLat, displayLng, 15.5)
             }
             if (fromLiveStream) {
-                updateSpeed(loc.latitude, loc.longitude, spdKmh, hdg)
-                if (_nav.value.active) {
-                    updateNavProgress(loc.latitude, loc.longitude, loc.accuracy.roundToInt())
+                updateSpeed(displayLat, displayLng, fix.speedKmh, fix.headingDeg)
+                if (navState.active) {
+                    updateNavProgress(displayLat, displayLng, fix.accuracyM)
                 }
-                checkOffTrailReturnAlert(loc.latitude, loc.longitude)
-                checkRoadHazardProximity(loc.latitude, loc.longitude, spdKmh, hdg)
-                maybePublishConvoyFix(loc.latitude, loc.longitude, spdKmh, hdg)
+                checkOffTrailReturnAlert(displayLat, displayLng)
+                checkRoadHazardProximity(displayLat, displayLng, fix.speedKmh, fix.headingDeg)
+                maybePublishConvoyFix(displayLat, displayLng, fix.speedKmh, fix.headingDeg)
                 if (AppPrefs.mode.value == AppMode.PHONE) {
+                    val followHdg = when {
+                        fix.headingDeg >= 0 && fix.speedKmh >= 4 -> fix.headingDeg.toDouble()
+                        phoneCompassHeadingDeg >= 0.0 -> phoneCompassHeadingDeg
+                        else -> mapController.userHeading
+                    }
                     mapController.followUpdate(
                         mode = _followMode.value,
-                        lat = loc.latitude,
-                        lng = loc.longitude,
-                        heading = if (hdg >= 0) hdg.toDouble() else mapController.heading,
-                        speed = spdKmh,
-                        toNext = if (_nav.value.active) _nav.value.toNext else null,
-                        navActive = _nav.value.active
+                        lat = displayLat,
+                        lng = displayLng,
+                        heading = followHdg,
+                        speed = fix.speedKmh,
+                        toNext = if (navState.active) navState.toNext else null,
+                        navActive = navState.active
                     )
                 }
-                if (_phoneRecording.value && loc.accuracy <= 80f) {
+                if (_phoneRecording.value && fix.accuracyM <= 65) {
                     val prevPt = lastPhoneSelfPt
                     if (prevPt == null || prevPt.distanceTo(pt) >= Keys.TRAIL_MIN_METERS) {
                         lastPhoneSelfPt = pt
@@ -1429,18 +1521,22 @@ class SayaratiViewModel(
             }
         }
 
-        // Seed immediately from best recent lastKnownLocation so user's blue dot appears instantaneously
+        // Seed immediately from best recent high-precision lastKnownLocation
         val allProviders = runCatching { lm.allProviders }.getOrDefault(emptyList())
+        val hasFused = Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in allProviders
+        val hasGps = LocationManager.GPS_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        val hasNet = LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+
         val seedProviders = buildList {
-            if (Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in allProviders) add(LocationManager.FUSED_PROVIDER)
-            if (LocationManager.GPS_PROVIDER in allProviders) add(LocationManager.GPS_PROVIDER)
-            if (LocationManager.NETWORK_PROVIDER in allProviders) add(LocationManager.NETWORK_PROVIDER)
+            if (hasGps) add(LocationManager.GPS_PROVIDER)
+            if (hasFused) add(LocationManager.FUSED_PROVIDER)
+            if (hasNet) add(LocationManager.NETWORK_PROVIDER)
         }
         val bestLast = seedProviders
             .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
             .filter { loc ->
                 val ageSec = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000_000.0
-                ageSec in 0.0..600.0 && loc.accuracy in 0.1f..350f
+                ageSec in 0.0..180.0 && loc.accuracy in 0.1f..160f
             }
             .minByOrNull { it.accuracy }
         if (bestLast != null) {
@@ -1457,30 +1553,32 @@ class SayaratiViewModel(
 
         val rawOnly = AppPrefs.gpsRaw.value
         runCatching {
-            if (!rawOnly && Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in allProviders) {
-                val l = makeListener()
-                phoneSelfListeners.add(l)
-                val req = android.location.LocationRequest.Builder(1000L)
-                    .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
-                    .setMinUpdateIntervalMillis(500L)
-                    .setMinUpdateDistanceMeters(0f)
-                    .build()
-                lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, app.mainExecutor, l)
-            }
-            if (LocationManager.GPS_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            if (hasGps) {
                 val l = makeListener()
                 phoneSelfListeners.add(l)
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, l, Looper.getMainLooper())
             }
-            if (!rawOnly && LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            if (!rawOnly && hasFused && Build.VERSION.SDK_INT >= 31) {
                 val l = makeListener()
                 phoneSelfListeners.add(l)
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 2f, l, Looper.getMainLooper())
+                val req = android.location.LocationRequest.Builder(1000L)
+                    .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
+                    .setMinUpdateIntervalMillis(750L)
+                    .setMinUpdateDistanceMeters(0f)
+                    .build()
+                lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, app.mainExecutor, l)
+            } else if (!rawOnly && !hasGps && hasNet) {
+                // Only register coarse network updates when neither GPS nor Fused is available
+                val l = makeListener()
+                phoneSelfListeners.add(l)
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, l, Looper.getMainLooper())
             }
         }
     }
 
     private fun stopPhoneSelfGps() {
+        stopPhoneCompass()
+        phoneGpsStabilizer.reset()
         if (phoneSelfListeners.isEmpty()) return
         val lm = getApplication<Application>().getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         phoneSelfListeners.forEach { l -> runCatching { lm?.removeUpdates(l) } }
@@ -1851,7 +1949,8 @@ class SayaratiViewModel(
             mapController.updatePins(if (cfg.has("pins")) AppPrefs.pins.value else emptyList())
             mapController.updateHazards(if (cfg.has("hazards")) _roadHazards.value else emptyList(), _convoy.value.code)
             mapController.updateTracks(cfg.has("tracks"))
-            lastFreshUserLoc?.let { mapController.updateUserLocation(it.latitude, it.longitude) }
+            _userPos.value?.let { pushPhoneMarkerToMap(it.lat, it.lng, it.hdg) }
+                ?: lastFreshUserLoc?.let { pushPhoneMarkerToMap(it.latitude, it.longitude, -1) }
             // Run heavy overlays concurrently so toggling one layer never waits on another
             if (cfg.has("names")) launch { refreshNames(fetch = false) }
             else mapController.updateNames(emptyList(), cfg.isDarkBase, cfg.themeId)
@@ -2175,20 +2274,33 @@ class SayaratiViewModel(
             val signals = mutableListOf<CancellationSignal>()
 
             fun acceptFix(loc: Location) {
+                // Never let a coarse network fix overwrite an active sharp GPS lock
+                val curUser = _userPos.value
+                val nowMs = System.currentTimeMillis()
+                if (curUser != null && nowMs - curUser.t < 20_000L && curUser.acc in 1..25 &&
+                    loc.provider == LocationManager.NETWORK_PROVIDER && loc.accuracy > 30f
+                ) {
+                    return
+                }
                 val prev = bestFix
                 val isBetter = prev == null || loc.accuracy < prev.accuracy ||
                     (loc.provider == LocationManager.GPS_PROVIDER && prev.provider != LocationManager.GPS_PROVIDER && loc.accuracy <= prev.accuracy + 20f)
                 if (!isBetter) return
                 bestFix = loc
+                val fix = phoneGpsStabilizer.process(loc, allowCoarseColdStart = (_userPos.value == null))
+                val useLat = fix?.lat ?: loc.latitude
+                val useLng = fix?.lng ?: loc.longitude
+                val spdKmh = fix?.speedKmh ?: if (loc.hasSpeed()) (loc.speed * 3.6f).roundToInt().coerceIn(0, 400) else 0
+                val hdg = fix?.headingDeg ?: if (loc.hasBearing() && spdKmh >= 4) loc.bearing.roundToInt() else -1
+                val accM = fix?.accuracyM ?: loc.accuracy.roundToInt()
                 lastFreshUserLoc = loc
-                val spdKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).roundToInt().coerceIn(0, 400) else 0
-                val hdg = if (loc.hasBearing() && spdKmh >= 3) loc.bearing.roundToInt() else -1
-                _userPos.value = Pt(loc.latitude, loc.longitude, System.currentTimeMillis(), spd = spdKmh, acc = loc.accuracy.roundToInt(), hdg = hdg)
-                mapController.updateUserLocation(loc.latitude, loc.longitude)
-                if (animate && (!movedCamera || loc.accuracy < 35f)) {
+                lastPhoneSpeedKmh = spdKmh
+                _userPos.value = Pt(useLat, useLng, nowMs, spd = spdKmh, acc = accM, hdg = hdg)
+                pushPhoneMarkerToMap(useLat, useLng, hdg)
+                if (animate && (!movedCamera || accM < 35)) {
                     movedCamera = true
                     initialCenteredOnUser = true
-                    mapController.goTo(loc.latitude, loc.longitude, 16.0)
+                    mapController.goTo(useLat, useLng, 16.0)
                 }
             }
 
@@ -2266,7 +2378,7 @@ class SayaratiViewModel(
             // In Phone Mode, snap immediately to user's own live GPS if recent, then refine in background
             val u = _userPos.value
             if (u != null && System.currentTimeMillis() - u.t < 30_000L) {
-                mapController.updateUserLocation(u.lat, u.lng)
+                pushPhoneMarkerToMap(u.lat, u.lng, u.hdg)
                 mapController.goTo(u.lat, u.lng, 16.0)
                 emitToast("📍 موقعك الحالي (دقة ${u.acc} م)")
                 requestFreshUserLocation(animate = false, showToast = false)
@@ -2527,6 +2639,18 @@ class SayaratiViewModel(
         mapController.updateRouteStops(st.stops.map { it.lat to it.lng })
         VoiceEngine.say("بدأت الملاحة")
         engageFollow()
+        if (AppPrefs.mode.value == AppMode.PHONE) {
+            _userPos.value?.let { u ->
+                val initHdg = if (u.hdg >= 0) {
+                    u.hdg
+                } else if (r.pts.size >= 2) {
+                    GeoMath.bearing(r.pts[0].first, r.pts[0].second, r.pts[1].first, r.pts[1].second).roundToInt()
+                } else {
+                    -1
+                }
+                pushPhoneMarkerToMap(u.lat, u.lng, initHdg)
+            }
+        }
         currentUserOrigin()?.let { updateNavProgress(it.first, it.second, 0) }
     }
 
@@ -2707,6 +2831,9 @@ class SayaratiViewModel(
         mapController.updateRoute(null)
         mapController.updateAlternativeRoutes(emptyList())
         mapController.updateRouteStops(emptyList())
+        if (AppPrefs.mode.value == AppMode.PHONE) {
+            _userPos.value?.let { u -> pushPhoneMarkerToMap(u.lat, u.lng, u.hdg) }
+        }
     }
 
     // ---- Speed & Saher Guard ----
@@ -2717,22 +2844,34 @@ class SayaratiViewModel(
 
     private fun updateSpeed(lat: Double, lng: Double, kmh: Int, hdg: Int = -1) {
         val now = System.currentTimeMillis()
-        val moved = if (lastSpeedLat == 0.0) 9999.0 else GeoMath.meters(lat, lng, lastSpeedLat, lastSpeedLng)
-        val headingDeg = if (hdg >= 0) hdg.toDouble() else mapController.heading.takeIf { it >= 0.0 }
-        val turnedSignificantly = headingDeg != null && lastSpeedHdg >= 0.0 &&
-            kotlin.math.abs(((headingDeg - lastSpeedHdg) % 360.0 + 540.0) % 360.0 - 180.0) >= 45.0 &&
-            moved >= 35.0
-        val due = now - lastSpeedFetchAt > 10_000L && (moved >= 80.0 || turnedSignificantly || now - lastSpeedFetchAt > 45_000L)
-        if (kmh >= 5 && due) {
-            lastSpeedFetchAt = now
-            lastSpeedLat = lat
-            lastSpeedLng = lng
-            if (headingDeg != null) lastSpeedHdg = headingDeg
-            viewModelScope.launch {
-                val res = SpeedLookup.query(lat, lng, headingDeg = headingDeg, speedKmh = kmh) ?: return@launch
-                speedCams = res.cameras
-                if (res.limit != null) {
-                    _speed.value = _speed.value.copy(limit = res.limit)
+        val fallbackHdg = if (AppPrefs.mode.value == AppMode.PHONE) mapController.userHeading else mapController.heading
+        val headingDeg = if (hdg >= 0) hdg.toDouble() else fallbackHdg.takeIf { it >= 0.0 }
+
+        if (kmh >= 4) {
+            // 1. Instant 0ms local road-corridor match on every GPS tick (updates immediately upon turning onto a new road!)
+            val localMatch = SpeedLookup.matchCached(lat, lng, headingDeg = headingDeg, speedKmh = kmh)
+            if (localMatch != null) {
+                speedCams = localMatch.cameras
+                if (localMatch.limit != null && localMatch.limit != _speed.value.limit) {
+                    _speed.value = _speed.value.copy(limit = localMatch.limit)
+                }
+            }
+
+            // 2. Refresh 450m road corridor asynchronously only when moving near cache edge or cache is empty
+            val needsNetworkCorridor = !SpeedLookup.hasFreshCacheFor(lat, lng)
+            val moved = if (lastSpeedLat == 0.0) 9999.0 else GeoMath.meters(lat, lng, lastSpeedLat, lastSpeedLng)
+            val dueNetwork = needsNetworkCorridor && (now - lastSpeedFetchAt > 4_500L || moved >= 150.0)
+            if (dueNetwork) {
+                lastSpeedFetchAt = now
+                lastSpeedLat = lat
+                lastSpeedLng = lng
+                if (headingDeg != null) lastSpeedHdg = headingDeg
+                viewModelScope.launch {
+                    val res = SpeedLookup.query(lat, lng, headingDeg = headingDeg, speedKmh = kmh) ?: return@launch
+                    speedCams = res.cameras
+                    if (res.limit != null) {
+                        _speed.value = _speed.value.copy(limit = res.limit)
+                    }
                 }
             }
         }
