@@ -426,5 +426,64 @@ class SayaratiAuditRobolectricTest {
             relUrl
         )
     }
+
+    @Test
+    fun saudiHumorEngineCooldownAndToggleTest() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        com.example.sayarati.service.HumanArabicVoiceService.init(app)
+        com.example.sayarati.service.SaudiHumorEngine.resetCooldownForTest()
+
+        // 1. Humor toggle defaults to ON and switches cleanly ON/OFF
+        assertTrue(
+            "Saudi humor should be ON by default",
+            com.example.sayarati.service.HumanArabicVoiceService.humorEnabled.value
+        )
+        com.example.sayarati.service.HumanArabicVoiceService.setHumorEnabled(false)
+        assertFalse(com.example.sayarati.service.HumanArabicVoiceService.humorEnabled.value)
+        com.example.sayarati.service.HumanArabicVoiceService.setHumorEnabled(true)
+        assertTrue(com.example.sayarati.service.HumanArabicVoiceService.humorEnabled.value)
+
+        // 2. Leading distance prefix is preserved while applying colloquial Saudi humor
+        val t0 = 1_700_000_000_000L
+        val humorousTurn = com.example.sayarati.service.SaudiHumorEngine.maybeApplyHumor(
+            saudiText = "بعد ميتين متر، خذ يمين",
+            enabled = true,
+            nowMs = t0,
+            forceTrigger = true
+        )
+        assertEquals("بعد ميتين متر، خذ يمين، درب الغانمين", humorousTurn)
+
+        // 3. Cooldown prevents back-to-back spamming (60s later MUST return unmodified text)
+        val duringCooldown = com.example.sayarati.service.SaudiHumorEngine.maybeApplyHumor(
+            saudiText = "انتبه، قدامك مطب",
+            enabled = true,
+            nowMs = t0 + 60_000L,
+            forceTrigger = false
+        )
+        assertEquals("انتبه، قدامك مطب", duringCooldown)
+
+        // 4. Disabled flag never modifies the navigation phrase
+        val disabledResult = com.example.sayarati.service.SaudiHumorEngine.maybeApplyHumor(
+            saudiText = "انتبه، قدامك كاميرا ساهر، هدّ السرعة",
+            enabled = false,
+            nowMs = t0 + com.example.sayarati.service.SaudiHumorEngine.COOLDOWN_MS + 10_000L,
+            forceTrigger = true
+        )
+        assertEquals("انتبه، قدامك كاميرا ساهر، هدّ السرعة", disabledResult)
+
+        // 5. Hazard humor categories trigger authentic Saudi colloquial lines
+        val bumpHumor = com.example.sayarati.service.SaudiHumorEngine.maybeApplyHumor(
+            saudiText = "انتبه، قدامك مطب",
+            enabled = true,
+            nowMs = t0 + com.example.sayarati.service.SaudiHumorEngine.COOLDOWN_MS + 20_000L,
+            forceTrigger = true
+        )
+        assertTrue("Expected Saudi bump humor phrase, got: $bumpHumor", bumpHumor.contains("فتّح عيونك"))
+        assertTrue(
+            "Offline common phrases should include signature Saudi humor phrases",
+            com.example.sayarati.service.HumanArabicVoiceService.commonNavPhrases.contains("خذ يمين، درب الغانمين")
+        )
+    }
 }
+
 

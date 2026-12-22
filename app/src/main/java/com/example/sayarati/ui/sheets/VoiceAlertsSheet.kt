@@ -77,6 +77,7 @@ fun VoiceAlertsSheetContent(
     val humanAiOn by HumanArabicVoiceService.enabled.collectAsState()
     val selectedHumanId by HumanArabicVoiceService.selectedPersonaId.collectAsState()
     val colloquialSaudi by HumanArabicVoiceService.colloquialSaudi.collectAsState()
+    val humorOn by HumanArabicVoiceService.humorEnabled.collectAsState()
     val humanStatus by HumanArabicVoiceService.statusNote.collectAsState()
     val prewarmProgress by HumanArabicVoiceService.prewarmProgress.collectAsState()
     val cachedCount by HumanArabicVoiceService.cachedCount.collectAsState()
@@ -216,6 +217,106 @@ fun VoiceAlertsSheetContent(
                             onCheckedChange = { HumanArabicVoiceService.setColloquialSaudi(it) },
                             colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SayGreen)
                         )
+                    }
+                }
+
+                // Light Saudi Colloquial Humor Toggle (occasional, non-annoying) + Preview button
+                val humorInteractive = colloquialSaudi && humanAiOn && masterOn
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.05f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (humorOn && humorInteractive) SayAccent.copy(alpha = 0.6f) else Color.White.copy(alpha = 0.1f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            onClick = { if (humorInteractive) HumanArabicVoiceService.setHumorEnabled(!humorOn) },
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("saudi_humor_switch")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "روح الدعابة والمزاح السعودي (أحياناً)",
+                                        color = if (humorInteractive) Color.White else SayMuted,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "مزحات خفيفة أحياناً مثل: خذ يمين درب الغانمين، قدامك مطب فتّح عيونك",
+                                        color = SayTextSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = humorOn && humorInteractive,
+                                    enabled = humorInteractive,
+                                    onCheckedChange = { HumanArabicVoiceService.setHumorEnabled(it) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = SayAccent
+                                    )
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                if (masterOn) {
+                                    if (!humanAiOn) HumanArabicVoiceService.setEnabled(true)
+                                    if (!colloquialSaudi) HumanArabicVoiceService.setColloquialSaudi(true)
+                                    HumanArabicVoiceService.previewRandomHumor()
+                                }
+                            },
+                            enabled = masterOn,
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (masterOn) SayAccent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.04f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (masterOn) SayAccent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("saudi_humor_preview_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    Icons.Filled.VolumeUp,
+                                    contentDescription = "تجربة مزحة سعودية",
+                                    tint = if (masterOn) SayAccent else SayMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "جرّب مزحة سعودية",
+                                    color = if (masterOn) Color.White else SayMuted,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 }
 

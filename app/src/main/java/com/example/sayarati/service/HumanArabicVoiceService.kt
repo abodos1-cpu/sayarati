@@ -142,7 +142,7 @@ object HumanArabicVoiceService {
         "الحمد لله على السلامة، وصلنا لوجهتك",
         "يا هلا والله في سيارتي، بعد ثلاثمية متر خذ يمين، درب السلامة",
         "ابتعدت عن مسار العودة، ارجع لمسارك"
-    )
+    ) + SaudiHumorEngine.signatureOfflineHumorPhrases
 
     private val backgroundEssentialPhrases = listOf(
         "توكلنا على الله، بدأت الملاحة، درب السلامة",
@@ -173,6 +173,9 @@ object HumanArabicVoiceService {
     private val _colloquialSaudi = MutableStateFlow(true)
     val colloquialSaudi: StateFlow<Boolean> = _colloquialSaudi.asStateFlow()
 
+    private val _humorEnabled = MutableStateFlow(true)
+    val humorEnabled: StateFlow<Boolean> = _humorEnabled.asStateFlow()
+
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
@@ -199,6 +202,7 @@ object HumanArabicVoiceService {
             val prefs = app.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
             _enabled.value = prefs.getBoolean("human_ai_voice_on", true)
             _colloquialSaudi.value = prefs.getBoolean("colloquial_saudi_on", true)
+            _humorEnabled.value = prefs.getBoolean("saudi_humor_on", true)
 
             // One-time upgrade so existing users immediately switch to NAMAA Saudi Voice
             val migrated = prefs.getBoolean("namaa_default_migrated_v1", false)
@@ -206,6 +210,7 @@ object HumanArabicVoiceService {
                 prefs.edit()
                     .putString("human_ai_voice_id", NAMAA_PERSONA_ID)
                     .putBoolean("colloquial_saudi_on", true)
+                    .putBoolean("saudi_humor_on", true)
                     .putBoolean("namaa_default_migrated_v1", true)
                     .apply()
             }
@@ -234,6 +239,22 @@ object HumanArabicVoiceService {
         _colloquialSaudi.value = on
         appContext?.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
             ?.edit()?.putBoolean("colloquial_saudi_on", on)?.apply()
+    }
+
+    fun setHumorEnabled(on: Boolean) {
+        _humorEnabled.value = on
+        appContext?.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("saudi_humor_on", on)?.apply()
+    }
+
+    fun previewRandomHumor() {
+        val sample = SaudiHumorEngine.nextPreviewPhrase()
+        speak(
+            text = sample,
+            urgent = true,
+            allowHumorSubstitution = false,
+            fallbackToDevice = { VoiceEngine.speakDeviceFallback(it, urgent = true) }
+        )
     }
 
     fun selectPersona(personaId: String, preview: Boolean = true) {
@@ -273,6 +294,7 @@ object HumanArabicVoiceService {
     fun speak(
         text: String,
         urgent: Boolean = false,
+        allowHumorSubstitution: Boolean = true,
         fallbackToDevice: (String) -> Unit
     ) {
         val raw = text.trim()
@@ -283,7 +305,12 @@ object HumanArabicVoiceService {
         }
         val persona = currentPersona()
         val useSaudi = _colloquialSaudi.value || persona.isNamaaSaudi
-        val spokenText = if (useSaudi) SaudiColloquialPhraser.toSaudiColloquial(raw) else raw
+        val baseSaudi = if (useSaudi) SaudiColloquialPhraser.toSaudiColloquial(raw) else raw
+        val spokenText = if (useSaudi && allowHumorSubstitution && _humorEnabled.value) {
+            SaudiHumorEngine.maybeApplyHumor(baseSaudi, enabled = true)
+        } else {
+            baseSaudi
+        }
         if (spokenText.isBlank()) return
 
         activeSpeakJob = scope.launch {

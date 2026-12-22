@@ -104,6 +104,191 @@ object SaudiColloquialPhraser {
     }
 }
 
+enum class SaudiHumorCategory {
+    TURN_RIGHT,
+    TURN_LEFT,
+    STRAIGHT,
+    UTURN,
+    ROUNDABOUT,
+    REROUTE,
+    SPEEDING,
+    SAHER,
+    BUMP,
+    POTHOLE,
+    TRAFFIC_SIGNAL,
+    NAV_START,
+    ARRIVAL,
+    LONG_DRIVE,
+    OFF_TRAIL
+}
+
+/**
+ * Adds light, authentic Saudi colloquial humor occasionally during navigation & alerts.
+ * Strictly rate-limited (cooldown + low probability) so >80% of guidance remains crisp and direct.
+ */
+object SaudiHumorEngine {
+    const val COOLDOWN_MS = 8L * 60_000L // At most one witty phrase every 8 minutes
+    private const val TRIGGER_PROBABILITY = 0.22f
+
+    private val phrasesByCategory: Map<SaudiHumorCategory, List<String>> = mapOf(
+        SaudiHumorCategory.TURN_RIGHT to listOf(
+            "خذ يمين، درب الغانمين",
+            "ميل يمين شوي، الوجهة قريبة"
+        ),
+        SaudiHumorCategory.TURN_LEFT to listOf(
+            "خذ يسار يا بطل، خلك مصحصح",
+            "يسار الحين، لا تروح علينا بعيد"
+        ),
+        SaudiHumorCategory.STRAIGHT to listOf(
+            "كمّل سيده، الطريق مفتوح لك يا كابتن"
+        ),
+        SaudiHumorCategory.UTURN to listOf(
+            "خذ فوق تحت، الظاهر نسينا شي ورا",
+            "ارجع فوق تحت، لفة شرفية ونكمل"
+        ),
+        SaudiHumorCategory.ROUNDABOUT to listOf(
+            "ادخل الدوار بهداوة، لا تاخذها لفتين"
+        ),
+        SaudiHumorCategory.REROUTE to listOf(
+            "طلعت عن المسار، ما عليك نضبط لك طريق ثاني الحين",
+            "شكلك أدرى بالطريق مني، لحظة أعيد لك المسار"
+        ),
+        SaudiHumorCategory.SPEEDING to listOf(
+            "هدّ يا الغالي، لا تسرع فالموت أسرع وأنت تحب الحياة",
+            "خفف شوي يا كابتن، ما حنا في سباق فورمولا",
+            "رجلك عن البنزين شوي، الراتب يبغاك"
+        ),
+        SaudiHumorCategory.SAHER to listOf(
+            "قدامك ساهر، خفف ولا تبتسم للكاميرا",
+            "انتبه ساهر قدامك، لا تهديهم مخالفة اليوم"
+        ),
+        SaudiHumorCategory.BUMP to listOf(
+            "قدامك مطب، فتّح عيونك لا يطير الشاهي",
+            "انتبه مطب قدامك، ارحم مساعدات الموتر"
+        ),
+        SaudiHumorCategory.POTHOLE to listOf(
+            "قدامك حفرة في الخط، تفاداها لا تروح الجنوط"
+        ),
+        SaudiHumorCategory.TRAFFIC_SIGNAL to listOf(
+            "على مهلك، لا تتهور وتقطع الإشارة وتجيب العيد",
+            "الزحمة قدامك، وسّع صدرك وخذ نفس"
+        ),
+        SaudiHumorCategory.NAV_START to listOf(
+            "توكلنا على الله، اربط الحزام ودرب السلامة",
+            "يا الله مشينا، وعسى طريقك كله تساهيل"
+        ),
+        SaudiHumorCategory.ARRIVAL to listOf(
+            "الحمد لله على السلامة، وصلنا يا بطل",
+            "وصلنا بالسلامة، وأنا سويت اللي علي والباقي عليك"
+        ),
+        SaudiHumorCategory.LONG_DRIVE to listOf(
+            "لك وقت طويل تسوق يا الغالي، وقف خذ لك كوب قهوة وريّح شوي"
+        ),
+        SaudiHumorCategory.OFF_TRAIL to listOf(
+            "ابتعدت عن أثرك شوي، ارجع لمسارك لا نضيع المعاميل"
+        )
+    )
+
+    val signatureOfflineHumorPhrases: List<String> = listOf(
+        "خذ يمين، درب الغانمين",
+        "قدامك مطب، فتّح عيونك لا يطير الشاهي",
+        "قدامك ساهر، خفف ولا تبتسم للكاميرا",
+        "هدّ يا الغالي، لا تسرع فالموت أسرع وأنت تحب الحياة",
+        "على مهلك، لا تتهور وتقطع الإشارة وتجيب العيد",
+        "الحمد لله على السلامة، وصلنا يا بطل"
+    )
+
+    private val rotationCursor = java.util.concurrent.ConcurrentHashMap<SaudiHumorCategory, Int>()
+    private var previewIndex = 0
+
+    @Volatile
+    private var lastHumorAtMs: Long = 0L
+
+    fun resetCooldownForTest() {
+        lastHumorAtMs = 0L
+        rotationCursor.clear()
+    }
+
+    fun nextPreviewPhrase(): String {
+        val all = signatureOfflineHumorPhrases + listOf(
+            "خذ فوق تحت، الظاهر نسينا شي ورا",
+            "ادخل الدوار بهداوة، لا تاخذها لفتين",
+            "شكلك أدرى بالطريق مني، لحظة أعيد لك المسار",
+            "رجلك عن البنزين شوي، الراتب يبغاك",
+            "ابتعدت عن أثرك شوي، ارجع لمسارك لا نضيع المعاميل"
+        )
+        val pick = all[previewIndex % all.size]
+        previewIndex++
+        return pick
+    }
+
+    fun detectCategory(saudiText: String): SaudiHumorCategory? {
+        val t = saudiText.trim()
+        return when {
+            "ساهر" in t || "رادار" in t -> SaudiHumorCategory.SAHER
+            "مطب" in t -> SaudiHumorCategory.BUMP
+            "حفرة" in t -> SaudiHumorCategory.POTHOLE
+            "تجاوزت السرعة" in t || "خفف سرعتك" in t -> SaudiHumorCategory.SPEEDING
+            "زحمة" in t || "زحام" in t || "إشارة" in t -> SaudiHumorCategory.TRAFFIC_SIGNAL
+            "فوق تحت" in t || "يوتيرن" in t -> SaudiHumorCategory.UTURN
+            "الدوار" in t -> SaudiHumorCategory.ROUNDABOUT
+            "نعيد لك المسار" in t || "إعادة حساب" in t -> SaudiHumorCategory.REROUTE
+            "بدأت الملاحة" in t -> SaudiHumorCategory.NAV_START
+            "وصلنا" in t || "وصلت" in t -> SaudiHumorCategory.ARRIVAL
+            "استراحة" in t || "وقت طويل" in t -> SaudiHumorCategory.LONG_DRIVE
+            "ابتعدت عن مسار العودة" in t || "انحراف" in t -> SaudiHumorCategory.OFF_TRAIL
+            "خذ يمين" in t || "لف يمين" in t -> SaudiHumorCategory.TURN_RIGHT
+            "خذ يسار" in t || "لف يسار" in t -> SaudiHumorCategory.TURN_LEFT
+            "كمّل سيده" in t -> SaudiHumorCategory.STRAIGHT
+            else -> null
+        }
+    }
+
+    /**
+     * Occasionally replaces a standard Saudi navigation/alert line with a matching light-hearted
+     * Saudi phrase while preserving any leading distance prefix (e.g. "بعد ميتين متر، ...").
+     */
+    fun maybeApplyHumor(
+        saudiText: String,
+        enabled: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+        forceTrigger: Boolean = false
+    ): String {
+        if (!enabled) return saudiText
+        val category = detectCategory(saudiText) ?: return saudiText
+        val candidates = phrasesByCategory[category].orEmpty()
+        if (candidates.isEmpty()) return saudiText
+
+        if (!forceTrigger) {
+            // Respect cooldown so humor never repeats frequently or annoys the driver
+            if (lastHumorAtMs > 0L && (nowMs - lastHumorAtMs) < COOLDOWN_MS) {
+                return saudiText
+            }
+            if (kotlin.random.Random.nextFloat() >= TRIGGER_PROBABILITY) {
+                return saudiText
+            }
+        }
+
+        val idx = rotationCursor[category] ?: 0
+        rotationCursor[category] = idx + 1
+        val witty = candidates[idx % candidates.size]
+        lastHumorAtMs = nowMs
+
+        // Keep leading distance prefix (e.g. "بعد ميتين متر، ...") intact so driving directions stay accurate
+        val distPrefix = Regex("^(بعد\\s+[^،]+)،\\s*").find(saudiText)?.groupValues?.getOrNull(1)
+        val keepPrefix = distPrefix != null && category in setOf(
+            SaudiHumorCategory.TURN_RIGHT,
+            SaudiHumorCategory.TURN_LEFT,
+            SaudiHumorCategory.UTURN,
+            SaudiHumorCategory.ROUNDABOUT,
+            SaudiHumorCategory.SAHER,
+            SaudiHumorCategory.BUMP,
+            SaudiHumorCategory.POTHOLE
+        )
+        return if (keepPrefix) "$distPrefix، $witty" else witty
+    }
+}
+
 data class GradioEndpointSpec(
     val apiName: String,
     val dataPayload: JSONArray
