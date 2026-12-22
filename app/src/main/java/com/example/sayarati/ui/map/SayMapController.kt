@@ -53,6 +53,8 @@ import com.example.sayarati.model.Place
 import com.example.sayarati.model.Pt
 import com.example.sayarati.model.RoadHazard
 import com.example.sayarati.model.Tower
+import com.example.sayarati.model.TrafficSegment
+import com.example.sayarati.model.TrafficSeverity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -156,6 +158,7 @@ class SayMapController {
     private var lastCarColor: String = "#2563EB"
     private var currentCarImageKey: String? = null
     private var routePts: List<Pair<Double, Double>>? = null
+    private var routeTrafficSegs: List<TrafficSegment> = emptyList()
     private var routePassedPts: List<Pair<Double, Double>> = emptyList()
     private var routeRemainingPts: List<Pair<Double, Double>> = emptyList()
     private var mapVisualCfg: MapVisualConfig = MapVisualConfig()
@@ -232,7 +235,7 @@ class SayMapController {
         if (routeRemainingPts.size >= 2 || routePassedPts.size >= 2) {
             updateRouteProgress(routePassedPts, routeRemainingPts)
         } else {
-            routePts?.let { updateRoute(it) }
+            routePts?.let { updateRoute(it, routeTrafficSegs) }
         }
         if (routeStopPts.isNotEmpty()) updateRouteStops(routeStopPts)
         val uLa = userLat
@@ -330,6 +333,19 @@ class SayMapController {
             s.addLayer(
                 LineLayer("say-route-layer", "say-route-src").withProperties(
                     PropertyFactory.lineColor("#2563EB"),
+                    PropertyFactory.lineWidth(8.5f),
+                    PropertyFactory.lineOpacity(0.96f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+                )
+            )
+        }
+        // 2c-2. Live Traffic Congestion Overlay Segments along Remaining Route
+        if (s.getSource("say-route-traffic-src") == null) {
+            s.addSource(GeoJsonSource("say-route-traffic-src", emptyFc()))
+            s.addLayer(
+                LineLayer("say-route-traffic-layer", "say-route-traffic-src").withProperties(
+                    PropertyFactory.lineColor(Expression.get("color")),
                     PropertyFactory.lineWidth(8.5f),
                     PropertyFactory.lineOpacity(0.96f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
@@ -852,31 +868,71 @@ class SayMapController {
         ).toString()
     }
 
-    fun updateRoute(pts: List<Pair<Double, Double>>?) {
+    private fun trafficSegmentsFc(
+        pts: List<Pair<Double, Double>>,
+        segs: List<TrafficSegment>,
+        minIdx: Int = 0
+    ): String {
+        if (pts.size < 2 || segs.isEmpty()) return emptyFc()
+        val features = JSONArray()
+        for (seg in segs) {
+            if (seg.severity == TrafficSeverity.FREE) continue
+            val s = seg.startIdx.coerceAtLeast(minIdx).coerceIn(0, pts.lastIndex)
+            val e = seg.endIdx.coerceIn(s, pts.lastIndex)
+            if (e <= s) continue
+            val coords = JSONArray()
+            for (i in s..e) {
+                coords.put(JSONArray().put(pts[i].second).put(pts[i].first))
+            }
+            features.put(
+                JSONObject()
+                    .put("type", "Feature")
+                    .put("properties", JSONObject().put("color", seg.severity.colorHex))
+                    .put("geometry", JSONObject().put("type", "LineString").put("coordinates", coords))
+            )
+        }
+        if (features.length() == 0) return emptyFc()
+        return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
+    }
+
+    fun updateRoute(
+        pts: List<Pair<Double, Double>>?,
+        trafficSegments: List<TrafficSegment> = emptyList()
+    ) {
         routePts = pts
+        routeTrafficSegs = trafficSegments
         routePassedPts = emptyList()
         routeRemainingPts = pts ?: emptyList()
         if (pts == null || pts.size < 2) {
             setGeoJson("say-route-passed-src", emptyFc())
             setGeoJson("say-route-src", emptyFc())
+            setGeoJson("say-route-traffic-src", emptyFc())
             setGeoJson("say-dest-src", emptyFc())
             return
         }
         setGeoJson("say-route-passed-src", emptyFc())
         setGeoJson("say-route-src", lineStringFc(pts))
+        setGeoJson("say-route-traffic-src", trafficSegmentsFc(pts, trafficSegments, minIdx = 0))
         val end = pts.last()
         setGeoJson("say-dest-src", pointFc(end.first, end.second, JSONObject()))
     }
 
     fun updateRouteProgress(
         passedPts: List<Pair<Double, Double>>,
-        remainingPts: List<Pair<Double, Double>>
+        remainingPts: List<Pair<Double, Double>>,
+        passedStartIdx: Int = 0
     ) {
         routePassedPts = passedPts
         routeRemainingPts = remainingPts
         val hidePassed = mapVisualCfg.routePassedColorHex.equals("none", ignoreCase = true)
         setGeoJson("say-route-passed-src", if (hidePassed) emptyFc() else lineStringFc(passedPts))
         setGeoJson("say-route-src", lineStringFc(remainingPts))
+        val fullPts = routePts
+        if (fullPts != null && routeTrafficSegs.isNotEmpty()) {
+            setGeoJson("say-route-traffic-src", trafficSegmentsFc(fullPts, routeTrafficSegs, minIdx = passedStartIdx))
+        } else {
+            setGeoJson("say-route-traffic-src", emptyFc())
+        }
         val end = remainingPts.lastOrNull() ?: routePts?.lastOrNull()
         if (end != null) {
             setGeoJson("say-dest-src", pointFc(end.first, end.second, JSONObject()))
@@ -909,6 +965,9 @@ class SayMapController {
         )
         (s.getLayer("say-route-layer") as? LineLayer)?.setProperties(
             PropertyFactory.lineColor(routeColor),
+            PropertyFactory.lineWidth(w)
+        )
+        (s.getLayer("say-route-traffic-layer") as? LineLayer)?.setProperties(
             PropertyFactory.lineWidth(w)
         )
         (s.getLayer("say-route-passed-layer") as? LineLayer)?.setProperties(
@@ -1887,50 +1946,56 @@ fun SayMapView(
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            runCatching { MapLibre.getInstance(ctx.applicationContext) }
-            // Use default GLSurfaceView mode (textureMode = false) to avoid
-            // MapLibre 11.x TextureViewRenderThread EGL SIGSEGV crashes.
-            val options = MapLibreMapOptions.createFromAttributes(ctx).textureMode(false)
-            MapView(ctx, options).apply {
-                runCatching {
-                    onCreate(null)
-                    val state = lifecycleOwner.lifecycle.currentState
-                    if (state.isAtLeast(Lifecycle.State.STARTED) && !lifecycleFlags[0]) {
-                        lifecycleFlags[0] = true
-                        onStart()
-                    }
-                    if (state.isAtLeast(Lifecycle.State.RESUMED) && !lifecycleFlags[1]) {
-                        lifecycleFlags[1] = true
-                        onResume()
-                    }
-                }
-                mapViewHolder[0] = this
-                getMapAsync { m ->
-                    if (mapViewHolder[0] !== this) return@getMapAsync
+            runCatching {
+                MapLibre.getInstance(ctx.applicationContext)
+                // Use default GLSurfaceView mode (textureMode = false) to avoid
+                // MapLibre 11.x TextureViewRenderThread EGL SIGSEGV crashes.
+                val options = MapLibreMapOptions.createFromAttributes(ctx).textureMode(false)
+                MapView(ctx, options).apply {
                     runCatching {
-                        controller.attach(m)
-                        m.cameraPosition = CameraPosition.Builder()
-                            .target(LatLng(24.7136, 46.6753))
-                            .zoom(11.0)
-                            .build()
-                        m.addOnCameraMoveStartedListener { reason ->
-                            if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
-                                onUserMove()
+                        onCreate(null)
+                        val state = lifecycleOwner.lifecycle.currentState
+                        if (state.isAtLeast(Lifecycle.State.STARTED) && !lifecycleFlags[0]) {
+                            lifecycleFlags[0] = true
+                            onStart()
+                        }
+                        if (state.isAtLeast(Lifecycle.State.RESUMED) && !lifecycleFlags[1]) {
+                            lifecycleFlags[1] = true
+                            onResume()
+                        }
+                    }
+                    mapViewHolder[0] = this
+                    getMapAsync { m ->
+                        if (mapViewHolder[0] !== this) return@getMapAsync
+                        runCatching {
+                            controller.attach(m)
+                            m.cameraPosition = CameraPosition.Builder()
+                                .target(LatLng(24.7136, 46.6753))
+                                .zoom(11.0)
+                                .build()
+                            m.addOnCameraMoveStartedListener { reason ->
+                                if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                                    onUserMove()
+                                }
+                            }
+                            m.addOnCameraIdleListener { onIdle() }
+                            m.addOnMapClickListener { ll ->
+                                onTap(ll.latitude, ll.longitude)
+                                true
+                            }
+                            m.addOnMapLongClickListener { ll ->
+                                onLongPress(ll.latitude, ll.longitude)
+                                true
+                            }
+                            if (!styleContent.isNullOrBlank()) {
+                                applyStyle(m, styleContent)
                             }
                         }
-                        m.addOnCameraIdleListener { onIdle() }
-                        m.addOnMapClickListener { ll ->
-                            onTap(ll.latitude, ll.longitude)
-                            true
-                        }
-                        m.addOnMapLongClickListener { ll ->
-                            onLongPress(ll.latitude, ll.longitude)
-                            true
-                        }
-                        if (!styleContent.isNullOrBlank()) {
-                            applyStyle(m, styleContent)
-                        }
                     }
+                }
+            }.getOrElse {
+                android.widget.FrameLayout(ctx).apply {
+                    setBackgroundColor(0xFF0F1720.toInt())
                 }
             }
         }

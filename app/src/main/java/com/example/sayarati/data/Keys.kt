@@ -38,6 +38,12 @@ object Keys {
     val sentinel: String
         get() = get("sentinel")
 
+    val tomTom: String
+        get() = get("tomtom")
+
+    val googleRoutes: String
+        get() = get("google_routes")
+
     fun isSet(v: String): Boolean = v.isNotBlank() && !v.startsWith("YOUR")
 
     fun raw(key: String): String = get(key)

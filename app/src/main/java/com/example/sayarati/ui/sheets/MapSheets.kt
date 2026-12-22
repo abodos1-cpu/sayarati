@@ -97,7 +97,9 @@ import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.IdentifyHit
 import com.example.sayarati.model.NearbyCat
+import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Place
+import com.example.sayarati.model.TrafficSeverity
 import com.example.sayarati.model.kNearbyCats
 import com.example.sayarati.ui.components.PlaceInsightsSection
 import com.example.sayarati.ui.components.rememberVoiceSearchController
@@ -721,13 +723,26 @@ fun SearchSheetContent(
     onShowAllOnMap: (query: String, places: List<Place>, selectedIndex: Int) -> Unit,
     onPickCategoryOnMap: (NearbyCat) -> Unit,
     onPickAlongRouteOnMap: ((NearbyCat) -> Unit)? = null,
-    onVoiceQueryOnMap: ((String) -> Unit)? = null
+    onVoiceQueryOnMap: ((String) -> Unit)? = null,
+    onNavigateToPin: ((Pin) -> Unit)? = null,
+    onSetHomeOrWork: ((kind: String) -> Unit)? = null
 ) {
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     val recentSearches by AppPrefs.recentSearches.collectAsState()
+    val savedPins by AppPrefs.pins.collectAsState()
+    val commuteEstimates by vm.commuteEstimates.collectAsState()
+    val homePin = remember(savedPins) { vm.findHomePin(savedPins) }
+    val workPin = remember(savedPins) { vm.findWorkPin(savedPins) }
+    val otherSavedPins = remember(savedPins, homePin, workPin) {
+        savedPins.filter { it.id != homePin?.id && it.id != workPin?.id }
+    }
+
+    LaunchedEffect(Unit) {
+        vm.refreshCommuteEstimates(force = false)
+    }
 
     val voiceController = rememberVoiceSearchController(
         onResult = { spoken ->
@@ -750,10 +765,15 @@ fun SearchSheetContent(
             errorMsg = null
             return@LaunchedEffect
         }
+        val origin = vm.currentUserOrigin() ?: (vm.mapController.camera.value.lat to vm.mapController.camera.value.lng)
+        val savedMatches = vm.searchSavedPins(q, origin)
+        if (savedMatches.isNotEmpty()) {
+            results = savedMatches
+            errorMsg = null
+        }
         delay(280L)
         loading = true
         errorMsg = null
-        val origin = vm.currentUserOrigin() ?: (vm.mapController.camera.value.lat to vm.mapController.camera.value.lng)
         // Support pasting WhatsApp / Google Maps links or raw coordinates directly into Search!
         val linkPlace = LocationLinkParser.parseTextOrUrl(q)
         if (linkPlace != null) {
@@ -765,11 +785,20 @@ fun SearchSheetContent(
         val found = runCatching { GeoAndRouting.search(q, origin.first, origin.second) }.getOrNull()
         loading = false
         if (found == null) {
-            results = emptyList()
-            errorMsg = "خوادم البحث مشغولة حالياً — جرب مرة ثانية"
+            if (savedMatches.isNotEmpty()) {
+                results = savedMatches
+                errorMsg = null
+            } else {
+                results = emptyList()
+                errorMsg = "خوادم البحث مشغولة حالياً — جرب مرة ثانية"
+            }
         } else {
-            results = found
-            if (found.isEmpty()) errorMsg = "ما لقينا نتائج لـ «$q»"
+            val dedupedRemote = found.filter { remote ->
+                savedMatches.none { s -> GeoMath.meters(s.lat, s.lng, remote.lat, remote.lng) < 60.0 }
+            }
+            val combined = savedMatches + dedupedRemote
+            results = combined
+            if (combined.isEmpty()) errorMsg = "ما لقينا نتائج لـ «$q»"
         }
     }
 
@@ -838,6 +867,118 @@ fun SearchSheetContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+        }
+
+        // Favorite Shortcuts Strip (Home / Work with live traffic ETA + saved favorites — 1 tap to navigate!)
+        if (query.isBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "⭐ اختصارات أماكني المفضلة (انطلاق فوري بالأسرع)",
+                    color = SayAccent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val homeEst = commuteEstimates["home"]
+                    val workEst = commuteEstimates["work"]
+                    FavoriteShortcutTile(
+                        emoji = "🏠",
+                        title = homePin?.name ?: "البيت",
+                        subtitle = when {
+                            homePin == null -> "تعيين موقعي الحالي"
+                            homeEst != null -> {
+                                val mins = (homeEst.durationSeconds / 60.0).toInt().coerceAtLeast(1)
+                                "${homeEst.severity.emoji} $mins د"
+                            }
+                            else -> "انطلق الآن"
+                        },
+                        accentColor = when (homeEst?.severity) {
+                            TrafficSeverity.HEAVY, TrafficSeverity.SEVERE -> SayRed
+                            TrafficSeverity.MODERATE -> SayAccent
+                            else -> SayGreen
+                        },
+                        isSet = homePin != null,
+                        modifier = Modifier.weight(1f).testTag("search_shortcut_home"),
+                        onClick = {
+                            if (homePin != null) {
+                                if (onNavigateToPin != null) onNavigateToPin(homePin)
+                                else onPlaceSelected(Place(homePin.name, "⭐ البيت", homePin.lat, homePin.lng, icon = "🏠"))
+                            } else {
+                                onSetHomeOrWork?.invoke("home")
+                            }
+                        }
+                    )
+                    FavoriteShortcutTile(
+                        emoji = "💼",
+                        title = workPin?.name ?: "العمل",
+                        subtitle = when {
+                            workPin == null -> "تعيين موقعي الحالي"
+                            workEst != null -> {
+                                val mins = (workEst.durationSeconds / 60.0).toInt().coerceAtLeast(1)
+                                "${workEst.severity.emoji} $mins د"
+                            }
+                            else -> "انطلق الآن"
+                        },
+                        accentColor = when (workEst?.severity) {
+                            TrafficSeverity.HEAVY, TrafficSeverity.SEVERE -> SayRed
+                            TrafficSeverity.MODERATE -> SayAccent
+                            else -> SayBlue
+                        },
+                        isSet = workPin != null,
+                        modifier = Modifier.weight(1f).testTag("search_shortcut_work"),
+                        onClick = {
+                            if (workPin != null) {
+                                if (onNavigateToPin != null) onNavigateToPin(workPin)
+                                else onPlaceSelected(Place(workPin.name, "⭐ العمل", workPin.lat, workPin.lng, icon = "💼"))
+                            } else {
+                                onSetHomeOrWork?.invoke("work")
+                            }
+                        }
+                    )
+                }
+                if (otherSavedPins.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        otherSavedPins.take(10).forEachIndexed { idx, pin ->
+                            val pinEmoji = when (pin.icon.lowercase(Locale.ROOT)) {
+                                "camp" -> "⛺"
+                                "fuel" -> "⛽"
+                                "water" -> "💧"
+                                else -> "⭐"
+                            }
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    if (onNavigateToPin != null) onNavigateToPin(pin)
+                                    else onPlaceSelected(Place(pin.name, "⭐ محفوظ", pin.lat, pin.lng, icon = pinEmoji))
+                                },
+                                label = {
+                                    Text(
+                                        "$pinEmoji ${pin.name}",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = SayAccent.copy(alpha = 0.14f),
+                                    labelColor = Color.White
+                                ),
+                                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.4f)),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("search_fav_pin_$idx")
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1554,3 +1695,62 @@ fun OfflinePickerSheetContent(vm: SayaratiViewModel, onDone: () -> Unit) {
         Spacer(Modifier.height(10.dp))
     }
 }
+
+@Composable
+private fun FavoriteShortcutTile(
+    emoji: String,
+    title: String,
+    subtitle: String,
+    accentColor: Color,
+    isSet: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (isSet) accentColor.copy(alpha = 0.14f) else SayTileBg,
+        border = BorderStroke(
+            width = if (isSet) 1.2.dp else 1.dp,
+            color = if (isSet) accentColor.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f)
+        ),
+        modifier = modifier.heightIn(min = 60.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(emoji, fontSize = 18.sp)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    color = if (isSet) accentColor else SayMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+

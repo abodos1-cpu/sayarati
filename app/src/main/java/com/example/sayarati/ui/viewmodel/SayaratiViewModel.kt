@@ -46,9 +46,12 @@ import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.data.SmartIdentify
 import com.example.sayarati.data.SpeedLookup
 import com.example.sayarati.data.TowersRepo
+import com.example.sayarati.data.TrafficRoutingEngine
 import com.example.sayarati.model.ActiveHazardWarning
 import com.example.sayarati.model.AppMode
+import com.example.sayarati.model.CommuteEstimate
 import com.example.sayarati.model.DisplayMode
+import com.example.sayarati.model.FasterRouteSuggestion
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.IdentifyHit
@@ -123,7 +126,8 @@ data class NavUiState(
     val alternatives: List<NavRoute> = emptyList(),
     val selectedIndex: Int = 0,
     val preference: RoutePreference = RoutePreference.FASTEST,
-    val stops: List<Place> = emptyList()
+    val stops: List<Place> = emptyList(),
+    val fasterRoute: FasterRouteSuggestion? = null
 ) {
     val active: Boolean get() = route != null && !previewMode
 }
@@ -372,6 +376,19 @@ class SayaratiViewModel(
     private var initialHazardsSynced = false
     private var convoyBannerDismissJob: Job? = null
     private var dismissedWarningHazardId: String? = null
+
+    // ---- Smart Commute (Home / Work) & Live Traffic Faster-Route Monitor ----
+    private val _commuteEstimates = MutableStateFlow<Map<String, CommuteEstimate>>(emptyMap())
+    val commuteEstimates: StateFlow<Map<String, CommuteEstimate>> = _commuteEstimates.asStateFlow()
+
+    private val _smartCommute = MutableStateFlow<CommuteEstimate?>(null)
+    val smartCommute: StateFlow<CommuteEstimate?> = _smartCommute.asStateFlow()
+
+    private var smartCommuteDismissedAt: Long = 0L
+    private var lastCommuteRefreshAt: Long = 0L
+    private var commuteRefreshJob: Job? = null
+    private var lastFasterRouteCheckAt: Long = 0L
+    private var fasterRouteJob: Job? = null
 
     fun currentUserId(): String = activeUid
 
@@ -923,6 +940,7 @@ class SayaratiViewModel(
         if (!initialCenteredOnUser) {
             requestFreshUserLocation(animate = true, showToast = false)
         }
+        refreshCommuteEstimates(force = false)
     }
 
     fun startCarMode() {
@@ -976,6 +994,7 @@ class SayaratiViewModel(
         if (!initialCenteredOnUser) {
             initialCenteredOnUser = true
             mapController.goTo(displayLat, displayLng, 15.0)
+            refreshCommuteEstimates(force = false)
         }
         if (navState.active) updateNavProgress(displayLat, displayLng, src.acc)
         checkOffTrailReturnAlert(displayLat, displayLng)
@@ -2015,6 +2034,7 @@ class SayaratiViewModel(
             AppPrefs.syncPinsAndLook(activeCloud())
         }
         emitToast("انحفظ «$name» وتزامن بين الجوال والسيارة ✅")
+        refreshCommuteEstimates(force = true)
     }
 
     fun updatePinIcon(id: String, icon: String) {
@@ -2026,6 +2046,7 @@ class SayaratiViewModel(
             }
             AppPrefs.syncPinsAndLook(activeCloud())
         }
+        refreshCommuteEstimates(force = true)
     }
 
     fun removePin(id: String) {
@@ -2039,6 +2060,152 @@ class SayaratiViewModel(
             }
             AppPrefs.syncPinsAndLook(activeCloud())
         }
+        refreshCommuteEstimates(force = true)
+    }
+
+    // ---- Favorite Home / Work Shortcuts & Smart Time-Aware Commute ETA ----
+    fun findHomePin(pins: List<Pin> = AppPrefs.pins.value): Pin? {
+        return pins.firstOrNull { it.icon.equals("home", ignoreCase = true) }
+            ?: pins.firstOrNull { p ->
+                val n = p.name.lowercase(Locale.ROOT)
+                n.contains("البيت") || n.contains("بيتي") || n.contains("المنزل") ||
+                    n.contains("منزلي") || n == "بيت" || n.contains("home")
+            }
+    }
+
+    fun findWorkPin(pins: List<Pin> = AppPrefs.pins.value): Pin? {
+        return pins.firstOrNull { it.icon.equals("work", ignoreCase = true) }
+            ?: pins.firstOrNull { p ->
+                val n = p.name.lowercase(Locale.ROOT)
+                n.contains("العمل") || n.contains("عملي") || n.contains("الدوام") ||
+                    n.contains("دوامي") || n.contains("المكتب") || n.contains("work") || n.contains("office")
+            }
+    }
+
+    fun saveHomeOrWorkPin(kind: String, lat: Double, lng: Double) {
+        val isHome = kind.equals("home", ignoreCase = true)
+        val icon = if (isHome) "home" else "work"
+        val label = if (isHome) "البيت" else "العمل"
+        val existing = if (isHome) findHomePin() else findWorkPin()
+        if (existing != null) {
+            removePin(existing.id)
+        }
+        smartCommuteDismissedAt = 0L
+        addPin(name = label, lat = lat, lng = lng, icon = icon)
+    }
+
+    fun searchSavedPins(rawQuery: String, origin: Pair<Double, Double>?): List<Place> {
+        val q = rawQuery.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) return emptyList()
+        val pins = AppPrefs.pins.value
+        if (pins.isEmpty()) return emptyList()
+        val homeId = findHomePin(pins)?.id
+        val workId = findWorkPin(pins)?.id
+
+        val wantsHome = q.contains("بيت") || q.contains("منزل") || q.contains("home")
+        val wantsWork = q.contains("عمل") || q.contains("دوام") || q.contains("مكتب") || q.contains("work")
+
+        return pins.filter { p ->
+            val n = p.name.lowercase(Locale.ROOT)
+            n.contains(q) ||
+                (wantsHome && p.id == homeId) ||
+                (wantsWork && p.id == workId)
+        }.map { p ->
+            val emoji = when {
+                p.id == homeId || p.icon.equals("home", true) -> "🏠"
+                p.id == workId || p.icon.equals("work", true) -> "💼"
+                p.icon.equals("camp", true) -> "⛺"
+                p.icon.equals("fuel", true) -> "⛽"
+                p.icon.equals("water", true) -> "💧"
+                else -> "⭐"
+            }
+            val dist = origin?.let { GeoMath.meters(it.first, it.second, p.lat, p.lng) }
+            Place(
+                name = p.name,
+                sub = "⭐ مكانك المحفوظ",
+                lat = p.lat,
+                lng = p.lng,
+                dist = dist,
+                icon = emoji,
+                categoryLabel = "محفوظ"
+            )
+        }.sortedBy { it.dist ?: Double.MAX_VALUE }
+    }
+
+    fun dismissSmartCommute() {
+        smartCommuteDismissedAt = System.currentTimeMillis()
+        _smartCommute.value = null
+    }
+
+    fun refreshCommuteEstimates(force: Boolean = false) {
+        val homePin = findHomePin()
+        val workPin = findWorkPin()
+        if (homePin == null && workPin == null) {
+            _commuteEstimates.value = emptyMap()
+            _smartCommute.value = null
+            return
+        }
+        val origin = currentUserOrigin() ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastCommuteRefreshAt < 180_000L && _commuteEstimates.value.isNotEmpty()) {
+            updateSmartCommuteCard(_commuteEstimates.value)
+            return
+        }
+        lastCommuteRefreshAt = now
+        commuteRefreshJob?.cancel()
+        commuteRefreshJob = viewModelScope.launch {
+            val hazards = _roadHazards.value
+            val out = LinkedHashMap<String, CommuteEstimate>()
+            listOfNotNull(
+                homePin?.let { Triple("home", "إلى البيت", it) },
+                workPin?.let { Triple("work", "إلى العمل", it) }
+            ).forEach { (kind, title, pin) ->
+                val straightDist = GeoMath.meters(origin.first, origin.second, pin.lat, pin.lng)
+                if (straightDist > 250.0) {
+                    val route = runCatching {
+                        GeoAndRouting.routeAlternatives(
+                            waypoints = listOf(origin, pin.lat to pin.lng),
+                            preference = RoutePreference.FASTEST,
+                            activeHazards = hazards
+                        ).firstOrNull()
+                    }.getOrNull()
+                    if (route != null) {
+                        out[kind] = CommuteEstimate(
+                            kind = kind,
+                            title = title,
+                            pin = pin,
+                            durationSeconds = route.duration,
+                            distanceMeters = route.distance,
+                            trafficDelaySeconds = route.trafficDelaySeconds,
+                            severity = route.overallTrafficSeverity,
+                            trafficSource = route.trafficSource
+                        )
+                    }
+                }
+            }
+            _commuteEstimates.value = out
+            updateSmartCommuteCard(out)
+        }
+    }
+
+    private fun updateSmartCommuteCard(estimates: Map<String, CommuteEstimate>) {
+        val now = System.currentTimeMillis()
+        if (now - smartCommuteDismissedAt < 3L * 3600_000L) {
+            _smartCommute.value = null
+            return
+        }
+        val cal = Calendar.getInstance()
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        val mins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val isWorkday = dow in Calendar.SUNDAY..Calendar.THURSDAY
+        val isMorning = isWorkday && mins in (5 * 60 + 30)..(11 * 60 + 30)
+
+        val preferred = if (isMorning) {
+            estimates["work"] ?: estimates["home"]
+        } else {
+            estimates["home"] ?: estimates["work"]
+        }
+        _smartCommute.value = preferred?.takeIf { it.distanceMeters > 350.0 }
     }
 
     // ---- Map Overlays & Idle Refresh ----
@@ -2899,10 +3066,15 @@ class SayaratiViewModel(
                 showPlacesOnMap(q, list, selectedIndex = 0)
                 return@launch
             }
+            val savedMatches = searchSavedPins(q, origin)
             runCatching {
                 GeoAndRouting.search(q, origin.first, origin.second)
             }.onSuccess { found ->
-                if (found.isEmpty()) {
+                val dedupedRemote = found.filter { remote ->
+                    savedMatches.none { s -> GeoMath.meters(s.lat, s.lng, remote.lat, remote.lng) < 60.0 }
+                }
+                val combined = savedMatches + sortSearchPlaces(dedupedRemote, sortMode)
+                if (combined.isEmpty()) {
                     _searchMap.value = _searchMap.value.copy(
                         loading = false,
                         rawResults = emptyList(),
@@ -2910,30 +3082,41 @@ class SayaratiViewModel(
                         error = "ما لقينا نتائج لـ «$q»"
                     )
                 } else {
-                    val sorted = sortSearchPlaces(found, sortMode)
                     _searchMap.value = _searchMap.value.copy(
                         loading = false,
-                        rawResults = sorted,
-                        results = sorted,
+                        rawResults = combined,
+                        results = combined,
                         selectedIndex = 0,
                         error = null
                     )
-                    mapController.updateSearchResults(sorted, 0)
-                    if (sorted.size == 1) {
-                        mapController.goTo(sorted[0].lat, sorted[0].lng, 15.8)
+                    mapController.updateSearchResults(combined, 0)
+                    if (combined.size == 1) {
+                        mapController.goTo(combined[0].lat, combined[0].lng, 15.8)
                     } else {
-                        mapController.fitSearchResults(origin, sorted)
+                        mapController.fitSearchResults(origin, combined)
                     }
                     enrichSelectedSearchPlace(0)
-                    loadPlaceReviews(sorted[0])
+                    loadPlaceReviews(combined[0])
                 }
             }.onFailure {
-                _searchMap.value = _searchMap.value.copy(
-                    loading = false,
-                    rawResults = emptyList(),
-                    results = emptyList(),
-                    error = "خوادم البحث مشغولة حالياً — حاول مرة أخرى"
-                )
+                if (savedMatches.isNotEmpty()) {
+                    _searchMap.value = _searchMap.value.copy(
+                        loading = false,
+                        rawResults = savedMatches,
+                        results = savedMatches,
+                        selectedIndex = 0,
+                        error = null
+                    )
+                    mapController.updateSearchResults(savedMatches, 0)
+                    mapController.goTo(savedMatches[0].lat, savedMatches[0].lng, 15.8)
+                } else {
+                    _searchMap.value = _searchMap.value.copy(
+                        loading = false,
+                        rawResults = emptyList(),
+                        results = emptyList(),
+                        error = "خوادم البحث مشغولة حالياً — حاول مرة أخرى"
+                    )
+                }
             }
         }
     }
@@ -3200,7 +3383,7 @@ class SayaratiViewModel(
             stops.forEach { add(it.lat to it.lng) }
             add(dest.lat to dest.lng)
         }
-        val alts = GeoAndRouting.routeAlternatives(waypoints, pref)
+        val alts = GeoAndRouting.routeAlternatives(waypoints, pref, _roadHazards.value)
         if (alts.isEmpty()) {
             _nav.value = _nav.value.copy(
                 loading = false,
@@ -3216,6 +3399,7 @@ class SayaratiViewModel(
         offCount = 0
         spokenKeys.clear()
         lastRerouteAt = System.currentTimeMillis()
+        lastFasterRouteCheckAt = lastRerouteAt
         _nav.value = _nav.value.copy(
             route = primary,
             dest = dest,
@@ -3229,9 +3413,10 @@ class SayaratiViewModel(
             alternatives = extendedAlts,
             selectedIndex = 0,
             preference = pref,
-            stops = stops
+            stops = stops,
+            fasterRoute = null
         )
-        mapController.updateRoute(primary.pts)
+        mapController.updateRoute(primary.pts, primary.trafficSegments)
         mapController.updateAlternativeRoutes(if (keepPreview) extendedAlts.drop(1).map { it.pts } else emptyList())
         mapController.updateRouteStops(stops.map { it.lat to it.lng })
         if (keepPreview) {
@@ -3250,9 +3435,10 @@ class SayaratiViewModel(
             route = chosen,
             selectedIndex = index,
             remaining = chosen.distance,
-            etaClock = formatEtaClock(chosen.duration)
+            etaClock = formatEtaClock(chosen.duration),
+            fasterRoute = null
         )
-        mapController.updateRoute(chosen.pts)
+        mapController.updateRoute(chosen.pts, chosen.trafficSegments)
         mapController.updateAlternativeRoutes(if (st.previewMode) others else emptyList())
         mapController.fitRoute(chosen.pts)
     }
@@ -3415,7 +3601,7 @@ class SayaratiViewModel(
             add(projPt)
             for (k in (bj + 1) until n) add(r.pts[k])
         }
-        mapController.updateRouteProgress(passedPts, remainingPts)
+        mapController.updateRouteProgress(passedPts, remainingPts, passedStartIdx = bj)
         val toV = GeoMath.meters(lat, lng, v.first, v.second)
         val remaining = (r.cum[n - 1] - r.cum[bj + 1] + toV).coerceAtLeast(0.0)
         var nextStep: NavStep? = null
@@ -3448,7 +3634,7 @@ class SayaratiViewModel(
                 }
             }
         }
-        val remDur = if (r.distance > 1.0) (r.duration * (remaining / r.distance)).coerceAtLeast(30.0) else r.duration
+        val remDur = TrafficRoutingEngine.calibrateRemainingDuration(r, remaining, _speed.value.speed)
         _nav.value = st.copy(
             offRoute = false,
             arrived = arrived,
@@ -3458,6 +3644,75 @@ class SayaratiViewModel(
             remaining = remaining,
             etaClock = formatEtaClock(remDur)
         )
+        if (!arrived) {
+            checkForFasterRouteIfDue(lat, lng, remaining, remDur)
+        }
+    }
+
+    private fun checkForFasterRouteIfDue(
+        lat: Double,
+        lng: Double,
+        remainingMeters: Double,
+        currentRemDurSec: Double
+    ) {
+        val st = _nav.value
+        val dest = st.dest ?: return
+        if (!st.active || st.offRoute || st.fasterRoute != null || remainingMeters < 3000.0) return
+        val now = System.currentTimeMillis()
+        if (now - lastFasterRouteCheckAt < 180_000L) return
+        lastFasterRouteCheckAt = now
+        fasterRouteJob?.cancel()
+        fasterRouteJob = viewModelScope.launch {
+            val waypoints = buildList {
+                add(lat to lng)
+                st.stops.forEach { add(it.lat to it.lng) }
+                add(dest.lat to dest.lng)
+            }
+            val alts = runCatching {
+                GeoAndRouting.routeAlternatives(waypoints, st.preference, _roadHazards.value)
+            }.getOrDefault(emptyList())
+            val best = alts.firstOrNull() ?: return@launch
+            if (!_nav.value.active) return@launch
+            val savedSec = currentRemDurSec - best.duration
+            val savedMin = (savedSec / 60.0).roundToInt()
+            if (savedMin >= 5) {
+                val extended = extendOffroadEnd(best, dest)
+                val reason = if (best.trafficDelayMinutes <= 2) "طريق بديل سالك بدون زحام" else "طريق بديل أخف زحاماً"
+                _nav.value = _nav.value.copy(
+                    fasterRoute = FasterRouteSuggestion(
+                        route = extended,
+                        savedMinutes = savedMin,
+                        reason = reason
+                    )
+                )
+                VoiceEngine.say("يوجد طريق أسرع يوفّر $savedMin دقائق، يمكنك التبديل الآن", urgent = true)
+            }
+        }
+    }
+
+    fun acceptFasterRoute() {
+        val st = _nav.value
+        val suggestion = st.fasterRoute ?: return
+        val newRoute = suggestion.route
+        navIdx = 0
+        offCount = 0
+        spokenKeys.clear()
+        lastFasterRouteCheckAt = System.currentTimeMillis()
+        _nav.value = st.copy(
+            route = newRoute,
+            remaining = newRoute.distance,
+            etaClock = formatEtaClock(newRoute.duration),
+            fasterRoute = null
+        )
+        mapController.updateRoute(newRoute.pts, newRoute.trafficSegments)
+        mapController.updateRouteStops(st.stops.map { it.lat to it.lng })
+        VoiceEngine.say("تم التبديل إلى المسار الأسرع", urgent = true)
+        emitToast("⚡ تم التبديل للمسار الأسرع (توفير ${suggestion.savedMinutes} د)")
+    }
+
+    fun dismissFasterRoute() {
+        lastFasterRouteCheckAt = System.currentTimeMillis()
+        _nav.value = _nav.value.copy(fasterRoute = null)
     }
 
     private fun reroute(lat: Double, lng: Double) {
@@ -3473,23 +3728,26 @@ class SayaratiViewModel(
                 st.stops.forEach { add(it.lat to it.lng) }
                 add(dest.lat to dest.lng)
             }
-            val r = GeoAndRouting.routeAlternatives(waypoints, st.preference).firstOrNull() ?: return@launch
+            val r = GeoAndRouting.routeAlternatives(waypoints, st.preference, _roadHazards.value).firstOrNull() ?: return@launch
             if (!_nav.value.active) return@launch
             val extended = extendOffroadEnd(r, dest)
             navIdx = 0
             spokenKeys.clear()
+            lastFasterRouteCheckAt = System.currentTimeMillis()
             _nav.value = _nav.value.copy(
                 route = extended,
                 offRoute = false,
-                etaClock = formatEtaClock(extended.duration)
+                etaClock = formatEtaClock(extended.duration),
+                fasterRoute = null
             )
-            mapController.updateRoute(extended.pts)
+            mapController.updateRoute(extended.pts, extended.trafficSegments)
             mapController.updateRouteStops(_nav.value.stops.map { it.lat to it.lng })
             updateNavProgress(lat, lng, 0)
         }
     }
 
     fun stopNavigation() {
+        fasterRouteJob?.cancel()
         _nav.value = NavUiState()
         _quickStops.value = emptyList()
         mapController.updateRoute(null)

@@ -1,0 +1,318 @@
+package com.example.sayarati
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.data.CloudClient
+import com.example.sayarati.data.DesertGuideEngine
+import com.example.sayarati.data.Keys
+import com.example.sayarati.data.LocationLinkParser
+import com.example.sayarati.data.MapStyleEngine
+import com.example.sayarati.data.OperationType
+import com.example.sayarati.data.SayaratiFirestoreRepository
+import com.example.sayarati.data.TrafficRoutingEngine
+import com.example.sayarati.data.handleFirestoreError
+import com.example.sayarati.model.DisplayMode
+import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.NavRoute
+import com.example.sayarati.model.NavStep
+import com.example.sayarati.model.Place
+import com.example.sayarati.model.RoadHazard
+import com.example.sayarati.model.RoadHazardType
+import com.example.sayarati.model.TrafficSeverity
+import com.example.sayarati.service.BeaconCodec
+import com.example.sayarati.service.CarTrackingService
+import com.example.sayarati.service.HumanArabicVoiceService
+import com.example.sayarati.service.VoiceEngine
+import com.example.sayarati.ui.viewmodel.SayaratiViewModel
+import com.example.sayarati.ui.viewmodel.SearchQuickFilter
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.PublicPreviewAPI
+import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.SpeechConfig
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Voice
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import com.google.firebase.appcheck.FirebaseAppCheck
+import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
+import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class SayaratiAuditRobolectricTest {
+
+    @Test
+    fun `application and main activity launch without startup crash`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("سيارتي", context.getString(R.string.app_name))
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", "00000000-0000-0000-0000-000000000000")
+        }
+        val controller = Robolectric.buildActivity(MainActivity::class.java, launchIntent)
+            .create()
+            .start()
+            .resume()
+        val activity = controller.get()
+        assertNotNull(activity)
+        controller.pause().stop().destroy()
+    }
+
+    @OptIn(PublicPreviewAPI::class)
+    @Test
+    fun `firebase app auth firestore appcheck ai logic and viewmodel initialize cleanly`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        configureAppCheck(app, Intent().putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", "test-token"))
+
+        val apps = FirebaseApp.getApps(app)
+        assertTrue("FirebaseApp should initialize", apps.isNotEmpty())
+
+        val auth = FirebaseAuth.getInstance()
+        assertNotNull("FirebaseAuth instance should load cleanly", auth)
+
+        val appCheck = FirebaseAppCheck.getInstance()
+        assertNotNull(appCheck)
+        assertNotNull(DebugAppCheckProviderFactory.getInstance())
+        assertNotNull(RecaptchaAppCheckProviderFactory.getInstance("test-site-key"))
+
+        val dbId = app.getString(R.string.firestore_database_id)
+        val db = FirebaseFirestore.getInstance(dbId)
+        assertNotNull("Firestore instance should load cleanly", db)
+
+        val textModel = Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            }
+        )
+        assertNotNull(textModel)
+
+        val ttsModel = Firebase.ai.generativeModel(
+            modelName = "gemini-3.1-flash-tts-preview",
+            generationConfig = generationConfig {
+                responseModalities = listOf(ResponseModality.AUDIO)
+                speechConfig = SpeechConfig(voice = Voice("Charon"))
+            }
+        )
+        assertNotNull(ttsModel)
+
+        val repo = SayaratiFirestoreRepository(app)
+        val vm = SayaratiViewModel(app, repo, "test-uid-audit")
+        assertNotNull(vm)
+        val style = runBlocking { MapStyleEngine.resolveStyle(MapStyleEngine.config.value) }
+        assertTrue("Map style should resolve", style.isNotBlank())
+    }
+
+    @Test
+    fun `security guards reject unapproved redirect targets pairing URLs and email logging`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        configureAppCheck(app, null)
+
+        // 1. Redirect validator must enforce HTTPS + strict Google Maps host allowlist
+        assertNull(LocationLinkParser.validateRedirectTarget("http://maps.app.goo.gl/abc"))
+        assertNull(LocationLinkParser.validateRedirectTarget("http://169.254.169.254/latest/meta-data"))
+        assertNull(LocationLinkParser.validateRedirectTarget("https://169.254.169.254/latest/meta-data"))
+        assertNull(LocationLinkParser.validateRedirectTarget("https://evil.example.com/maps"))
+        assertNull(LocationLinkParser.validateRedirectTarget("https://google.com.evil.example/maps"))
+        assertNotNull(LocationLinkParser.validateRedirectTarget("https://maps.app.goo.gl/xyz123"))
+        assertNotNull(LocationLinkParser.validateRedirectTarget("https://maps.google.com/?q=24.7136,46.6753"))
+        assertNotNull(LocationLinkParser.validateRedirectTarget("https://www.google.com/maps/place/Riyadh"))
+
+        // 2. CloudClient Firebase RTDB host allowlist
+        assertNull(CloudClient.validateFirebaseRtdbBase("http://169.254.169.254/latest/meta-data"))
+        assertNull(CloudClient.validateFirebaseRtdbBase("https://evil.com/db"))
+        assertNotNull(CloudClient.validateFirebaseRtdbBase("https://my-app-default-rtdb.firebaseio.com/"))
+
+        // 3. Firestore error logger must not emit plaintext email key
+        val errJson = handleFirestoreError(RuntimeException("permission denied"), OperationType.GET, "cars/test")
+        val parsedErr = JSONObject(errJson)
+        val authInfo = parsedErr.getJSONObject("authInfo")
+        assertFalse("Email must be redacted from Firestore error logs", authInfo.has("email"))
+        assertTrue("hasEmail boolean flag should exist", authInfo.has("hasEmail"))
+
+        // 4. QR pairing parser rejects invalid car IDs and untrusted DB endpoints
+        val vm = SayaratiViewModel(app, SayaratiFirestoreRepository(app), "test-uid-sec")
+        assertFalse(vm.applyPairJson("""{"id":"../bad/id","name":"Car","db":"https://evil.com"}""", silent = true))
+        assertFalse(vm.applyPairJson("""{"id":"car_12345","name":"Car","db":"http://127.0.0.1:8080"}""", silent = true))
+        assertTrue(vm.applyPairJson("""{"id":"car_12345","name":"سيارتي","uid":"owner_uid_1"}""", silent = true))
+        vm.unpairCar()
+    }
+
+    @Test
+    fun `all core tabs commands viewmodel actions and engines run cleanly`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Keys.init(app)
+        AppPrefs.init(app)
+        VoiceEngine.init(app)
+        HumanArabicVoiceService.init(app)
+
+        val dist = GeoMath.meters(24.7136, 46.6753, 24.7236, 46.6853)
+        assertTrue(dist > 1000.0 && dist < 2000.0)
+
+        val solar = DesertGuideEngine.computeSolarAndPrayer(24.7136, 46.6753)
+        assertTrue(solar.maghrib.isNotBlank())
+
+        val tag = BeaconCodec.meshTagOf("sample-uid-123")
+        assertEquals(20, tag.length)
+
+        val parsed = LocationLinkParser.parseSync("https://maps.google.com/?q=24.7136,46.6753")
+        assertNotNull(parsed)
+        assertEquals(24.7136, parsed!!.lat, 0.0001)
+
+        val vm = SayaratiViewModel(app, SayaratiFirestoreRepository(app), "test-uid-tabs")
+
+        // Display mode & follow controls
+        vm.setDisplayMode(DisplayMode.DAY)
+        assertEquals(DisplayMode.DAY, AppPrefs.displayMode.value)
+        vm.cycleDisplayMode()
+        assertEquals(DisplayMode.NIGHT, AppPrefs.displayMode.value)
+        vm.setDisplayMode(DisplayMode.AUTO)
+
+        vm.pauseFollow()
+        vm.engageFollow()
+        vm.cycleFollow()
+
+        // Search overlay commands
+        val samplePlaces = listOf(
+            Place("كوفي عنوان القهوة", "كوفي • الرياض", 24.7136, 46.6753, categoryLabel = "كوفي"),
+            Place("محطة الدريس", "محطة وقود • الرياض", 24.7210, 46.6800, categoryLabel = "وقود")
+        )
+        vm.showPlacesOnMap("كوفي", samplePlaces)
+        assertEquals(2, vm.searchMap.value.results.size)
+        vm.selectSearchResult(1, zoomToPin = false)
+        assertEquals(1, vm.searchMap.value.selectedIndex)
+        vm.setSearchFilter(SearchQuickFilter.OPEN_NOW)
+        vm.toggleSearchSort()
+        vm.clearMapSearch()
+        assertTrue(vm.searchMap.value.results.isEmpty())
+
+        // Trip, Back-to-start, Pin, Speed fallback & Desert SOS commands
+        vm.startNewTrip()
+        vm.togglePhoneRecording()
+        vm.toggleBackMode()
+        vm.updateSpeedFallback(90)
+        vm.dismissLongDriveReminder()
+        vm.dismissAdvisorCarCard()
+        val sos = vm.buildQuickDesertSosSnapshot()
+        assertTrue(sos.ddCoords.isNotBlank())
+        assertTrue(sos.dmsCoords.isNotBlank())
+        assertTrue(vm.buildEmergencySmsBody(isPhone = true).isNotBlank())
+
+        vm.addPin("مخيم الثمامة", 25.2200, 46.6100, "camp")
+        val addedPin = AppPrefs.pins.value.firstOrNull { it.name == "مخيم الثمامة" }
+        assertNotNull(addedPin)
+        vm.updatePinIcon(addedPin!!.id, "home")
+        vm.removePin(addedPin.id)
+
+        // Foreground service safely no-ops without location permission
+        CarTrackingService.start(app)
+    }
+
+    @Test
+    fun `traffic routing engine polyline decoder calibration and favorite shortcuts work accurately`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Keys.init(app)
+        AppPrefs.init(app)
+
+        // 1. Optional Traffic API keys persist cleanly
+        Keys.set("tomtom", "test_tomtom_key_123")
+        Keys.set("google_routes", "test_google_routes_key_456")
+        assertEquals("test_tomtom_key_123", Keys.tomTom)
+        assertEquals("test_google_routes_key_456", Keys.googleRoutes)
+        Keys.set("tomtom", "")
+        Keys.set("google_routes", "")
+
+        // 2. Google Encoded Polyline decoder (standard reference example)
+        val decoded = TrafficRoutingEngine.decodePolyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@")
+        assertEquals(3, decoded.size)
+        assertEquals(38.5, decoded[0].first, 0.01)
+        assertEquals(-120.2, decoded[0].second, 0.01)
+
+        // 3. Smart traffic model adds rush-hour & community hazard traffic delay + segments
+        val pts = (0..12).map { i -> (24.7000 + i * 0.01) to (46.6700 + i * 0.004) }
+        val cum = pts.indices.map { it * 1150.0 }
+        val baseRoute = NavRoute(
+            pts = pts,
+            cum = cum,
+            steps = listOf(
+                NavStep("اتجه شمالاً", "straight", pts[0].first, pts[0].second, vi = 0),
+                NavStep("انعطف يميناً", "right", pts[4].first, pts[4].second, vi = 4),
+                NavStep("انعطف يساراً", "left", pts[8].first, pts[8].second, vi = 8),
+                NavStep("وصلت", "arrive", pts.last().first, pts.last().second, vi = pts.lastIndex)
+            ),
+            distance = 13_800.0,
+            duration = 1200.0 // 20 min free-flow
+        )
+        val trafficHazard = RoadHazard(
+            id = "hz_traffic_1",
+            userId = "driver_1",
+            reporterName = "خالد",
+            type = RoadHazardType.TRAFFIC,
+            note = "زحام شديد",
+            lat = pts[6].first,
+            lng = pts[6].second,
+            confirmCount = 3,
+            recordedAt = System.currentTimeMillis()
+        )
+        val peakCal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.DAY_OF_WEEK, java.util.Calendar.TUESDAY)
+            set(java.util.Calendar.HOUR_OF_DAY, 17)
+            set(java.util.Calendar.MINUTE, 0)
+        }
+        val rushHourEnriched = TrafficRoutingEngine.applySmartTrafficModel(
+            route = baseRoute,
+            activeHazards = listOf(trafficHazard),
+            nowCalendar = peakCal
+        )
+        assertTrue("Rush-hour + traffic hazard must increase duration significantly", rushHourEnriched.duration > baseRoute.duration + 600.0)
+        assertTrue("Traffic delay should be recorded", rushHourEnriched.trafficDelaySeconds > 600.0)
+        assertTrue("Traffic segments should be generated for map coloring", rushHourEnriched.trafficSegments.isNotEmpty())
+        assertTrue(
+            "Overall traffic severity should be HEAVY or SEVERE during peak with traffic hotspot",
+            rushHourEnriched.overallTrafficSeverity == TrafficSeverity.HEAVY ||
+                rushHourEnriched.overallTrafficSeverity == TrafficSeverity.SEVERE
+        )
+
+        // 4. Live speed ETA calibration increases remaining time when creeping slowly in congestion
+        val slowCalibrated = TrafficRoutingEngine.calibrateRemainingDuration(rushHourEnriched, 6000.0, liveSpeedKmh = 12)
+        val fastCalibrated = TrafficRoutingEngine.calibrateRemainingDuration(rushHourEnriched, 6000.0, liveSpeedKmh = 95)
+        assertTrue("Slow live speed should estimate longer ETA than fast live speed", slowCalibrated > fastCalibrated)
+
+        // 5. Home & Work shortcuts and prioritized saved-pin search
+        val vm = SayaratiViewModel(app, SayaratiFirestoreRepository(app), "test-uid-traffic")
+        vm.saveHomeOrWorkPin("home", 24.7500, 46.7100)
+        vm.saveHomeOrWorkPin("work", 24.6900, 46.6800)
+        assertNotNull("Home pin should be discoverable", vm.findHomePin())
+        assertNotNull("Work pin should be discoverable", vm.findWorkPin())
+        val homeMatches = vm.searchSavedPins("البيت", 24.7000 to 46.6700)
+        assertTrue("Searching 'البيت' must return saved home pin immediately", homeMatches.any { it.icon == "🏠" })
+        val workMatches = vm.searchSavedPins("الدوام", 24.7000 to 46.6700)
+        assertTrue("Searching 'الدوام' must return saved work pin immediately", workMatches.any { it.icon == "💼" })
+        vm.dismissSmartCommute()
+        assertNull(vm.smartCommute.value)
+        vm.dismissFasterRoute()
+        assertNull(vm.nav.value.fasterRoute)
+    }
+}
+

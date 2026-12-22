@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
@@ -40,7 +41,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Sos
 import androidx.compose.material.icons.filled.Terrain
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,7 +59,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -219,7 +223,7 @@ fun SmartAdvisorCarCard(
                     onClick = onReplayVoice,
                     modifier = Modifier.testTag("advisor_card_replay_btn")
                 ) {
-                    Icon(Icons.Filled.VolumeUp, contentDescription = "إعادة قراءة الرد", tint = SayGreen, modifier = Modifier.size(20.dp))
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "إعادة قراءة الرد", tint = SayGreen, modifier = Modifier.size(20.dp))
                 }
                 IconButton(
                     onClick = onDismiss,
@@ -372,21 +376,39 @@ fun SmartAdvisorSheetContent(
         onError = { msg -> vm.emitToast(msg) }
     )
 
-    // Zero-permission Android Photo Picker (Google Play Policy compliant!)
+    val uiScope = rememberCoroutineScope()
+    // Zero-permission Android Photo Picker (Google Play Policy compliant!) with safe off-thread downsampling
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val bmp = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
+            uiScope.launch {
+                val bmp = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(stream, null, bounds)
+                        }
+                        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                        var sample = 1
+                        while (maxDim > 0 && maxDim / sample > 1280) {
+                            sample *= 2
+                        }
+                        val decodeOpts = BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.RGB_565
+                        }
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(stream, null, decodeOpts)
+                        }
+                    }.getOrNull()
                 }
-            }.getOrNull()
-            if (bmp != null) {
-                pickedBitmap = bmp
-                vm.analyzeCarIssue(issueInput, bmp)
-            } else {
-                vm.emitToast("تعذّر قراءة الصورة — جرّب صورة أخرى")
+                if (bmp != null) {
+                    pickedBitmap = bmp
+                    vm.analyzeCarIssue(issueInput, bmp)
+                } else {
+                    vm.emitToast("تعذّر قراءة الصورة — جرّب صورة أخرى")
+                }
             }
         }
     }
@@ -432,7 +454,7 @@ fun SmartAdvisorSheetContent(
                 onClick = { VoiceEngine.stopAll() },
                 modifier = Modifier.testTag("advisor_stop_voice_btn")
             ) {
-                Icon(Icons.Filled.VolumeUp, contentDescription = "إيقاف الصوت", tint = SayGreen)
+                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "إيقاف الصوت", tint = SayGreen)
             }
         }
 

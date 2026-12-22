@@ -230,6 +230,19 @@ data class NavStep(
     val lanes: List<LaneInfo> = emptyList()
 )
 
+enum class TrafficSeverity(val colorHex: String, val label: String, val emoji: String) {
+    FREE("#22C55E", "طريق سالك", "🟢"),
+    MODERATE("#F59E0B", "زحام متوسط", "🟡"),
+    HEAVY("#EF4444", "زحام كثيف", "🔴"),
+    SEVERE("#991B1B", "زحام شديد", "🛑")
+}
+
+data class TrafficSegment(
+    val startIdx: Int,
+    val endIdx: Int,
+    val severity: TrafficSeverity
+)
+
 data class NavRoute(
     val pts: List<Pair<Double, Double>>,
     val cum: List<Double>,
@@ -237,7 +250,45 @@ data class NavRoute(
     val distance: Double,
     val duration: Double,
     val summary: String = "",
-    val preference: RoutePreference = RoutePreference.FASTEST
+    val preference: RoutePreference = RoutePreference.FASTEST,
+    val trafficDelaySeconds: Double = 0.0,
+    val trafficSegments: List<TrafficSegment> = emptyList(),
+    val trafficSource: String = "smart" // "google", "tomtom", "smart"
+) {
+    val trafficDelayMinutes: Int
+        get() = (trafficDelaySeconds / 60.0).roundToInt().coerceAtLeast(0)
+
+    val freeFlowDuration: Double
+        get() = (duration - trafficDelaySeconds).coerceAtLeast(30.0)
+
+    val overallTrafficSeverity: TrafficSeverity
+        get() {
+            val ratio = if (freeFlowDuration > 30.0) duration / freeFlowDuration else 1.0
+            val delayMin = trafficDelayMinutes
+            return when {
+                delayMin >= 15 || ratio >= 1.65 -> TrafficSeverity.SEVERE
+                delayMin >= 7 || ratio >= 1.32 -> TrafficSeverity.HEAVY
+                delayMin >= 2 || ratio >= 1.12 -> TrafficSeverity.MODERATE
+                else -> TrafficSeverity.FREE
+            }
+        }
+}
+
+data class FasterRouteSuggestion(
+    val route: NavRoute,
+    val savedMinutes: Int,
+    val reason: String = "مسار بديل أسرع بدون زحام"
+)
+
+data class CommuteEstimate(
+    val kind: String, // "home" | "work"
+    val title: String,
+    val pin: Pin,
+    val durationSeconds: Double,
+    val distanceMeters: Double,
+    val trafficDelaySeconds: Double,
+    val severity: TrafficSeverity,
+    val trafficSource: String
 )
 
 data class Tower(
@@ -454,7 +505,8 @@ enum class RoadHazardType(
     SAND("sand", "تغريز / رمل ناعم", "تغريز", "منطقة تغريز ورمل ناعم", "#CA8A04"),
     CAMEL("camel", "إبل / حيوانات", "إبل", "انتبه، إبل أو حيوانات على الطريق", "#9333EA", isTransient = true),
     FLOOD("flood", "سيل / قطع طريق", "سيل", "سيل أو قطع طريق أمامك", "#0284C7", isTransient = true),
-    POLICE("police", "نقطة تفتيش", "تفتيش", "نقطة تفتيش أمامك", "#2563EB", isTransient = true);
+    POLICE("police", "نقطة تفتيش", "تفتيش", "نقطة تفتيش أمامك", "#2563EB", isTransient = true),
+    TRAFFIC("traffic", "زحام / حادث مروري", "زحام", "انتبه، زحام مروري أو حادث أمامك", "#DC2626", isTransient = true);
 
     companion object {
         fun fromId(id: String): RoadHazardType =

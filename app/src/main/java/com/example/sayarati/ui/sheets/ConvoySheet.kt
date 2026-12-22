@@ -22,10 +22,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Directions
-import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Share
@@ -453,7 +453,7 @@ fun ConvoySheetContent(
                 contentPadding = PaddingValues(vertical = 12.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("convoy_leave_btn")
             ) {
-                Icon(Icons.Filled.ExitToApp, contentDescription = null, tint = SayRed, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = SayRed, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("مغادرة القافلة", color = SayRed, fontWeight = FontWeight.Bold)
             }

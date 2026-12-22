@@ -131,7 +131,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-            }
+            }.addOnFailureListener { /* Play Store unavailable on emulator or head unit */ }
         }
     }
 

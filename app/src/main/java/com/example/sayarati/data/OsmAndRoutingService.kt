@@ -964,6 +964,17 @@ object GeoAndRouting {
 
     suspend fun routeAlternatives(
         waypoints: List<Pair<Double, Double>>,
+        preference: RoutePreference = RoutePreference.FASTEST,
+        activeHazards: List<com.example.sayarati.model.RoadHazard> = emptyList()
+    ): List<NavRoute> = TrafficRoutingEngine.routeWithTraffic(
+        waypoints = waypoints,
+        preference = preference,
+        activeHazards = activeHazards,
+        osrmFallback = { fetchOsrmAlternatives(waypoints, preference) }
+    )
+
+    private suspend fun fetchOsrmAlternatives(
+        waypoints: List<Pair<Double, Double>>,
         preference: RoutePreference = RoutePreference.FASTEST
     ): List<NavRoute> = withContext(Dispatchers.IO) {
         if (waypoints.size < 2) return@withContext emptyList()
@@ -2993,7 +3004,7 @@ object SpeedLookup {
             prevHighway = lastHighway
             prevLimit = lastLimit
             prevFresh = now - lastMatchAtMs <= 30_000L
-            clearlyTurned = hasHeading && headingDeg != null && lastHeadingDeg >= 0.0 &&
+            clearlyTurned = hasHeading && lastHeadingDeg >= 0.0 &&
                 angleDiffDeg(headingDeg, lastHeadingDeg) >= 26.0
         }
 
@@ -3040,7 +3051,7 @@ object SpeedLookup {
             var alignDiff = 0.0
             var wrongWay = false
 
-            if (hasHeading && headingDeg != null) {
+            if (hasHeading) {
                 val fwdDiff = angleDiffDeg(headingDeg, segBearing)
                 val revDiff = angleDiffDeg(headingDeg, (segBearing + 180.0) % 360.0)
                 travelingForward = fwdDiff <= revDiff
@@ -3194,7 +3205,7 @@ object SpeedLookup {
                     lastHighway = winner.way.highway
                     lastLimit = rawLimit
                     lastMatchAtMs = now
-                    if (hasHeading && headingDeg != null) lastHeadingDeg = headingDeg
+                    if (hasHeading) lastHeadingDeg = headingDeg
                     pendingSwitchLimit = null
                     pendingSwitchCount = 0
                 } else {
@@ -3208,7 +3219,7 @@ object SpeedLookup {
                 lastHighway = winner.way.highway
                 lastLimit = rawLimit
                 lastMatchAtMs = now
-                if (hasHeading && headingDeg != null) lastHeadingDeg = headingDeg
+                if (hasHeading) lastHeadingDeg = headingDeg
                 pendingSwitchLimit = null
                 pendingSwitchCount = 0
             }

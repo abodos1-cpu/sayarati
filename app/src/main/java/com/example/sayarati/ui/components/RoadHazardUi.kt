@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Traffic
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Water
 import androidx.compose.material3.Button
@@ -87,6 +88,7 @@ fun hazardColor(type: RoadHazardType): Color = when (type) {
     RoadHazardType.CAMEL -> Color(0xFF9333EA)
     RoadHazardType.FLOOD -> Color(0xFF0284C7)
     RoadHazardType.POLICE -> Color(0xFF2563EB)
+    RoadHazardType.TRAFFIC -> Color(0xFFDC2626)
 }
 
 fun hazardIcon(type: RoadHazardType): ImageVector = when (type) {
@@ -97,6 +99,7 @@ fun hazardIcon(type: RoadHazardType): ImageVector = when (type) {
     RoadHazardType.CAMEL -> Icons.Filled.Pets
     RoadHazardType.FLOOD -> Icons.Filled.Water
     RoadHazardType.POLICE -> Icons.Filled.LocalPolice
+    RoadHazardType.TRAFFIC -> Icons.Filled.Traffic
 }
 
 /**

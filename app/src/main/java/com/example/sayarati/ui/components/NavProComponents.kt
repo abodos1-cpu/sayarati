@@ -70,6 +70,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.sayarati.model.CommuteEstimate
+import com.example.sayarati.model.FasterRouteSuggestion
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.LaneInfo
 import com.example.sayarati.model.NavRoute
@@ -78,6 +80,7 @@ import com.example.sayarati.model.NearbyCat
 import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Place
 import com.example.sayarati.model.RoutePreference
+import com.example.sayarati.model.TrafficSeverity
 import com.example.sayarati.model.kNearbyCats
 import com.example.sayarati.service.VoiceEngine
 import com.example.sayarati.ui.theme.SayAccent
@@ -249,6 +252,9 @@ fun ProNavBanner(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        val sev = route.overallTrafficSeverity
+                        val sevColor = trafficBadgeColor(sev, hc.isDark)
+                        val delayMin = route.trafficDelayMinutes
                         Text(
                             text = "${remainingEtaDuration(route, nav.remaining)} • ${GeoMath.fmtDist(nav.remaining)}${if (nav.etaClock.isNotBlank()) " • ${nav.etaClock}" else ""}",
                             color = hc.textSecondary,
@@ -258,6 +264,23 @@ fun ProNavBanner(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        if (delayMin >= 2) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = sevColor.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, sevColor.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = "${sev.emoji} +$delayMin د",
+                                    color = sevColor,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                         if (nav.loading) {
                             CircularProgressIndicator(color = SayAccent, strokeWidth = 1.8.dp, modifier = Modifier.size(13.dp))
                         }
@@ -311,6 +334,13 @@ fun ProNavBanner(
                 }
             }
 
+            // Automatic Pre-Exit / Pre-Turn Lane Guidance (visible automatically within 900m even when collapsed!)
+            val autoShowLanes = !nav.arrived && step != null && step.lanes.isNotEmpty() && nav.toNext <= 900.0
+            if (autoShowLanes) {
+                Spacer(Modifier.height(5.dp))
+                LaneGuidanceStrip(lanes = step!!.lanes)
+            }
+
             // Ultra-slim inline off-route / weak GPS alert (only when needed)
             if (nav.offRoute || nav.weak) {
                 Spacer(Modifier.height(4.dp))
@@ -344,7 +374,7 @@ fun ProNavBanner(
                         )
                     }
 
-                    if (!nav.arrived && step != null && step.lanes.isNotEmpty()) {
+                    if (!autoShowLanes && !nav.arrived && step != null && step.lanes.isNotEmpty()) {
                         LaneGuidanceStrip(lanes = step.lanes)
                     }
 
@@ -572,13 +602,21 @@ fun RoutePreviewCard(
             .testTag("route_preview_card"),
         padding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        // 1. Compact Header Row: Destination + Selected ETA/Dist + Options Toggle + Close
+        // 1. Compact Header Row: Destination + Live Traffic ETA/Dist + Options Toggle + Close
+        val primarySev = primary.overallTrafficSeverity
+        val primarySevColor = trafficBadgeColor(primarySev, hc.isDark)
+        val delayMin = primary.trafficDelayMinutes
+        val trafficSourceLabel = when (primary.trafficSource) {
+            "google" -> "زحام حي (Google)"
+            "tomtom" -> "زحام حي (TomTom)"
+            else -> "تقدير زحام ذكي"
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = nav.dest?.name ?: "اختر المسار المناسب",
                     color = hc.textPrimary,
@@ -587,14 +625,47 @@ fun RoutePreviewCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "${formatDurationMin(primary.duration)} • ${GeoMath.fmtDist(primary.distance)}${if (nav.etaClock.isNotBlank()) " • الوصول ${nav.etaClock}" else ""}",
-                    color = greenAccent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${formatDurationMin(primary.duration)} • ${GeoMath.fmtDist(primary.distance)}${if (nav.etaClock.isNotBlank()) " • ${nav.etaClock}" else ""}",
+                        color = primarySevColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = primarySevColor.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, primarySevColor.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = if (delayMin >= 2) "${primarySev.emoji} +$delayMin د زحام" else "${primarySev.emoji} ${primarySev.label}",
+                            color = primarySevColor,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = trafficSourceLabel,
+                        color = hc.textSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             if (nav.loading) {
                 CircularProgressIndicator(color = SayBlue, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
@@ -618,7 +689,92 @@ fun RoutePreviewCard(
             }
         }
 
-        // 2. Smart Expandable Route Options (Preferences + Alternative Route Cards + Stops)
+        // 1B. Always-Visible Visual Comparison of 2-3 Alternative Routes (Fastest vs Alternative with Traffic Color!)
+        if (nav.alternatives.size > 1) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                nav.alternatives.forEachIndexed { idx, alt ->
+                    val selected = idx == nav.selectedIndex
+                    val deltaMin = ((alt.duration - baseDuration) / 60.0).roundToInt()
+                    val altSev = alt.overallTrafficSeverity
+                    val altTint = trafficBadgeColor(altSev, hc.isDark)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) altTint.copy(alpha = if (hc.isDark) 0.22f else 0.13f) else hc.chipBg,
+                        border = BorderStroke(if (selected) 1.8.dp else 1.dp, if (selected) altTint else hc.border),
+                        modifier = Modifier
+                            .widthIn(min = 128.dp, max = 195.dp)
+                            .heightIn(min = 56.dp)
+                            .clickable { onSelectRoute(idx) }
+                            .testTag("route_alt_card_$idx")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "${altSev.emoji} ${formatDurationMin(alt.duration)}",
+                                    color = if (selected) altTint else hc.textPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                if (idx == 0) {
+                                    Text(
+                                        text = "الأسرع",
+                                        color = greenAccent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                } else if (deltaMin > 0) {
+                                    Text(
+                                        text = "+$deltaMin د",
+                                        color = if (hc.isDark) SayAmber else Color(0xFFB45309),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            Text(
+                                text = buildString {
+                                    append(GeoMath.fmtDist(alt.distance))
+                                    if (alt.trafficDelayMinutes >= 2) append(" • +${alt.trafficDelayMinutes}د زحام")
+                                },
+                                color = hc.textSecondary,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (alt.summary.isNotBlank()) {
+                                Text(
+                                    text = alt.summary,
+                                    color = hc.textSecondary.copy(alpha = 0.85f),
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Smart Expandable Route Options (Preferences + Stops)
         AnimatedVisibility(visible = showOptions) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)) {
                 // Route Preference Pills
@@ -649,67 +805,6 @@ fun RoutePreviewCard(
                                     fontSize = 12.sp,
                                     fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium
                                 )
-                            }
-                        }
-                    }
-                }
-
-                // Alternative Route Comparison Cards
-                if (nav.alternatives.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        nav.alternatives.forEachIndexed { idx, alt ->
-                            val selected = idx == nav.selectedIndex
-                            val deltaMin = ((alt.duration - baseDuration) / 60.0).roundToInt()
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) greenAccent.copy(alpha = if (hc.isDark) 0.20f else 0.12f) else hc.chipBg,
-                                border = BorderStroke(1.5.dp, if (selected) greenAccent else hc.border),
-                                modifier = Modifier
-                                    .widthIn(min = 115.dp, max = 180.dp)
-                                    .heightIn(min = 52.dp)
-                                    .clickable { onSelectRoute(idx) }
-                                    .testTag("route_alt_card_$idx")
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(1.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Text(
-                                            text = formatDurationMin(alt.duration),
-                                            color = if (selected) greenAccent else hc.textPrimary,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Black,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                        if (idx > 0 && deltaMin > 0) {
-                                            Text(
-                                                text = "+$deltaMin د",
-                                                color = if (hc.isDark) SayAmber else Color(0xFFB45309),
-                                                fontSize = 10.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = GeoMath.fmtDist(alt.distance),
-                                        color = hc.textSecondary,
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
                             }
                         }
                     }
@@ -955,3 +1050,217 @@ fun AddStopSheetContent(
         Spacer(Modifier.height(8.dp))
     }
 }
+
+internal fun trafficBadgeColor(sev: TrafficSeverity, isDark: Boolean): Color = when (sev) {
+    TrafficSeverity.FREE -> if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+    TrafficSeverity.MODERATE -> if (isDark) SayAmber else Color(0xFFB45309)
+    TrafficSeverity.HEAVY -> if (isDark) SayRed else Color(0xFFDC2626)
+    TrafficSeverity.SEVERE -> if (isDark) Color(0xFFF87171) else Color(0xFF991B1B)
+}
+
+/**
+ * Floating 1-tap banner shown during active navigation whenever live traffic check finds
+ * a significantly faster alternative route (saves >= 5 min).
+ */
+@Composable
+fun FasterRouteAlertBanner(
+    suggestion: FasterRouteSuggestion,
+    isDark: Boolean = true,
+    onAccept: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bg = if (isDark) Color(0xF50B2518) else Color(0xF5ECFDF5)
+    val borderColor = if (isDark) SayGreen.copy(alpha = 0.85f) else Color(0xFF16A34A)
+    val titleColor = if (isDark) Color.White else Color(0xFF064E3B)
+    val subColor = if (isDark) Color(0xFFD1FAE5) else Color(0xFF047857)
+    val etaMin = (suggestion.route.duration / 60.0).toInt().coerceAtLeast(1)
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = bg,
+        border = BorderStroke(1.8.dp, borderColor),
+        shadowElevation = 12.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("faster_route_banner")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = SayGreen.copy(alpha = 0.22f),
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("⚡", fontSize = 18.sp)
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "طريق أسرع يوفّر ${suggestion.savedMinutes} د",
+                        color = titleColor,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${suggestion.reason} • الوصول خلال $etaMin د (${GeoMath.fmtDist(suggestion.route.distance)})",
+                        color = subColor,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("faster_route_dismiss_btn")
+                ) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "تجاهل المسار البديل",
+                        tint = subColor
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, borderColor.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .weight(0.42f)
+                        .heightIn(min = 48.dp)
+                        .testTag("faster_route_keep_btn")
+                ) {
+                    Text("ابقَ على مساري", color = titleColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = onAccept,
+                    colors = ButtonDefaults.buttonColors(containerColor = SayGreen, contentColor = Color(0xFF042F1A)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(0.58f)
+                        .heightIn(min = 48.dp)
+                        .testTag("faster_route_accept_btn")
+                ) {
+                    Icon(Icons.Filled.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("بدّل للأسرع الآن", fontSize = 13.5.sp, fontWeight = FontWeight.Black)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact, dismissible time-aware Smart Commute Card shown on the main map when idle
+ * (e.g., morning -> "إلى العمل" with live traffic ETA, afternoon/evening -> "إلى البيت").
+ */
+@Composable
+fun SmartCommuteChip(
+    commute: CommuteEstimate,
+    isDark: Boolean = true,
+    onNavigate: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bg = if (isDark) Color(0xEB0E1624) else Color(0xF5FFFFFF)
+    val sevColor = trafficBadgeColor(commute.severity, isDark)
+    val titleColor = if (isDark) Color.White else Color(0xFF0F172A)
+    val subColor = if (isDark) Color(0xFFCBD5E1) else Color(0xFF475569)
+    val etaMin = (commute.durationSeconds / 60.0).toInt().coerceAtLeast(1)
+    val delayMin = (commute.trafficDelaySeconds / 60.0).toInt().coerceAtLeast(0)
+    val emoji = if (commute.kind == "work") "💼" else "🏠"
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = bg,
+        border = BorderStroke(1.3.dp, sevColor.copy(alpha = 0.6f)),
+        shadowElevation = 8.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("smart_commute_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onNavigate)
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = sevColor.copy(alpha = 0.16f),
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(emoji, fontSize = 20.sp)
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = commute.title,
+                        color = titleColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = sevColor.copy(alpha = 0.18f)
+                    ) {
+                        Text(
+                            text = "${commute.severity.emoji} $etaMin د",
+                            color = sevColor,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                val delayLabel = if (delayMin >= 2) "زحام +$delayMin د • ${GeoMath.fmtDist(commute.distanceMeters)}"
+                else "${commute.severity.label} • ${GeoMath.fmtDist(commute.distanceMeters)}"
+                Text(
+                    text = "$delayLabel — اضغط للانطلاق بالأسرع",
+                    color = subColor,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("smart_commute_dismiss_btn")
+            ) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "إخفاء اختصار المشوار",
+                    tint = subColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+

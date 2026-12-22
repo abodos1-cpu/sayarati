@@ -64,6 +64,12 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
 }
 
 dependencies {
@@ -101,4 +107,9 @@ dependencies {
     implementation(libs.mlkit.barcode.scanning)
     implementation(libs.play.app.update)
     implementation(libs.play.app.update.ktx)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.ui.test.junit4)
 }

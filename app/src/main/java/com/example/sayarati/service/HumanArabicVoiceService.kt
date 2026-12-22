@@ -165,7 +165,7 @@ object HumanArabicVoiceService {
             _enabled.value = prefs.getBoolean("human_ai_voice_on", true)
             val savedId = prefs.getString("human_ai_voice_id", "Charon") ?: "Charon"
             _selectedPersonaId.value = if (personas.any { it.id == savedId }) savedId else "Charon"
-            refreshCachedCount()
+            scope.launch { refreshCachedCount() }
         }
     }
 

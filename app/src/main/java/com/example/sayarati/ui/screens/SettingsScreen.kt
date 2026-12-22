@@ -78,6 +78,8 @@ fun SettingsScreen(
     var openCellId by remember { mutableStateOf(Keys.raw("opencellid")) }
     var mapTiler by remember { mutableStateOf(Keys.raw("maptiler")) }
     var sentinel by remember { mutableStateOf(Keys.raw("sentinel")) }
+    var googleRoutes by remember { mutableStateOf(Keys.raw("google_routes")) }
+    var tomTom by remember { mutableStateOf(Keys.raw("tomtom")) }
 
     Scaffold(
         containerColor = SayBg,
@@ -166,7 +168,32 @@ fun SettingsScreen(
                 }
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
-                Text("مفاتيح إضافية (اختيارية)", color = SayTextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("🚦 كشف الزحام الحي وحساب المسار الأسرع", color = SayAccent, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                Text(
+                    "التطبيق يحسب الزحام تلقائياً بدون أي مفتاح عبر محرك الذروة وبلاغات المجتمع + معايرة سرعتك الحية. يمكنك إضافة مفتاح Google Routes أو TomTom أدناه للوصول لدقة زحام شوارع حية ثانية بثانية.",
+                    color = SayTextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp
+                )
+                KeyField(
+                    label = "مفتاح Google Routes API (زحام قوقل — اختياري)",
+                    hint = "AIzaSy...",
+                    helper = "يطابق أوقات الزحام الحي لخرائط قوقل تماماً مع تلوين المسار بالأخضر والأصفر والأحمر",
+                    value = googleRoutes,
+                    onValueChange = { googleRoutes = it },
+                    tag = "key_google_routes_input"
+                )
+                KeyField(
+                    label = "مفتاح TomTom Traffic API (مجاني 2500 طلب/يوم — اختياري)",
+                    hint = "xxxxxxxx...",
+                    helper = "مصدر بديل فائق الدقة للزحام الحي والحوادث وتلوين المسار المباشر",
+                    value = tomTom,
+                    onValueChange = { tomTom = it },
+                    tag = "key_tomtom_input"
+                )
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
+                Text("مفاتيح خرائط وأبراج إضافية (اختيارية)", color = SayTextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
 
                 KeyField(
                     label = "مفتاح OpenCelliD (إضافي)",
@@ -203,6 +230,8 @@ fun SettingsScreen(
 
                 Button(
                     onClick = {
+                        Keys.set("google_routes", googleRoutes)
+                        Keys.set("tomtom", tomTom)
                         Keys.set("firebase", firebase)
                         Keys.set("opencellid", openCellId)
                         Keys.set("maptiler", mapTiler)
@@ -219,7 +248,7 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Filled.Save, contentDescription = null, tint = Color.White)
                     Spacer(Modifier.width(8.dp))
-                    Text("حفظ المفاتيح الإضافية", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("حفظ الإعدادات والمفاتيح", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

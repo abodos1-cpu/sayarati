@@ -135,6 +135,7 @@ import com.example.sayarati.ui.components.BackGuide
 import com.example.sayarati.ui.components.CompassButton
 import com.example.sayarati.ui.components.CoordsBadge
 import com.example.sayarati.ui.components.DraggableHudSlot
+import com.example.sayarati.ui.components.FasterRouteAlertBanner
 import com.example.sayarati.ui.components.FloatingShortcutButton
 import com.example.sayarati.ui.components.GlassCard
 import com.example.sayarati.ui.components.HudEditBanner
@@ -161,6 +162,7 @@ import com.example.sayarati.ui.components.SideBtn
 import com.example.sayarati.ui.components.SmartAdvisorCarCard
 import com.example.sayarati.ui.components.SmartAdvisorFloatingButton
 import com.example.sayarati.ui.components.SmartAdvisorSheetContent
+import com.example.sayarati.ui.components.SmartCommuteChip
 import com.example.sayarati.ui.components.SpeedBadge
 import com.example.sayarati.ui.components.StatusChip
 import com.example.sayarati.ui.components.StatusLine
@@ -252,6 +254,7 @@ fun MainMapScreen(
     val reviewsLoading by vm.reviewsLoading.collectAsState()
     val advisorState by vm.advisor.collectAsState()
     val longDriveMinutes by vm.longDriveMinutes.collectAsState()
+    val smartCommute by vm.smartCommute.collectAsState()
 
     val mapVoiceSearch = rememberVoiceSearchController(
         onResult = { spoken -> vm.searchTextOnMap(spoken) },
@@ -493,7 +496,9 @@ fun MainMapScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(SayBg)) {
         val isCompact = maxWidth < 600.dp
-        isCompactScreen = isCompact
+        androidx.compose.runtime.SideEffect {
+            if (isCompactScreen != isCompact) isCompactScreen = isCompact
+        }
         val containerW = constraints.maxWidth.toFloat()
         val containerH = constraints.maxHeight.toFloat()
         val defaultHud = remember(isPhone) { AppPrefs.defaultHudLayout(isPhone) }
@@ -995,14 +1000,18 @@ fun MainMapScreen(
             }
         }
 
-        // 4. Contextual Floating Cards (AI Car Card / Long-Drive Rest Reminder / Hazard Alert / Drop Bar / Selected Hazard / Route Preview / Smart Identify)
-        val hasContextualCard = advisorState.floatingCard != null ||
+        // 4. Contextual Floating Cards (Faster Route Alert / Smart Commute / AI Car Card / Long-Drive Rest Reminder / Hazard Alert / Drop Bar / Selected Hazard / Route Preview / Smart Identify)
+        val hasPrimaryContextualCard = advisorState.floatingCard != null ||
             longDriveMinutes != null ||
             activeHazardWarning != null ||
             hazardBarOpen ||
             selectedHazard != null ||
             (nav.previewMode && nav.route != null) ||
             identify.visible
+        val showFasterRouteBanner = nav.active && nav.fasterRoute != null
+        val showSmartCommute = !nav.active && !nav.previewMode && !searchMap.active &&
+            !hasPrimaryContextualCard && smartCommute != null
+        val hasContextualCard = hasPrimaryContextualCard || showFasterRouteBanner || showSmartCommute
         if (!hudEditMode && hasContextualCard) {
             Column(
                 modifier = Modifier
@@ -1019,6 +1028,26 @@ fun MainMapScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp)
             ) {
+                if (showFasterRouteBanner) {
+                    nav.fasterRoute?.let { suggestion ->
+                        FasterRouteAlertBanner(
+                            suggestion = suggestion,
+                            isDark = isNightUi,
+                            onAccept = { vm.acceptFasterRoute() },
+                            onDismiss = { vm.dismissFasterRoute() }
+                        )
+                    }
+                }
+                if (showSmartCommute) {
+                    smartCommute?.let { sc ->
+                        SmartCommuteChip(
+                            commute = sc,
+                            isDark = isNightUi,
+                            onNavigate = { vm.startNavigation(sc.pin.lat, sc.pin.lng, sc.pin.name) },
+                            onDismiss = { vm.dismissSmartCommute() }
+                        )
+                    }
+                }
                 advisorState.floatingCard?.let { aiReply ->
                     SmartAdvisorCarCard(
                         reply = aiReply,
@@ -1417,6 +1446,14 @@ fun MainMapScreen(
                     onVoiceQueryOnMap = { spoken ->
                         sheet = ActiveSheet.NONE
                         vm.searchTextOnMap(spoken)
+                    },
+                    onNavigateToPin = { pin ->
+                        sheet = ActiveSheet.NONE
+                        vm.startNavigation(pin.lat, pin.lng, pin.name)
+                    },
+                    onSetHomeOrWork = { kind ->
+                        val origin = vm.currentUserOrigin() ?: (camera.lat to camera.lng)
+                        vm.saveHomeOrWorkPin(kind, origin.first, origin.second)
                     }
                 )
                 ActiveSheet.PLACE -> selectedPlace?.let { p ->

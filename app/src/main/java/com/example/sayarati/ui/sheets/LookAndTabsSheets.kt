@@ -151,16 +151,18 @@ fun LookSheetContent(vm: SayaratiViewModel) {
 
         // Car Models Horizontal Carousel
         Text("اختر شكل السيارة أو المؤشر", color = SayTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        var committedThumbHex by remember { mutableStateOf(carCfg.colorHex) }
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             MapBitmaps.carModels.forEach { m ->
                 val selected = carCfg.modelId == m.id
-                val bmp = remember(m.id, carCfg.colorHex, carCfg.cone) {
+                val thumbHex = if (selected) carCfg.colorHex else committedThumbHex
+                val bmp = remember(m.id, thumbHex, carCfg.cone, selected) {
                     com.example.sayarati.graphics.Car3DRenderer.renderPreviewBitmap(
                         modelId = m.id,
-                        hexColor = carCfg.colorHex,
+                        hexColor = thumbHex,
                         autoHex = "#F8FAFC",
                         showCone = carCfg.cone,
                         sizePx = 220,
@@ -207,6 +209,7 @@ fun LookSheetContent(vm: SayaratiViewModel) {
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
                         .clickable {
+                            committedThumbHex = hex
                             AppPrefs.updateCarIcon(colorHex = hex)
                             vm.pushLookToCloud()
                         }
@@ -254,7 +257,10 @@ fun LookSheetContent(vm: SayaratiViewModel) {
                         val cInt = ColorUtils.HSLToColor(floatArrayOf(customHue, 0.85f, customLight))
                         AppPrefs.updateCarIcon(colorHex = String.format("#%06X", 0xFFFFFF and cInt))
                     },
-                    onValueChangeFinished = { vm.pushLookToCloud() },
+                    onValueChangeFinished = {
+                        committedThumbHex = carCfg.colorHex
+                        vm.pushLookToCloud()
+                    },
                     valueRange = 0f..360f,
                     colors = SliderDefaults.colors(thumbColor = SayAccent, activeTrackColor = SayAccent)
                 )
@@ -265,7 +271,10 @@ fun LookSheetContent(vm: SayaratiViewModel) {
                         val cInt = ColorUtils.HSLToColor(floatArrayOf(customHue, 0.85f, customLight))
                         AppPrefs.updateCarIcon(colorHex = String.format("#%06X", 0xFFFFFF and cInt))
                     },
-                    onValueChangeFinished = { vm.pushLookToCloud() },
+                    onValueChangeFinished = {
+                        committedThumbHex = carCfg.colorHex
+                        vm.pushLookToCloud()
+                    },
                     valueRange = 0.15f..0.9f,
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White)
                 )

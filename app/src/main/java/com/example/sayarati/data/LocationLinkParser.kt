@@ -21,12 +21,17 @@ object LocationLinkParser {
         "google.com"
     )
 
+    internal fun isAllowedRedirectHost(host: String?): Boolean {
+        val h = host?.trim()?.lowercase(Locale.US) ?: return false
+        return h in ALLOWED_REDIRECT_HOSTS || h.endsWith(".google.com")
+    }
+
     private val redirectClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -115,29 +120,45 @@ object LocationLinkParser {
         return null
     }
 
+    internal fun validateRedirectTarget(url: String): okhttp3.HttpUrl? {
+        val parsed = runCatching { with(okhttp3.HttpUrl.Companion) { url.toHttpUrlOrNull() } }.getOrNull() ?: return null
+        if (!parsed.isHttps) return null
+        if (!isAllowedRedirectHost(parsed.host)) return null
+        return parsed
+    }
+
     /** Full parser including safe HTTPS redirect resolution ONLY for allowlisted Google Maps short links. */
     suspend fun parseTextOrUrl(rawInput: String): Place? {
         parseSync(rawInput)?.let { return it }
 
         // Look for an allowlisted Google Maps shortened URL (e.g. https://maps.app.goo.gl/xxxx)
         val urlMatch = Regex("""https://[^\s<>"]+""", RegexOption.IGNORE_CASE).find(rawInput)?.value ?: return null
-        val parsedUri = runCatching { Uri.parse(urlMatch) }.getOrNull() ?: return null
-        val host = parsedUri.host?.lowercase(Locale.US) ?: return null
-        if (host !in ALLOWED_REDIRECT_HOSTS) return null
+        var currentUrl = validateRedirectTarget(urlMatch) ?: return null
 
         val resolvedUrl = withContext(Dispatchers.IO) {
             runCatching {
-                val req = Request.Builder()
-                    .url(urlMatch)
-                    .header("User-Agent", HttpShared.USER_AGENT)
-                    .build()
-                redirectClient.newCall(req).execute().use { resp ->
-                    val finalUrl = resp.request.url.toString()
-                    val finalHost = resp.request.url.host.lowercase(Locale.US)
-                    if (finalHost in ALLOWED_REDIRECT_HOSTS || finalHost.endsWith(".google.com")) {
-                        finalUrl
-                    } else null
+                var hops = 0
+                while (hops < 4) {
+                    parseSync(currentUrl.toString())?.let { return@runCatching currentUrl.toString() }
+                    val req = Request.Builder()
+                        .url(currentUrl)
+                        .header("User-Agent", HttpShared.USER_AGENT)
+                        .build()
+                    val nextUrl = redirectClient.newCall(req).execute().use { resp ->
+                        if (resp.code in listOf(301, 302, 303, 307, 308)) {
+                            val loc = resp.header("Location") ?: return@use null
+                            currentUrl.resolve(loc)
+                        } else {
+                            null
+                        }
+                    } ?: break
+                    if (!nextUrl.isHttps || !isAllowedRedirectHost(nextUrl.host)) {
+                        return@runCatching null
+                    }
+                    currentUrl = nextUrl
+                    hops++
                 }
+                currentUrl.toString()
             }.getOrNull()
         } ?: return null
 
