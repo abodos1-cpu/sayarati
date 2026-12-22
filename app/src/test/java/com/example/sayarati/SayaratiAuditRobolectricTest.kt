@@ -314,5 +314,117 @@ class SayaratiAuditRobolectricTest {
         vm.dismissFasterRoute()
         assertNull(vm.nav.value.fasterRoute)
     }
+
+    @Test
+    fun navigationControlsTrafficColorsAndManualTrailRecordingTest() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        com.example.sayarati.service.CarTrackingService.setTrailRecording(false)
+        val vm = SayaratiViewModel(app, SayaratiFirestoreRepository(app), "test-uid-controls")
+
+        // 1. Trail recording MUST start OFF on launch and toggle cleanly ON/OFF
+        assertFalse("Trail recording must be OFF on app startup", vm.trailRecording.value)
+        assertFalse("phoneRecording alias must also be OFF on startup", vm.phoneRecording.value)
+        vm.toggleTrailRecording()
+        assertTrue("Trail recording should turn ON when user toggles it", vm.trailRecording.value)
+        vm.toggleTrailRecording()
+        assertFalse("Trail recording should turn OFF when user stops it", vm.trailRecording.value)
+
+        // 2. 3D navigation mode toggles cleanly between 2D and 3D
+        assertFalse("3D mode starts off (2D)", vm.mapController.is3dMode.value)
+        vm.toggleNavigation3d()
+        assertTrue("3D mode should activate on toggleNavigation3d()", vm.mapController.is3dMode.value)
+        vm.toggleNavigation3d()
+        assertFalse("3D mode should return to 2D on second toggle", vm.mapController.is3dMode.value)
+
+        // 3. Route traffic color palette: Free=Blue, Moderate=Yellow, Heavy/Severe=Red
+        assertEquals(
+            "#2563EB",
+            com.example.sayarati.ui.map.SayMapController.trafficColorHexFor(TrafficSeverity.FREE)
+        )
+        assertEquals(
+            "#FACC15",
+            com.example.sayarati.ui.map.SayMapController.trafficColorHexFor(TrafficSeverity.MODERATE)
+        )
+        assertEquals(
+            "#EF4444",
+            com.example.sayarati.ui.map.SayMapController.trafficColorHexFor(TrafficSeverity.HEAVY)
+        )
+        assertEquals(
+            "#991B1B",
+            com.example.sayarati.ui.map.SayMapController.trafficColorHexFor(TrafficSeverity.SEVERE)
+        )
+    }
+
+    @Test
+    fun namaaSaudiVoiceAndColloquialPhrasingTest() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        com.example.sayarati.service.HumanArabicVoiceService.init(app)
+
+        // 1. NAMAA Saudi Voice is the default active persona with colloquial Saudi ON
+        assertEquals(
+            com.example.sayarati.service.HumanArabicVoiceService.NAMAA_PERSONA_ID,
+            com.example.sayarati.service.HumanArabicVoiceService.selectedPersonaId.value
+        )
+        assertTrue(
+            "Colloquial Saudi dialect should be ON by default",
+            com.example.sayarati.service.HumanArabicVoiceService.colloquialSaudi.value
+        )
+
+        // 2. Colloquial Saudi phraser turns Fus'ha navigation phrases into natural Saudi dialect
+        val turn = com.example.sayarati.service.SaudiColloquialPhraser.toSaudiColloquial("بعد مئتي متر، انعطف يميناً")
+        assertTrue("Expected Saudi 'ميتين متر' in: $turn", turn.contains("ميتين متر"))
+        assertTrue("Expected Saudi 'خذ يمين' in: $turn", turn.contains("خذ يمين"))
+
+        val saher = com.example.sayarati.service.SaudiColloquialPhraser.toSaudiColloquial("انتبه، أمامك كاميرا ساهر")
+        assertTrue("Expected Saudi 'قدامك كاميرا ساهر' in: $saher", saher.contains("قدامك كاميرا ساهر"))
+
+        val straight = com.example.sayarati.service.SaudiColloquialPhraser.toSaudiColloquial("استمر للأمام")
+        assertTrue("Expected Saudi 'كمّل سيده' in: $straight", straight.contains("كمّل سيده"))
+
+        // 3. Gradio 5 /gradio_api/info self-discovery & SSE audio URL extraction
+        val mockGradioInfo = """
+            {
+              "named_endpoints": {
+                "/generate_tts": {
+                  "parameters": [
+                    {"parameter_name": "text", "component": "Textbox", "label": "Text", "python_type": "str"},
+                    {"parameter_name": "audio_prompt", "component": "Audio", "label": "Reference Audio", "parameter_default": null},
+                    {"parameter_name": "exaggeration", "component": "Slider", "parameter_default": 0.5}
+                  ],
+                  "returns": [
+                    {"component": "Audio", "label": "Output Audio"}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val spec = com.example.sayarati.service.NamaaSaudiVoiceClient.resolveEndpointAndPayload(
+            mockGradioInfo,
+            "خذ يمين بعد ميتين متر"
+        )
+        assertEquals("generate_tts", spec.apiName)
+        assertEquals(3, spec.dataPayload.length())
+        assertEquals("خذ يمين بعد ميتين متر", spec.dataPayload.getString(0))
+        assertTrue(spec.dataPayload.isNull(1))
+        assertEquals(0.5, spec.dataPayload.getDouble(2), 0.001)
+
+        val directUrl = com.example.sayarati.service.NamaaSaudiVoiceClient.extractAudioUrlFromSseData(
+            """[{"url":"https://omarelshehy-namaa-saudi-voice.hf.space/gradio_api/file=/tmp/out.wav"}]""",
+            com.example.sayarati.service.NamaaSaudiVoiceClient.DEFAULT_SPACE_URL
+        )
+        assertEquals(
+            "https://omarelshehy-namaa-saudi-voice.hf.space/gradio_api/file=/tmp/out.wav",
+            directUrl
+        )
+
+        val relUrl = com.example.sayarati.service.NamaaSaudiVoiceClient.extractAudioUrlFromSseData(
+            """[{"path":"/tmp/saudi_clip.wav"}]""",
+            com.example.sayarati.service.NamaaSaudiVoiceClient.DEFAULT_SPACE_URL
+        )
+        assertEquals(
+            "https://omarelshehy-namaa-saudi-voice.hf.space/gradio_api/file=/tmp/saudi_clip.wav",
+            relUrl
+        )
+    }
 }
 

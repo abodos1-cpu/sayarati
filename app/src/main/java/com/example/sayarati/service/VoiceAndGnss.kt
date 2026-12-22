@@ -433,6 +433,40 @@ object VoiceEngine {
      */
     fun formatArabicDistance(meters: Double): String {
         val m = meters.toInt().coerceAtLeast(0)
+        val saudi = HumanArabicVoiceService.colloquialSaudi.value
+        if (saudi) {
+            return when {
+                m < 35 -> "ثلاثين متر"
+                m < 65 -> "خمسين متر"
+                m < 90 -> "ثمانين متر"
+                m < 130 -> "مية متر"
+                m < 175 -> "مية وخمسين متر"
+                m < 230 -> "ميتين متر"
+                m < 280 -> "ميتين وخمسين متر"
+                m < 340 -> "ثلاثمية متر"
+                m < 380 -> "ثلاثمية وخمسين متر"
+                m < 450 -> "أربعمية متر"
+                m < 560 -> "خمسمية متر"
+                m < 660 -> "ستمية متر"
+                m < 760 -> "سبعمية متر"
+                m < 860 -> "ثمانمية متر"
+                m < 960 -> "تسعمية متر"
+                m < 1250 -> "كيلو واحد"
+                m < 1750 -> "كيلو ونص"
+                m < 2250 -> "كيلوين"
+                m < 2750 -> "كيلوين ونص"
+                else -> {
+                    val km = ((m / 100.0).toInt()) / 10.0
+                    val whole = km.toInt()
+                    val frac = ((km - whole) * 10).toInt()
+                    when {
+                        frac == 0 -> "$whole كيلو"
+                        frac == 5 -> "$whole كيلو ونص"
+                        else -> "$whole فاصلة $frac كيلو"
+                    }
+                }
+            }
+        }
         return when {
             m < 35 -> "ثلاثين متراً"
             m < 65 -> "خمسين متراً"
@@ -550,17 +584,21 @@ object VoiceEngine {
 
     fun say(text: String, urgent: Boolean = false) {
         if (!_enabled.value) return
-        val clean = prepareClearArabicSpeech(text)
-        if (clean.isBlank()) return
+        val stripped = text
+            .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), " ")
+            .replace(Regex("[✅⚠🚨📍🔴🟢🟡🔵⭐•·|—–←→↑↓]+"), "، ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (stripped.isBlank()) return
         if (HumanArabicVoiceService.enabled.value) {
             HumanArabicVoiceService.speak(
-                text = clean,
+                text = stripped,
                 urgent = urgent,
-                fallbackToDevice = { speakDeviceFallback(it, urgent) }
+                fallbackToDevice = { speakDeviceFallback(prepareClearArabicSpeech(it), urgent) }
             )
             return
         }
-        speakDeviceFallback(clean, urgent)
+        speakDeviceFallback(prepareClearArabicSpeech(stripped), urgent)
     }
 
     internal fun speakDeviceFallback(cleanText: String, urgent: Boolean) {

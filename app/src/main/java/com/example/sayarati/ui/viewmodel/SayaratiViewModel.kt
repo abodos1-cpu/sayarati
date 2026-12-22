@@ -293,8 +293,9 @@ class SayaratiViewModel(
     private val _previewTrip = MutableStateFlow<TripRecord?>(null)
     val previewTrip: StateFlow<TripRecord?> = _previewTrip.asStateFlow()
 
-    private val _phoneRecording = MutableStateFlow(true)
-    val phoneRecording: StateFlow<Boolean> = _phoneRecording.asStateFlow()
+    // Unified manual trail recording across BOTH Car & Phone modes — always OFF on startup
+    val trailRecording: StateFlow<Boolean> = CarTrackingService.trailRecording
+    val phoneRecording: StateFlow<Boolean> get() = trailRecording
 
     private val _userPos = MutableStateFlow<Pt?>(null)
 
@@ -775,8 +776,8 @@ class SayaratiViewModel(
                     cloudTrailPts = pts
                     rebuildTrips()
                     if (_previewTrip.value == null && AppPrefs.mode.value == AppMode.PHONE && MapStyleEngine.config.value.has("trail")) {
-                        if (!_phoneRecording.value) {
-                            mapController.updateTrail(pts, color = "#3B82F6")
+                        if (trailRecording.value) {
+                            mapController.updateTrail(_trail.value, color = "#F97316")
                         }
                     }
                 }
@@ -1023,12 +1024,12 @@ class SayaratiViewModel(
                 _trail.value = currentTrip
                 _tripStart.value = currentTrip.firstOrNull()
                 if (_previewTrip.value == null) {
-                    if (AppPrefs.mode.value == AppMode.CAR || _phoneRecording.value) {
-                        if (MapStyleEngine.config.value.has("trail")) {
-                            mapController.updateTrail(currentTrip)
-                        } else {
-                            mapController.updateTrail(emptyList())
-                        }
+                    val showLiveTrail = (trailRecording.value || _backMode.value) &&
+                        MapStyleEngine.config.value.has("trail")
+                    if (showLiveTrail) {
+                        mapController.updateTrail(currentTrip)
+                    } else {
+                        mapController.updateTrail(emptyList())
                     }
                     if (_backMode.value) mapController.updateStart(_tripStart.value)
                 }
@@ -1039,24 +1040,37 @@ class SayaratiViewModel(
     fun startNewTrip() {
         clearTripPreview()
         AppPrefs.tripStartMs = System.currentTimeMillis()
-        if (AppPrefs.mode.value == AppMode.PHONE) {
-            _phoneRecording.value = true
+        lastPhoneSelfPt = null
+        lastBtRecordedPt = null
+        CarTrackingService.setTrailRecording(true)
+        if (!MapStyleEngine.config.value.has("trail")) {
+            MapStyleEngine.setOverlay("trail", true)
         }
         loadLocalTrail()
-        emitToast("بدأت طلعة جديدة — جاري تسجيل المسار ✅")
+        emitToast("🔴 بدأت طلعة جديدة — جاري تسجيل المسار ✅")
     }
 
-    fun togglePhoneRecording() {
-        val next = !_phoneRecording.value
-        _phoneRecording.value = next
+    fun toggleTrailRecording() {
+        val next = !trailRecording.value
+        CarTrackingService.setTrailRecording(next)
         if (next) {
-            if (_tripStart.value == null) AppPrefs.tripStartMs = System.currentTimeMillis()
-            emitToast("🔴 بدأ تسجيل مسارك على الجوال (ومزامنته سحابياً)")
+            clearTripPreview()
+            AppPrefs.tripStartMs = System.currentTimeMillis()
+            lastPhoneSelfPt = null
+            lastBtRecordedPt = null
+            if (!MapStyleEngine.config.value.has("trail")) {
+                MapStyleEngine.setOverlay("trail", true)
+            }
+            loadLocalTrail()
+            emitToast("🔴 بدأ تسجيل المسار")
         } else {
-            emitToast("⏹️ تم إيقاف تسجيل مسار الجوال")
+            loadLocalTrail()
             redrawOverlays()
+            emitToast("⏹️ تم إيقاف تسجيل المسار وحفظه في سجل الرحلات ✅")
         }
     }
+
+    fun togglePhoneRecording() = toggleTrailRecording()
 
     fun previewTrip(trip: TripRecord) {
         _previewTrip.value = trip
@@ -1417,15 +1431,17 @@ class SayaratiViewModel(
                 btRssi = hit.rssi
             )
             updatePhoneCar(p, now, nextSrc)
-            // Persist BLE-received car points locally so route history builds even without internet
-            val lastBt = lastBtRecordedPt
-            if (lastBt == null || lastBt.distanceTo(p) >= Keys.TRAIL_MIN_METERS) {
-                lastBtRecordedPt = p
-                viewModelScope.launch(Dispatchers.IO) {
-                    FileStore.append(CarTrackingService.TRAIL_FILE, p.toJson())
-                    FileStore.append(CarTrackingService.QUEUE_FILE, p.toJson())
+            // Persist BLE-received car points locally ONLY when user enabled trail recording
+            if (trailRecording.value) {
+                val lastBt = lastBtRecordedPt
+                if (lastBt == null || lastBt.distanceTo(p) >= Keys.TRAIL_MIN_METERS) {
+                    lastBtRecordedPt = p
+                    viewModelScope.launch(Dispatchers.IO) {
+                        FileStore.append(CarTrackingService.TRAIL_FILE, p.toJson())
+                        FileStore.append(CarTrackingService.QUEUE_FILE, p.toJson())
+                    }
+                    loadLocalTrail()
                 }
-                loadLocalTrail()
             }
             if (showSignalToast) {
                 emitToast("📶 لقينا سيارتك عبر البلوتوث! قوة الإشارة ${hit.rssi} dBm")
@@ -1632,7 +1648,7 @@ class SayaratiViewModel(
                         navActive = navState.active
                     )
                 }
-                if (_phoneRecording.value && fix.accuracyM <= 65) {
+                if (trailRecording.value && fix.accuracyM <= 65) {
                     val prevPt = lastPhoneSelfPt
                     if (prevPt == null || prevPt.distanceTo(pt) >= Keys.TRAIL_MIN_METERS) {
                         lastPhoneSelfPt = pt
@@ -2225,15 +2241,8 @@ class SayaratiViewModel(
                 }
                 if (_backMode.value) mapController.updateStart(_tripStart.value)
             } else if (mode == AppMode.PHONE) {
-                if (cfg.has("trail")) {
-                    if (_phoneRecording.value) {
-                        mapController.updateTrail(_trail.value, color = "#F97316")
-                    } else if (cloudTrailPts.isNotEmpty()) {
-                        mapController.updateTrail(cloudTrailPts, color = "#3B82F6")
-                    } else {
-                        val remoteTrail = phoneCloud?.getTrail(24L * 3600L * 1000L) ?: emptyList()
-                        mapController.updateTrail(remoteTrail, color = "#3B82F6")
-                    }
+                if (cfg.has("trail") && (trailRecording.value || _backMode.value)) {
+                    mapController.updateTrail(_trail.value, color = "#F97316")
                 } else {
                     mapController.updateTrail(emptyList())
                 }
@@ -2468,13 +2477,25 @@ class SayaratiViewModel(
 
     fun engageFollow() {
         resumeFollowJob?.cancel()
+        mapController.clearManualZoomOverride()
         if (_followMode.value == FollowMode.FREE) {
             _followMode.value = lastActiveFollow
         }
     }
 
+    fun toggleNavigation3d() {
+        val enabled = mapController.toggle3d()
+        if (enabled && _nav.value.active && _followMode.value != FollowMode.HEADING) {
+            lastActiveFollow = FollowMode.HEADING
+            AppPrefs.followModeIndex = FollowMode.HEADING.ordinal
+            _followMode.value = FollowMode.HEADING
+        }
+        emitToast(if (enabled) "🧭 تم تفعيل وضع 3D ثلاثي الأبعاد" else "🗺️ تم التحويل للوضع العادي 2D")
+    }
+
     fun cycleFollow() {
         resumeFollowJob?.cancel()
+        mapController.clearManualZoomOverride()
         if (_followMode.value == FollowMode.FREE) {
             engageFollow()
             locateMe()
@@ -4144,6 +4165,9 @@ class SayaratiViewModel(
                 error = null,
                 chatMessages = (_advisor.value.chatMessages + userMsg).takeLast(14)
             )
+            if (showFloatingCard) {
+                emitToast("✨ جاري استشارة المستشار الذكي…")
+            }
             runCatching {
                 val snapshot = buildDrivingContextSnapshot()
                 SayaratiAiAdvisor.askDrivingAssistant(clean, snapshot)
@@ -4166,10 +4190,62 @@ class SayaratiViewModel(
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
+                android.util.Log.e("SayaratiVM", "askSmartAdvisor failed", err)
+                val msg = "تعذّر الوصول للمستشار الذكي حالياً — تأكد من الاتصال بالإنترنت وحاول مرة أخرى."
+                _advisor.value = _advisor.value.copy(loading = false, error = msg)
+                emitToast("⚠️ $msg")
+                if (speakReply && showFloatingCard) {
+                    VoiceEngine.say("تعذر الوصول للمستشار الذكي حالياً، تأكد من الاتصال بالإنترنت", urgent = true)
+                }
+            }
+        }
+    }
+
+    fun askSmartAdvisorAudio(
+        audioBytes: ByteArray,
+        mimeType: String = "audio/mp4",
+        speakReply: Boolean = true,
+        showFloatingCard: Boolean = true
+    ) {
+        if (audioBytes.size < 512) {
+            emitToast("التسجيل الصوتي قصير جداً — حاول مرة ثانية")
+            return
+        }
+        advisorJob?.cancel()
+        advisorJob = viewModelScope.launch {
+            _advisor.value = _advisor.value.copy(loading = true, error = null)
+            emitToast("✨ جاري الاستماع لرسالتك والرد عليك…")
+            runCatching {
+                val snapshot = buildDrivingContextSnapshot()
+                SayaratiAiAdvisor.askDrivingAssistantAudio(audioBytes, mimeType, snapshot)
+            }.onSuccess { reply ->
+                val heard = reply.userTranscript.ifBlank { "🎤 رسالة صوتية" }
+                val userMsg = AdvisorChatMessage(isUser = true, text = "🎤 $heard")
+                val aiMsg = AdvisorChatMessage(
+                    isUser = false,
+                    text = reply.detailText.ifBlank { reply.spokenSummary },
+                    actionType = reply.actionType,
+                    actionQuery = reply.actionQuery,
+                    actionLabel = reply.actionLabel
+                )
                 _advisor.value = _advisor.value.copy(
                     loading = false,
-                    error = "تعذّر الوصول للمستشار الذكي حالياً — تأكد من الاتصال بالإنترنت وحاول مرة أخرى."
+                    error = null,
+                    floatingCard = if (showFloatingCard) reply else _advisor.value.floatingCard,
+                    chatMessages = (_advisor.value.chatMessages + userMsg + aiMsg).takeLast(14)
                 )
+                if (speakReply && reply.spokenSummary.isNotBlank()) {
+                    VoiceEngine.say(reply.spokenSummary, urgent = true)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                android.util.Log.e("SayaratiVM", "askSmartAdvisorAudio failed", err)
+                val msg = "تعذّر سماع الرد من المستشار — تأكد من الإنترنت وحاول مرة أخرى."
+                _advisor.value = _advisor.value.copy(loading = false, error = msg)
+                emitToast("⚠️ $msg")
+                if (speakReply && showFloatingCard) {
+                    VoiceEngine.say("تعذر الوصول للمستشار الذكي حالياً، تأكد من الاتصال بالإنترنت", urgent = true)
+                }
             }
         }
     }

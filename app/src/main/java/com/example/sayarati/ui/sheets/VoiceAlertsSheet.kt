@@ -76,6 +76,7 @@ fun VoiceAlertsSheetContent(
 
     val humanAiOn by HumanArabicVoiceService.enabled.collectAsState()
     val selectedHumanId by HumanArabicVoiceService.selectedPersonaId.collectAsState()
+    val colloquialSaudi by HumanArabicVoiceService.colloquialSaudi.collectAsState()
     val humanStatus by HumanArabicVoiceService.statusNote.collectAsState()
     val prewarmProgress by HumanArabicVoiceService.prewarmProgress.collectAsState()
     val cachedCount by HumanArabicVoiceService.cachedCount.collectAsState()
@@ -130,13 +131,13 @@ fun VoiceAlertsSheetContent(
                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = SayAccent, modifier = Modifier.size(22.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "الصوت البشري العربي الذكي",
+                            "صوت نماء السعودي البشري",
                             color = Color.White,
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.Black
                         )
                         Text(
-                            "نطق بشري طبيعي وواضح جداً بدون نبرة آلية",
+                            "لهجة سعودية عامية طبيعية 100% — مجاني ومفتوح المصدر",
                             color = SayGreen,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold
@@ -178,6 +179,42 @@ fun VoiceAlertsSheetContent(
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                // Saudi Colloquial Dialect Toggle (ON by default)
+                Surface(
+                    onClick = { HumanArabicVoiceService.setColloquialSaudi(!colloquialSaudi) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.05f),
+                    border = BorderStroke(1.dp, if (colloquialSaudi) SayGreen.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.1f)),
+                    modifier = Modifier.fillMaxWidth().testTag("saudi_colloquial_switch")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "التوجيه باللهجة السعودية العامية",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "خذ يمين، كمّل سيده، انتبه قدامك ساهر، درب السلامة",
+                                color = SayTextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = colloquialSaudi,
+                            onCheckedChange = { HumanArabicVoiceService.setColloquialSaudi(it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SayGreen)
                         )
                     }
                 }
@@ -282,7 +319,7 @@ fun VoiceAlertsSheetContent(
                             Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = SayGreen, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                "تجهيز 15 عبارة ملاحة بالصوت البشري للعمل بدون نت",
+                                "تحميل ${HumanArabicVoiceService.commonNavPhrases.size} عبارة سعودية للعمل بدون نت",
                                 color = Color.White,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
@@ -482,7 +519,7 @@ fun VoiceAlertsSheetContent(
             Button(
                 onClick = {
                     VoiceEngine.say(
-                        "أهلاً بك في سيارتي، بعد ثلاثمئة متر انعطف يميناً، رافقتك السلامة",
+                        "يا هلا والله في سيارتي، بعد ثلاثمية متر خذ يمين، وانتبه قدامك ساهر، درب السلامة",
                         urgent = true
                     )
                 },

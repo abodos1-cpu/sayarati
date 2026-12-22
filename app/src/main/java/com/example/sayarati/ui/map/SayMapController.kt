@@ -132,6 +132,9 @@ class SayMapController {
     private val _camera = MutableStateFlow(CameraSnapshot())
     val camera: StateFlow<CameraSnapshot> = _camera.asStateFlow()
 
+    private val _is3dMode = MutableStateFlow(false)
+    val is3dMode: StateFlow<Boolean> = _is3dMode.asStateFlow()
+
     private val _car3DFrame = MutableStateFlow(Car3DFrame())
     val car3DFrame: StateFlow<Car3DFrame> = _car3DFrame.asStateFlow()
 
@@ -161,6 +164,9 @@ class SayMapController {
     private var routeTrafficSegs: List<TrafficSegment> = emptyList()
     private var routePassedPts: List<Pair<Double, Double>> = emptyList()
     private var routeRemainingPts: List<Pair<Double, Double>> = emptyList()
+    private var routePassedStartIdx: Int = 0
+    private var manualZoomTarget: Double? = null
+    private var manualZoomHoldUntilMs: Long = 0L
     private var mapVisualCfg: MapVisualConfig = MapVisualConfig()
     private var focusMode: MapFocusMode = MapFocusMode.NORMAL
     private var cachedConvoyPins: List<ConvoyMapPin> = emptyList()
@@ -233,7 +239,7 @@ class SayMapController {
         applyFocusModeToStyle(s)
         if (altRoutePts.isNotEmpty()) updateAlternativeRoutes(altRoutePts)
         if (routeRemainingPts.size >= 2 || routePassedPts.size >= 2) {
-            updateRouteProgress(routePassedPts, routeRemainingPts)
+            updateRouteProgress(routePassedPts, routeRemainingPts, routePassedStartIdx)
         } else {
             routePts?.let { updateRoute(it, routeTrafficSegs) }
         }
@@ -318,14 +324,14 @@ class SayMapController {
                 )
             )
         }
-        // 2c. Primary Remaining Navigation Route line + high-contrast casing
+        // 2c. Primary Remaining Navigation Route line + high-contrast dark casing (pops cleanly over yellow highways)
         if (s.getSource("say-route-src") == null) {
             s.addSource(GeoJsonSource("say-route-src", emptyFc()))
             s.addLayer(
                 LineLayer("say-route-casing", "say-route-src").withProperties(
                     PropertyFactory.lineColor("#0F172A"),
-                    PropertyFactory.lineWidth(12f),
-                    PropertyFactory.lineOpacity(0.52f),
+                    PropertyFactory.lineWidth(14.5f),
+                    PropertyFactory.lineOpacity(0.90f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
@@ -333,21 +339,31 @@ class SayMapController {
             s.addLayer(
                 LineLayer("say-route-layer", "say-route-src").withProperties(
                     PropertyFactory.lineColor("#2563EB"),
-                    PropertyFactory.lineWidth(8.5f),
-                    PropertyFactory.lineOpacity(0.96f),
+                    PropertyFactory.lineWidth(9.5f),
+                    PropertyFactory.lineOpacity(0.98f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
             )
         }
-        // 2c-2. Live Traffic Congestion Overlay Segments along Remaining Route
+        // 2c-2. Live Traffic Congestion Overlay Segments along Remaining Route:
+        // Free = Vivid Blue (#2563EB), Moderate = Yellow (#FACC15), Heavy = Red (#EF4444), Severe = Deep Red (#991B1B)
         if (s.getSource("say-route-traffic-src") == null) {
             s.addSource(GeoJsonSource("say-route-traffic-src", emptyFc()))
             s.addLayer(
                 LineLayer("say-route-traffic-layer", "say-route-traffic-src").withProperties(
-                    PropertyFactory.lineColor(Expression.get("color")),
-                    PropertyFactory.lineWidth(8.5f),
-                    PropertyFactory.lineOpacity(0.96f),
+                    PropertyFactory.lineColor(
+                        Expression.match(
+                            Expression.get("sev"),
+                            Expression.literal("#2563EB"),
+                            Expression.stop("free", "#2563EB"),
+                            Expression.stop("moderate", "#FACC15"),
+                            Expression.stop("heavy", "#EF4444"),
+                            Expression.stop("severe", "#991B1B")
+                        )
+                    ),
+                    PropertyFactory.lineWidth(9.8f),
+                    PropertyFactory.lineOpacity(1.0f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
@@ -871,23 +887,40 @@ class SayMapController {
     private fun trafficSegmentsFc(
         pts: List<Pair<Double, Double>>,
         segs: List<TrafficSegment>,
-        minIdx: Int = 0
+        minIdx: Int = 0,
+        anchorPt: Pair<Double, Double>? = null
     ): String {
         if (pts.size < 2 || segs.isEmpty()) return emptyFc()
         val features = JSONArray()
+        var attachedAnchor = false
         for (seg in segs) {
-            if (seg.severity == TrafficSeverity.FREE) continue
+            if (seg.endIdx < minIdx) continue
             val s = seg.startIdx.coerceAtLeast(minIdx).coerceIn(0, pts.lastIndex)
             val e = seg.endIdx.coerceIn(s, pts.lastIndex)
-            if (e <= s) continue
             val coords = JSONArray()
+            if (!attachedAnchor && anchorPt != null && seg.startIdx <= minIdx) {
+                coords.put(JSONArray().put(anchorPt.second).put(anchorPt.first))
+                attachedAnchor = true
+            }
             for (i in s..e) {
                 coords.put(JSONArray().put(pts[i].second).put(pts[i].first))
+            }
+            if (coords.length() < 2) continue
+            val sevKey = when (seg.severity) {
+                TrafficSeverity.FREE -> "free"
+                TrafficSeverity.MODERATE -> "moderate"
+                TrafficSeverity.HEAVY -> "heavy"
+                TrafficSeverity.SEVERE -> "severe"
             }
             features.put(
                 JSONObject()
                     .put("type", "Feature")
-                    .put("properties", JSONObject().put("color", seg.severity.colorHex))
+                    .put(
+                        "properties",
+                        JSONObject()
+                            .put("sev", sevKey)
+                            .put("color", trafficColorHexFor(seg.severity))
+                    )
                     .put("geometry", JSONObject().put("type", "LineString").put("coordinates", coords))
             )
         }
@@ -903,6 +936,7 @@ class SayMapController {
         routeTrafficSegs = trafficSegments
         routePassedPts = emptyList()
         routeRemainingPts = pts ?: emptyList()
+        routePassedStartIdx = 0
         if (pts == null || pts.size < 2) {
             setGeoJson("say-route-passed-src", emptyFc())
             setGeoJson("say-route-src", emptyFc())
@@ -924,12 +958,21 @@ class SayMapController {
     ) {
         routePassedPts = passedPts
         routeRemainingPts = remainingPts
+        routePassedStartIdx = passedStartIdx
         val hidePassed = mapVisualCfg.routePassedColorHex.equals("none", ignoreCase = true)
         setGeoJson("say-route-passed-src", if (hidePassed) emptyFc() else lineStringFc(passedPts))
         setGeoJson("say-route-src", lineStringFc(remainingPts))
         val fullPts = routePts
         if (fullPts != null && routeTrafficSegs.isNotEmpty()) {
-            setGeoJson("say-route-traffic-src", trafficSegmentsFc(fullPts, routeTrafficSegs, minIdx = passedStartIdx))
+            setGeoJson(
+                "say-route-traffic-src",
+                trafficSegmentsFc(
+                    pts = fullPts,
+                    segs = routeTrafficSegs,
+                    minIdx = passedStartIdx,
+                    anchorPt = remainingPts.firstOrNull()
+                )
+            )
         } else {
             setGeoJson("say-route-traffic-src", emptyFc())
         }
@@ -949,7 +992,7 @@ class SayMapController {
             updateSearchResults(cachedSearchResults, cachedSearchSelectedIdx)
         }
         if (routePassedPts.size >= 2 || routeRemainingPts.size >= 2) {
-            updateRouteProgress(routePassedPts, routeRemainingPts)
+            updateRouteProgress(routePassedPts, routeRemainingPts, routePassedStartIdx)
         }
     }
 
@@ -958,17 +1001,18 @@ class SayMapController {
         val routeColor = if (cfg.routeColorHex.startsWith("#")) cfg.routeColorHex else "#2563EB"
         val hidePassed = cfg.routePassedColorHex.equals("none", ignoreCase = true)
         val passedColor = if (!hidePassed && cfg.routePassedColorHex.startsWith("#")) cfg.routePassedColorHex else "#94A3B8"
-        val w = cfg.routeWidth.coerceIn(5.0f, 13.0f)
+        val w = cfg.routeWidth.coerceIn(6.5f, 13.5f)
 
         (s.getLayer("say-route-casing") as? LineLayer)?.setProperties(
-            PropertyFactory.lineWidth(w + 3.6f)
+            PropertyFactory.lineWidth(w + 5.0f),
+            PropertyFactory.lineOpacity(0.90f)
         )
         (s.getLayer("say-route-layer") as? LineLayer)?.setProperties(
             PropertyFactory.lineColor(routeColor),
             PropertyFactory.lineWidth(w)
         )
         (s.getLayer("say-route-traffic-layer") as? LineLayer)?.setProperties(
-            PropertyFactory.lineWidth(w)
+            PropertyFactory.lineWidth(w + 0.4f)
         )
         (s.getLayer("say-route-passed-layer") as? LineLayer)?.setProperties(
             PropertyFactory.lineColor(passedColor),
@@ -1539,18 +1583,72 @@ class SayMapController {
         }
     }
 
-    fun zoomIn() { map?.animateCamera(CameraUpdateFactory.zoomIn()) }
-    fun zoomOut() { map?.animateCamera(CameraUpdateFactory.zoomOut()) }
+    fun zoomIn() {
+        val m = map ?: return
+        val cur = m.cameraPosition
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val base = if (nowMs < manualZoomHoldUntilMs) (manualZoomTarget ?: cur.zoom) else cur.zoom
+        val nextZoom = (base + 1.0).coerceIn(4.0, 19.5)
+        manualZoomTarget = nextZoom
+        manualZoomHoldUntilMs = nowMs + 20_000L
+        m.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder(cur)
+                    .zoom(nextZoom)
+                    .tilt(if (_is3dMode.value) NAV_3D_TILT else cur.tilt)
+                    .build()
+            ),
+            260
+        )
+    }
+
+    fun zoomOut() {
+        val m = map ?: return
+        val cur = m.cameraPosition
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val base = if (nowMs < manualZoomHoldUntilMs) (manualZoomTarget ?: cur.zoom) else cur.zoom
+        val nextZoom = (base - 1.0).coerceIn(4.0, 19.5)
+        manualZoomTarget = nextZoom
+        manualZoomHoldUntilMs = nowMs + 20_000L
+        m.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder(cur)
+                    .zoom(nextZoom)
+                    .tilt(if (_is3dMode.value) NAV_3D_TILT else cur.tilt)
+                    .build()
+            ),
+            260
+        )
+    }
+
+    fun clearManualZoomOverride() {
+        manualZoomTarget = null
+        manualZoomHoldUntilMs = 0L
+    }
+
     fun resetNorth() {
         val m = map ?: return
         val cur = m.cameraPosition
         m.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(cur).bearing(0.0).build()))
     }
-    fun toggle3d() {
+
+    fun set3dMode(enabled: Boolean) {
+        _is3dMode.value = enabled
         val m = map ?: return
         val cur = m.cameraPosition
-        val nextTilt = if (cur.tilt > 5.0) 0.0 else 60.0
-        m.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(cur).tilt(nextTilt).build()))
+        val nextTilt = if (enabled) NAV_3D_TILT else 0.0
+        m.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder(cur).tilt(nextTilt).build()
+            ),
+            420
+        )
+    }
+
+    fun toggle3d(): Boolean {
+        val next = !_is3dMode.value
+        set3dMode(next)
+        return next
     }
 
     fun visibleBounds(): LatLngBounds? = runCatching { map?.projection?.visibleRegion?.latLngBounds }.getOrNull()
@@ -1559,28 +1657,36 @@ class SayMapController {
         if (mode == FollowMode.FREE) return
         val m = map ?: return
         val cam = m.cameraPosition
-        var zoom = cam.zoom
-        if (mode == FollowMode.AUTO || mode == FollowMode.HEADING) {
-            var z = when {
-                speed < 15 -> 17.4
-                speed < 40 -> 16.8
-                speed < 70 -> 16.1
-                speed < 100 -> 15.4
-                else -> 14.8
-            }
-            if (navActive && toNext != null && toNext < 300.0) z += 0.7
-            z = z.coerceIn(12.0, 18.2)
-            if (kotlin.math.abs(z - zoom) > 0.3) zoom = z
-        }
         val nowMs = android.os.SystemClock.elapsedRealtime()
+        var zoom = cam.zoom
+        val holdManual = manualZoomTarget != null && nowMs < manualZoomHoldUntilMs
+        if (holdManual) {
+            zoom = manualZoomTarget!!
+        } else {
+            manualZoomTarget = null
+            if (mode == FollowMode.AUTO || mode == FollowMode.HEADING) {
+                var z = when {
+                    speed < 15 -> 17.4
+                    speed < 40 -> 16.8
+                    speed < 70 -> 16.1
+                    speed < 100 -> 15.4
+                    else -> 14.8
+                }
+                if (navActive && toNext != null && toNext < 300.0) z += 0.7
+                z = z.coerceIn(12.0, 18.2)
+                if (kotlin.math.abs(z - zoom) > 0.3) zoom = z
+            }
+        }
+        val desiredTilt = if (_is3dMode.value) NAV_3D_TILT else 0.0
         val prevLat = lastFollowLat
         val prevLng = lastFollowLng
         val movedM = if (prevLat != null && prevLng != null) GeoMath.meters(prevLat, prevLng, lat, lng) else 999.0
         val desiredBearing = if (mode == FollowMode.HEADING && heading != null && speed >= 3) heading else cam.bearing
         val bearingDiff = if (lastFollowBearing.isFinite()) kotlin.math.abs(shortestAngleDelta(lastFollowBearing, desiredBearing)) else 99.0
+        val tiltDiff = kotlin.math.abs(desiredTilt - cam.tilt)
 
         // Skip redundant camera restarts when stationary (prevents micro-jiggle and animation fighting)
-        if (speed < 3 && movedM < 1.2 && bearingDiff < 2.0 && kotlin.math.abs(zoom - cam.zoom) < 0.25 && (nowMs - lastFollowAtMs) < 1800L) {
+        if (speed < 3 && movedM < 1.2 && bearingDiff < 2.0 && tiltDiff < 2.0 && kotlin.math.abs(zoom - cam.zoom) < 0.25 && (nowMs - lastFollowAtMs) < 1800L) {
             return
         }
 
@@ -1596,15 +1702,42 @@ class SayMapController {
             FollowMode.HEADING -> {
                 m.easeCamera(
                     CameraUpdateFactory.newCameraPosition(
-                        CameraPosition.Builder().target(target).zoom(zoom).bearing(desiredBearing).tilt(cam.tilt).build()
+                        CameraPosition.Builder().target(target).zoom(zoom).bearing(desiredBearing).tilt(desiredTilt).build()
                     ),
                     elapsed,
                     false
                 )
             }
-            FollowMode.AUTO -> m.easeCamera(CameraUpdateFactory.newLatLngZoom(target, zoom), elapsed, false)
-            FollowMode.FIXED -> m.easeCamera(CameraUpdateFactory.newLatLng(target), elapsed, false)
+            FollowMode.AUTO -> {
+                m.easeCamera(
+                    CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder().target(target).zoom(zoom).bearing(cam.bearing).tilt(desiredTilt).build()
+                    ),
+                    elapsed,
+                    false
+                )
+            }
+            FollowMode.FIXED -> {
+                m.easeCamera(
+                    CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder().target(target).zoom(zoom).bearing(cam.bearing).tilt(desiredTilt).build()
+                    ),
+                    elapsed,
+                    false
+                )
+            }
             FollowMode.FREE -> Unit
+        }
+    }
+
+    companion object {
+        const val NAV_3D_TILT = 58.0
+
+        fun trafficColorHexFor(severity: TrafficSeverity): String = when (severity) {
+            TrafficSeverity.FREE -> "#2563EB"
+            TrafficSeverity.MODERATE -> "#FACC15"
+            TrafficSeverity.HEAVY -> "#EF4444"
+            TrafficSeverity.SEVERE -> "#991B1B"
         }
     }
 

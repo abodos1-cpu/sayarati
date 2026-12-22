@@ -373,7 +373,12 @@ fun SmartAdvisorSheetContent(
                 vm.askSmartAdvisor(spoken, speakReply = true, showFloatingCard = false)
             }
         },
-        onError = { msg -> vm.emitToast(msg) }
+        onError = { msg -> vm.emitToast(msg) },
+        onAudioResult = { bytes, mime ->
+            activeTab = 0
+            vm.askSmartAdvisorAudio(bytes, mime, speakReply = true, showFloatingCard = false)
+        },
+        preferDirectAudio = true
     )
 
     val uiScope = rememberCoroutineScope()
@@ -489,6 +494,42 @@ fun SmartAdvisorSheetContent(
                     ) {
                         Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+
+        if (voiceCtrl.isListening()) {
+            val sec = voiceCtrl.recordingSeconds()
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xE87F1D1D),
+                border = BorderStroke(1.2.dp, Color(0xFFFCA5A5)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("advisor_sheet_recording_bar")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = if (voiceCtrl.isDirectAudio()) "جاري التسجيل (${sec} ث)… تكلّم ثم اضغط إرسال" else "جاري الاستماع…",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { voiceCtrl.stop() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF991B1B)),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("إرسال", fontSize = 12.sp, fontWeight = FontWeight.Black)
                     }
                 }
             }

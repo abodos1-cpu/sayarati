@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,9 +40,11 @@ import java.util.concurrent.ConcurrentHashMap
 
 private const val HUMAN_VOICE_TAG = "HumanArabicVoice"
 private const val GEMINI_TTS_MODEL = "gemini-3.1-flash-tts-preview"
-private const val MAX_CACHE_FILES = 80
-private const val LIVE_TTS_TIMEOUT_MS = 12_000L
-private const val URGENT_TTS_TIMEOUT_MS = 6_500L
+private const val MAX_CACHE_FILES = 120
+private const val NAMAA_LIVE_TIMEOUT_MS = 16_000L
+private const val NAMAA_URGENT_TIMEOUT_MS = 10_000L
+private const val GEMINI_LIVE_TIMEOUT_MS = 11_000L
+private const val GEMINI_URGENT_TIMEOUT_MS = 6_500L
 
 @RequiresApi(26)
 private object HumanVoiceFocusApi26 {
@@ -64,63 +67,91 @@ data class HumanArabicVoicePersona(
     val id: String,
     val title: String,
     val subtitle: String,
-    val stylePrompt: String
+    val stylePrompt: String,
+    val saudiStylePrompt: String = stylePrompt,
+    val isNamaaSaudi: Boolean = false
 )
 
 /**
- * Natural human-like Arabic AI voice engine powered by Firebase AI Logic (`gemini-3.1-flash-tts-preview`).
- *
- * Features:
- * - Authentic human-sounding Arabic speech with crystal-clear pronunciation (never robotic).
- * - Persistent on-device audio cache so repeated turn-by-turn phrases play instantaneously & offline.
- * - One-tap pre-warming of core navigation & road-hazard phrases for deep-desert offline trips.
- * - Smooth car stereo ducking via Navigation Guidance AudioAttributes.
- * - Instant automatic fallback to device TTS whenever offline and uncached.
+ * Natural human Saudi Arabic voice engine with:
+ * 1. Primary: Free open-source **NAMAA Saudi Voice** (`omarelshehy/NAMAA-Saudi-Voice`) for
+ *    authentic colloquial Saudi speech, zero API keys, and permanent offline caching.
+ * 2. Smart Cloud Failover: Firebase AI Logic (`gemini-3.1-flash-tts-preview`) prompted in
+ *    colloquial Saudi Najdi Arabic whenever the free HF Space is temporarily waking/busy.
+ * 3. Persistent on-device audio cache + 1-tap offline pack download for desert & highway driving.
+ * 4. Smooth car stereo ducking via Navigation Guidance AudioAttributes.
  */
 object HumanArabicVoiceService {
+    const val NAMAA_PERSONA_ID = "NamaaSaudi"
+
     val personas: List<HumanArabicVoicePersona> = listOf(
+        HumanArabicVoicePersona(
+            id = NAMAA_PERSONA_ID,
+            title = "نماء السعودي • لهجة عامية مجانية",
+            subtitle = "صوت بشري سعودي عامي مفتوح المصدر (مجاني بدون مفاتيح)",
+            stylePrompt = "انطق العبارة التالية بلهجة سعودية عامية نجدية طبيعية جداً بصوت رجل سعودي حقيقي، بدون أي إضافات:",
+            saudiStylePrompt = "انطق العبارة التالية بلهجة سعودية عامية نجدية طبيعية جداً بصوت رجل سعودي حقيقي، بدون أي إضافات:",
+            isNamaaSaudi = true
+        ),
         HumanArabicVoicePersona(
             id = "Charon",
             title = "سلطان • صوت بشري رخيم",
-            subtitle = "نبرة عربية فصيحة وواضحة جداً للملاحة والقيادة",
-            stylePrompt = "انطق العبارة التالية بصوت بشري عربي فصيح رخيم وواضح وهادئ كملاح سيارات محترف، بدون أي إضافات أو شرح:"
+            subtitle = "نبرة سعودية رخيمة وهادئة للملاحة والقيادة",
+            stylePrompt = "انطق العبارة التالية بصوت بشري عربي فصيح رخيم وواضح وهادئ كملاح سيارات محترف، بدون أي إضافات أو شرح:",
+            saudiStylePrompt = "انطق العبارة التالية بلهجة سعودية نجدية عامية طبيعية ورخيمة بصوت رجل سعودي كمساعد قيادة، بدون أي إضافات:"
         ),
         HumanArabicVoicePersona(
             id = "Orus",
             title = "فهد • صوت بشري حازم",
             subtitle = "نبرة قوية وسريعة الوضوح للطرق السريعة والتنبيهات",
-            stylePrompt = "انطق العبارة التالية بصوت بشري عربي واضح وحازم ومباشر لتوجيه السائق، بدون أي إضافات:"
+            stylePrompt = "انطق العبارة التالية بصوت بشري عربي واضح وحازم ومباشر لتوجيه السائق، بدون أي إضافات:",
+            saudiStylePrompt = "انطق العبارة التالية بلهجة سعودية عامية واضحة وحازمة ومباشرة لتنبيه السائق، بدون أي إضافات:"
         ),
         HumanArabicVoicePersona(
             id = "Puck",
             title = "سلمان • صوت بشري دافئ",
             subtitle = "نبرة طبيعية مريحة للرحلات الطويلة والكشتات",
-            stylePrompt = "انطق العبارة التالية بصوت بشري عربي طبيعي ودافئ وواضح النطق، بدون أي إضافات:"
+            stylePrompt = "انطق العبارة التالية بصوت بشري عربي طبيعي ودافئ وواضح النطق، بدون أي إضافات:",
+            saudiStylePrompt = "انطق العبارة التالية بلهجة سعودية عامية دافئة وطبيعية للرحلات والكشتات، بدون أي إضافات:"
         ),
         HumanArabicVoicePersona(
             id = "Kore",
-            title = "نورة • صوت نسائي عربي فصيح",
-            subtitle = "نطق عربي متقن ونقي جداً ومريح للسمع",
-            stylePrompt = "انطق العبارة التالية بصوت نسائي بشري عربي فصيح وواضح جداً كملاحة سيارات، بدون أي إضافات:"
+            title = "نورة • صوت نسائي عربي واضح",
+            subtitle = "نطق نقي ومريح للسمع بالعامية السعودية أو الفصحى",
+            stylePrompt = "انطق العبارة التالية بصوت نسائي بشري عربي فصيح وواضح جداً كملاحة سيارات، بدون أي إضافات:",
+            saudiStylePrompt = "انطق العبارة التالية بصوت نسائي سعودي طبيعي وبلهجة سعودية عامية واضحة ومريحة، بدون أي إضافات:"
         )
     )
 
-    private val commonNavPhrases = listOf(
-        "بدأت الملاحة، رافقتك السلامة",
-        "بعد مئتي متر، انعطف يميناً",
-        "بعد مئتي متر، انعطف يساراً",
-        "بعد خمسمئة متر، انعطف يميناً",
-        "بعد خمسمئة متر، انعطف يساراً",
-        "استمر مباشرة",
-        "انعطف يميناً الآن",
-        "انعطف يساراً الآن",
+    val commonNavPhrases = listOf(
+        "توكلنا على الله، بدأت الملاحة، درب السلامة",
+        "بعد ميتين متر، خذ يمين",
+        "بعد ميتين متر، خذ يسار",
+        "بعد خمسمية متر، خذ يمين",
+        "بعد خمسمية متر، خذ يسار",
+        "خذ يمين الحين",
+        "خذ يسار الحين",
+        "كمّل سيده",
+        "خذ فوق تحت",
         "ادخل الدوار",
-        "تجاوزت حد السرعة، خفف سرعتك",
-        "انتبه، أمامك مطب صناعي",
-        "انتبه، أمامك كاميرا ساهر",
-        "انتبه، أمامك حفرة في الطريق",
-        "جاري إعادة حساب المسار",
-        "وصلت إلى وجهتك، الحمد لله على السلامة"
+        "تجاوزت السرعة يا الغالي، هدّ شوي",
+        "انتبه، قدامك كاميرا ساهر، هدّ السرعة",
+        "انتبه، قدامك مطب",
+        "انتبه، قدامك حفرة في الخط",
+        "لحظة، نعيد لك المسار",
+        "الحمد لله على السلامة، وصلنا لوجهتك",
+        "يا هلا والله في سيارتي، بعد ثلاثمية متر خذ يمين، درب السلامة",
+        "ابتعدت عن مسار العودة، ارجع لمسارك"
+    )
+
+    private val backgroundEssentialPhrases = listOf(
+        "توكلنا على الله، بدأت الملاحة، درب السلامة",
+        "خذ يمين الحين",
+        "خذ يسار الحين",
+        "كمّل سيده",
+        "انتبه، قدامك كاميرا ساهر، هدّ السرعة",
+        "انتبه، قدامك مطب",
+        "الحمد لله على السلامة، وصلنا لوجهتك"
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -131,17 +162,21 @@ object HumanArabicVoiceService {
     @Volatile private var mediaPlayer: MediaPlayer? = null
     @Volatile private var activeSpeakJob: Job? = null
     @Volatile private var audioFocusReq: Any? = null
+    @Volatile private var backgroundPrewarmStarted = false
 
     private val _enabled = MutableStateFlow(true)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
-    private val _selectedPersonaId = MutableStateFlow("Charon")
+    private val _selectedPersonaId = MutableStateFlow(NAMAA_PERSONA_ID)
     val selectedPersonaId: StateFlow<String> = _selectedPersonaId.asStateFlow()
+
+    private val _colloquialSaudi = MutableStateFlow(true)
+    val colloquialSaudi: StateFlow<Boolean> = _colloquialSaudi.asStateFlow()
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
-    private val _statusNote = MutableStateFlow("صوت بشري عربي جاهز")
+    private val _statusNote = MutableStateFlow("🎙️ نماء السعودي (عامي مجاني) جاهز")
     val statusNote: StateFlow<String> = _statusNote.asStateFlow()
 
     private val _prewarmProgress = MutableStateFlow<Pair<Int, Int>?>(null)
@@ -163,9 +198,25 @@ object HumanArabicVoiceService {
             appContext = app
             val prefs = app.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
             _enabled.value = prefs.getBoolean("human_ai_voice_on", true)
-            val savedId = prefs.getString("human_ai_voice_id", "Charon") ?: "Charon"
-            _selectedPersonaId.value = if (personas.any { it.id == savedId }) savedId else "Charon"
-            scope.launch { refreshCachedCount() }
+            _colloquialSaudi.value = prefs.getBoolean("colloquial_saudi_on", true)
+
+            // One-time upgrade so existing users immediately switch to NAMAA Saudi Voice
+            val migrated = prefs.getBoolean("namaa_default_migrated_v1", false)
+            if (!migrated) {
+                prefs.edit()
+                    .putString("human_ai_voice_id", NAMAA_PERSONA_ID)
+                    .putBoolean("colloquial_saudi_on", true)
+                    .putBoolean("namaa_default_migrated_v1", true)
+                    .apply()
+            }
+
+            val savedId = prefs.getString("human_ai_voice_id", NAMAA_PERSONA_ID) ?: NAMAA_PERSONA_ID
+            _selectedPersonaId.value = if (personas.any { it.id == savedId }) savedId else NAMAA_PERSONA_ID
+            _statusNote.value = "🎙️ ${currentPersona().title} جاهز"
+            scope.launch {
+                refreshCachedCount()
+                scheduleGentleBackgroundPrewarm()
+            }
         }
     }
 
@@ -179,14 +230,26 @@ object HumanArabicVoiceService {
         if (!on) stopPlayback()
     }
 
+    fun setColloquialSaudi(on: Boolean) {
+        _colloquialSaudi.value = on
+        appContext?.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
+            ?.edit()?.putBoolean("colloquial_saudi_on", on)?.apply()
+    }
+
     fun selectPersona(personaId: String, preview: Boolean = true) {
         val valid = personas.firstOrNull { it.id == personaId } ?: return
         _selectedPersonaId.value = valid.id
         appContext?.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
             ?.edit()?.putString("human_ai_voice_id", valid.id)?.apply()
+        _statusNote.value = "🎙️ ${valid.title}"
         if (preview) {
+            val sample = if (_colloquialSaudi.value || valid.isNamaaSaudi) {
+                "يا هلا والله في سيارتي، بعد ثلاثمية متر خذ يمين، درب السلامة"
+            } else {
+                "أهلاً بك في سيارتي، بعد ثلاثمئة متر انعطف يميناً، رافقتك السلامة"
+            }
             speak(
-                text = "أهلاً بك في سيارتي، بعد مئتي متر انعطف يميناً، رافقتك السلامة",
+                text = sample,
                 urgent = true,
                 fallbackToDevice = { VoiceEngine.speakDeviceFallback(it, urgent = true) }
             )
@@ -201,38 +264,46 @@ object HumanArabicVoiceService {
     }
 
     /**
-     * Speaks Arabic text with the human AI voice.
-     * Plays instantly from local cache when previously generated, otherwise streams via Gemini TTS
-     * and caches for future offline use. Falls back smoothly to device TTS if offline or slow.
+     * Speaks Arabic text with NAMAA Saudi Voice (or the selected human persona).
+     * 1) Instant offline playback from disk cache when already saved.
+     * 2) For NAMAA Saudi: live synthesis via `omarelshehy/NAMAA-Saudi-Voice` (free & open-source),
+     *    with automatic Saudi-colloquial Gemini TTS failover if the HF Space is busy/waking.
+     * 3) Device TTS fallback only when completely offline for an uncached phrase.
      */
     fun speak(
         text: String,
         urgent: Boolean = false,
         fallbackToDevice: (String) -> Unit
     ) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
+        val raw = text.trim()
+        if (raw.isEmpty()) return
         if (urgent) {
             activeSpeakJob?.cancel()
             releasePlayer()
         }
         val persona = currentPersona()
+        val useSaudi = _colloquialSaudi.value || persona.isNamaaSaudi
+        val spokenText = if (useSaudi) SaudiColloquialPhraser.toSaudiColloquial(raw) else raw
+        if (spokenText.isBlank()) return
+
         activeSpeakJob = scope.launch {
             try {
-                val cachedFile = cacheFileFor(persona.id, clean)
-                val audioFile = if (cachedFile != null && cachedFile.exists() && cachedFile.length() > 128L) {
-                    _statusNote.value = "🎙️ ${persona.title} (من الذاكرة الفورية)"
+                val cachedFile = cacheFileFor(persona.id, spokenText)
+                val audioFile = if (cachedFile != null && cachedFile.exists() && cachedFile.length() > 256L) {
+                    _statusNote.value = "🎙️ ${persona.title} (فوري بدون نت)"
                     cachedFile
                 } else {
-                    _statusNote.value = "🎙️ جاري نطق الصوت البشري…"
-                    val timeout = if (urgent) URGENT_TTS_TIMEOUT_MS else LIVE_TTS_TIMEOUT_MS
-                    val generated = synthesizeToFile(persona, clean, cachedFile, timeout)
+                    _statusNote.value = if (persona.isNamaaSaudi) {
+                        "🎙️ جاري النطق بصوت نماء السعودي…"
+                    } else {
+                        "🎙️ جاري نطق الصوت البشري…"
+                    }
+                    val generated = synthesizeBestAvailable(persona, spokenText, cachedFile, urgent)
                     if (generated != null) {
-                        _statusNote.value = "🎙️ ${persona.title}"
                         generated
                     } else {
                         _statusNote.value = "بدون إنترنت — تم استخدام الصوت المحلي"
-                        fallbackToDevice(clean)
+                        fallbackToDevice(spokenText)
                         return@launch
                     }
                 }
@@ -240,16 +311,44 @@ object HumanArabicVoiceService {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(HUMAN_VOICE_TAG, "Human AI voice playback fallback: ${e.message}")
+                Log.w(HUMAN_VOICE_TAG, "Human Saudi voice playback fallback: ${e.message}")
                 _statusNote.value = "تعذّر الصوت البشري مؤقتاً — تم استخدام الصوت المحلي"
-                fallbackToDevice(clean)
+                fallbackToDevice(spokenText)
             }
         }
     }
 
     /**
-     * Pre-generates and caches essential turn-by-turn & hazard phrases in the currently selected
-     * human Arabic voice so deep-desert offline navigation keeps crystal-clear human speech.
+     * Silently pre-downloads the 7 most critical Saudi colloquial navigation & hazard clips
+     * in the background on startup so they play instantaneously & offline during driving.
+     */
+    private fun scheduleGentleBackgroundPrewarm() {
+        if (backgroundPrewarmStarted || !_enabled.value) return
+        val persona = currentPersona()
+        if (!persona.isNamaaSaudi) return
+        backgroundPrewarmStarted = true
+        scope.launch {
+            delay(5_000L)
+            for (phrase in backgroundEssentialPhrases) {
+                if (!_enabled.value || _prewarmProgress.value != null) break
+                val f = cacheFileFor(persona.id, phrase) ?: continue
+                if (f.exists() && f.length() > 256L) continue
+                val ok = NamaaSaudiVoiceClient.synthesizeToFile(
+                    saudiText = phrase,
+                    targetFile = f,
+                    timeoutMs = 20_000L
+                )
+                if (ok == null) break // Space sleeping or offline — stop quietly and try later
+                trimCacheIfNeeded()
+                refreshCachedCount()
+                delay(1_200L)
+            }
+        }
+    }
+
+    /**
+     * Pre-generates and caches 18 essential Saudi colloquial navigation & hazard phrases
+     * so deep-desert & highway driving plays human Saudi speech instantaneously with zero internet.
      */
     fun prewarmCommonNavPhrases() {
         if (_prewarmProgress.value != null) return
@@ -258,16 +357,29 @@ object HumanArabicVoiceService {
             val total = commonNavPhrases.size
             _prewarmProgress.value = 0 to total
             var done = 0
+            var succeeded = 0
             try {
                 for (phrase in commonNavPhrases) {
-                    val f = cacheFileFor(persona.id, phrase)
-                    if (f == null || !f.exists() || f.length() <= 128L) {
-                        synthesizeToFile(persona, phrase, f, timeoutMs = 15_000L)
+                    val textToSynth = if (_colloquialSaudi.value || persona.isNamaaSaudi) {
+                        SaudiColloquialPhraser.toSaudiColloquial(phrase)
+                    } else {
+                        phrase
+                    }
+                    val f = cacheFileFor(persona.id, textToSynth)
+                    if (f != null && f.exists() && f.length() > 256L) {
+                        succeeded++
+                    } else if (f != null) {
+                        val res = synthesizeBestAvailable(persona, textToSynth, f, urgent = false)
+                        if (res != null) succeeded++
                     }
                     done++
                     _prewarmProgress.value = done to total
                 }
-                _statusNote.value = "✅ تم تجهيز $total عبارة ملاحة بصوت ${persona.title} للعمل بدون نت"
+                _statusNote.value = if (succeeded > 0) {
+                    "✅ تم تجهيز $succeeded عبارة بصوت ${persona.title} للعمل بدون نت"
+                } else {
+                    "تعذّر التحميل حالياً — تأكد من الاتصال بالإنترنت وحاول مرة ثانية"
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -278,6 +390,58 @@ object HumanArabicVoiceService {
                 refreshCachedCount()
             }
         }
+    }
+
+    private suspend fun synthesizeBestAvailable(
+        persona: HumanArabicVoicePersona,
+        spokenText: String,
+        targetFile: File?,
+        urgent: Boolean
+    ): File? {
+        val ctx = appContext ?: return null
+        val dest = targetFile ?: File(ctx.cacheDir, "sayarati_voice_tmp_${System.currentTimeMillis()}.wav")
+
+        if (persona.isNamaaSaudi) {
+            val namaaTimeout = if (urgent) NAMAA_URGENT_TIMEOUT_MS else NAMAA_LIVE_TIMEOUT_MS
+            val namaaFile = NamaaSaudiVoiceClient.synthesizeToFile(
+                saudiText = spokenText,
+                targetFile = dest,
+                timeoutMs = namaaTimeout
+            )
+            if (namaaFile != null && namaaFile.exists() && namaaFile.length() > 256L) {
+                trimCacheIfNeeded()
+                refreshCachedCount()
+                _statusNote.value = "🎙️ نماء السعودي (عامي)"
+                return namaaFile
+            }
+            // Seamless human Saudi colloquial failover (never drops straight to robotic Android TTS!)
+            val backupPersona = personas.firstOrNull { !it.isNamaaSaudi } ?: persona
+            val geminiFile = synthesizeViaGemini(
+                persona = backupPersona,
+                arabicText = spokenText,
+                targetFile = dest,
+                timeoutMs = if (urgent) GEMINI_URGENT_TIMEOUT_MS else GEMINI_LIVE_TIMEOUT_MS,
+                forceSaudiDialect = true
+            )
+            if (geminiFile != null) {
+                _statusNote.value = "🎙️ صوت سعودي بشري (احتياطي ذكي)"
+                return geminiFile
+            }
+            return null
+        }
+
+        val geminiFile = synthesizeViaGemini(
+            persona = persona,
+            arabicText = spokenText,
+            targetFile = dest,
+            timeoutMs = if (urgent) GEMINI_URGENT_TIMEOUT_MS else GEMINI_LIVE_TIMEOUT_MS,
+            forceSaudiDialect = _colloquialSaudi.value
+        )
+        if (geminiFile != null) {
+            _statusNote.value = "🎙️ ${persona.title}"
+            return geminiFile
+        }
+        return null
     }
 
     @OptIn(PublicPreviewAPI::class)
@@ -292,17 +456,20 @@ object HumanArabicVoiceService {
             )
         }
 
-    private suspend fun synthesizeToFile(
+    private suspend fun synthesizeViaGemini(
         persona: HumanArabicVoicePersona,
         arabicText: String,
         targetFile: File?,
-        timeoutMs: Long
+        timeoutMs: Long,
+        forceSaudiDialect: Boolean
     ): File? = withContext(Dispatchers.IO) {
         val ctx = appContext ?: return@withContext null
-        val prompt = "${persona.stylePrompt}\n$arabicText"
+        val style = if (forceSaudiDialect) persona.saudiStylePrompt else persona.stylePrompt
+        val voiceId = if (persona.isNamaaSaudi) "Charon" else persona.id
+        val prompt = "$style\n$arabicText"
         try {
             val response = withTimeout(timeoutMs) {
-                getOrCreateTtsModel(persona.id).generateContent(prompt)
+                getOrCreateTtsModel(voiceId).generateContent(prompt)
             }
             val inlinePart = response.candidates
                 .asSequence()

@@ -110,6 +110,20 @@ class CarTrackingService : Service() {
         private val _status = MutableStateFlow(TrackingStatus())
         val status: StateFlow<TrackingStatus> = _status.asStateFlow()
 
+        // Trail recording is OFF by default on app startup — user toggles recording manually
+        private val _trailRecording = MutableStateFlow(false)
+        val trailRecording: StateFlow<Boolean> = _trailRecording.asStateFlow()
+
+        @Volatile
+        private var resetTrailAnchorPending = false
+
+        fun setTrailRecording(enabled: Boolean) {
+            if (enabled && !_trailRecording.value) {
+                resetTrailAnchorPending = true
+            }
+            _trailRecording.value = enabled
+        }
+
         fun hasLocationPermission(context: Context): Boolean {
             val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
             val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -560,12 +574,18 @@ class CarTrackingService : Service() {
         val srcLabel = if (prov == LocationManager.GPS_PROVIDER) "الأقمار الصناعية" else "GPS عالي الدقة"
         gpsState = "متصل ($srcLabel • دقة ${p.acc} م)"
 
-        val shouldTrail = lastTrail == null || lastTrail!!.distanceTo(p) >= Keys.TRAIL_MIN_METERS
-        if (shouldTrail) {
-            lastTrail = p
-            scope.launch {
-                FileStore.append(TRAIL_FILE, p.toJson())
-                FileStore.append(QUEUE_FILE, p.toJson())
+        if (_trailRecording.value) {
+            if (resetTrailAnchorPending) {
+                lastTrail = null
+                resetTrailAnchorPending = false
+            }
+            val shouldTrail = lastTrail == null || lastTrail!!.distanceTo(p) >= Keys.TRAIL_MIN_METERS
+            if (shouldTrail) {
+                lastTrail = p
+                scope.launch {
+                    FileStore.append(TRAIL_FILE, p.toJson())
+                    FileStore.append(QUEUE_FILE, p.toJson())
+                }
             }
         }
         if (firstFix || now - lastBleAt >= 3000L) {

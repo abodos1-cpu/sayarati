@@ -571,49 +571,80 @@ fun ZoomButtons(
     compact: Boolean = false
 ) {
     val hc = rememberHudColors()
-    if (compact) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+    val btnSize = 48.dp
+    Column(
+        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = hc.surface,
+            border = BorderStroke(1.dp, hc.border),
+            shadowElevation = if (hc.isDark) 6.dp else 5.dp
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = hc.surface,
-                border = BorderStroke(1.dp, hc.border),
-                shadowElevation = if (hc.isDark) 6.dp else 5.dp
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clickable(onClick = onZoomIn)
-                            .testTag("zoom_in_btn")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = "تقريب", tint = hc.iconTint, modifier = Modifier.size(22.dp))
-                    }
-                    HorizontalDivider(
-                        color = hc.divider,
-                        modifier = Modifier.width(30.dp)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(btnSize)
+                        .clickable(onClick = onZoomIn)
+                        .testTag("zoom_in_btn")
+                ) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = "تقريب الخريطة",
+                        tint = hc.iconTint,
+                        modifier = Modifier.size(if (compact) 22.dp else 25.dp)
                     )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clickable(onClick = onZoomOut)
-                            .testTag("zoom_out_btn")
-                    ) {
-                        Icon(Icons.Filled.Remove, contentDescription = "تبعيد", tint = hc.iconTint, modifier = Modifier.size(22.dp))
-                    }
+                }
+                HorizontalDivider(
+                    color = hc.divider,
+                    modifier = Modifier.width(30.dp)
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(btnSize)
+                        .clickable(onClick = onZoomOut)
+                        .testTag("zoom_out_btn")
+                ) {
+                    Icon(
+                        Icons.Filled.Remove,
+                        contentDescription = "تبعيد الخريطة",
+                        tint = hc.iconTint,
+                        modifier = Modifier.size(if (compact) 22.dp else 25.dp)
+                    )
                 }
             }
-            SideBtn(Icons.Filled.ViewInAr, "3D", onToggle3d, active = is3d, compact = true, tag = "tilt_3d_btn")
         }
-    } else {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SideBtn(Icons.Filled.Add, "تقريب", onZoomIn, tag = "zoom_in_btn")
-            SideBtn(Icons.Filled.Remove, "تبعيد", onZoomOut, tag = "zoom_out_btn")
-            SideBtn(Icons.Filled.ViewInAr, "3D", onToggle3d, active = is3d, tag = "tilt_3d_btn")
+        Surface(
+            onClick = onToggle3d,
+            shape = CircleShape,
+            color = if (is3d) SayBlue else hc.surface,
+            border = BorderStroke(if (is3d) 1.6.dp else 1.dp, if (is3d) Color.White.copy(alpha = 0.85f) else hc.border),
+            shadowElevation = if (hc.isDark) 6.dp else 5.dp,
+            modifier = Modifier
+                .size(btnSize)
+                .testTag("tilt_3d_btn")
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    Icons.Filled.ViewInAr,
+                    contentDescription = if (is3d) "العودة لوضع 2D" else "تفعيل وضع 3D",
+                    tint = if (is3d) Color.White else hc.iconTint,
+                    modifier = Modifier.size(17.dp)
+                )
+                Text(
+                    text = if (is3d) "3D" else "2D",
+                    color = if (is3d) Color.White else hc.textPrimary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

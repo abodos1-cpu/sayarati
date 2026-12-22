@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sos
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
@@ -78,6 +79,8 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -255,6 +258,7 @@ fun MainMapScreen(
     val advisorState by vm.advisor.collectAsState()
     val longDriveMinutes by vm.longDriveMinutes.collectAsState()
     val smartCommute by vm.smartCommute.collectAsState()
+    val is3dMode by vm.mapController.is3dMode.collectAsState()
 
     val mapVoiceSearch = rememberVoiceSearchController(
         onResult = { spoken -> vm.searchTextOnMap(spoken) },
@@ -262,7 +266,11 @@ fun MainMapScreen(
     )
     val advisorVoiceCtrl = rememberVoiceSearchController(
         onResult = { spoken -> vm.askSmartAdvisor(spoken, speakReply = true, showFloatingCard = true) },
-        onError = { msg -> vm.emitToast(msg) }
+        onError = { msg -> vm.emitToast(msg) },
+        onAudioResult = { bytes, mime ->
+            vm.askSmartAdvisorAudio(bytes, mime, speakReply = true, showFloatingCard = true)
+        },
+        preferDirectAudio = true
     )
 
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
@@ -739,14 +747,14 @@ fun MainMapScreen(
             }
             }
 
-            // 3B-2. Zoom In / Zoom Out / 3D Controls — auto-hides during Search & active Navigation for open view
-            if (!searchFocus && !navFocus) {
+            // 3B-2. Zoom In (+) / Zoom Out (-) / 3D Controls — stays visible during active Navigation!
+            if (!searchFocus) {
             val zoomPos = anchorFor("zoom_controls")
             DraggableHudSlot(
                 slotKey = "zoom_controls",
                 xFrac = zoomPos.xFrac,
                 yFrac = zoomPos.yFrac,
-                scale = zoomPos.scale,
+                scale = if (navFocus) zoomPos.scale * 0.88f else zoomPos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
@@ -757,11 +765,11 @@ fun MainMapScreen(
                 onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "zoom_controls", s) }
             ) {
                 ZoomButtons(
-                    is3d = camera.tilt > 5.0,
-                    compact = isCompact,
+                    is3d = is3dMode || camera.tilt > 5.0,
+                    compact = isCompact || navFocus,
                     onZoomIn = { if (!hudEditMode) vm.mapController.zoomIn() },
                     onZoomOut = { if (!hudEditMode) vm.mapController.zoomOut() },
-                    onToggle3d = { if (!hudEditMode) vm.mapController.toggle3d() }
+                    onToggle3d = { if (!hudEditMode) vm.toggleNavigation3d() }
                 )
             }
             }
@@ -769,6 +777,7 @@ fun MainMapScreen(
             // 3C. Side Controls — hides during Search, compact & minimal during Navigation
             if (!searchFocus) {
             val sidePos = anchorFor("side_controls")
+            val sideHc = rememberHudColors()
             DraggableHudSlot(
                 slotKey = "side_controls",
                 xFrac = sidePos.xFrac,
@@ -795,6 +804,39 @@ fun MainMapScreen(
                         onClick = { if (!hudEditMode) vm.cycleFollow() },
                         tag = "side_follow_btn"
                     )
+                    // 1-Tap Manual Trail Recording Toggle (OFF by default on startup — works in Car & Phone)
+                    Surface(
+                        onClick = { if (!hudEditMode) vm.toggleTrailRecording() },
+                        shape = CircleShape,
+                        color = if (phoneRecording) SayRed else sideHc.surface,
+                        border = BorderStroke(
+                            if (phoneRecording) 1.8.dp else 1.dp,
+                            if (phoneRecording) Color.White.copy(alpha = 0.9f) else sideHc.border
+                        ),
+                        shadowElevation = if (sideHc.isDark) 6.dp else 5.dp,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("side_record_trail_btn")
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = if (phoneRecording) Icons.Filled.StopCircle else Icons.Filled.FiberManualRecord,
+                                contentDescription = if (phoneRecording) "إيقاف تسجيل المسار" else "بدء تسجيل المسار",
+                                tint = if (phoneRecording) Color.White else SayRed,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Text(
+                                text = if (phoneRecording) "إيقاف" else "تسجيل",
+                                color = if (phoneRecording) Color.White else sideHc.textPrimary,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1
+                            )
+                        }
+                    }
                     if (!navFocus && isPhone && phoneState.car != null) {
                         SideBtn(
                             icon = Icons.Filled.DirectionsCar,
@@ -1000,8 +1042,11 @@ fun MainMapScreen(
             }
         }
 
-        // 4. Contextual Floating Cards (Faster Route Alert / Smart Commute / AI Car Card / Long-Drive Rest Reminder / Hazard Alert / Drop Bar / Selected Hazard / Route Preview / Smart Identify)
-        val hasPrimaryContextualCard = advisorState.floatingCard != null ||
+        // 4. Contextual Floating Cards (Faster Route Alert / Smart Commute / AI Voice Status / AI Car Card / Long-Drive Rest Reminder / Hazard Alert / Drop Bar / Selected Hazard / Route Preview / Smart Identify)
+        val advisorVoiceListening = advisorVoiceCtrl.isListening()
+        val hasPrimaryContextualCard = advisorVoiceListening ||
+            advisorState.loading ||
+            advisorState.floatingCard != null ||
             longDriveMinutes != null ||
             activeHazardWarning != null ||
             hazardBarOpen ||
@@ -1028,6 +1073,96 @@ fun MainMapScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp)
             ) {
+                if (advisorVoiceListening) {
+                    val recSec = advisorVoiceCtrl.recordingSeconds()
+                    val partialSpoken = advisorVoiceCtrl.partialText()
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color(0xF57F1D1D),
+                        border = BorderStroke(1.5.dp, Color(0xFFFCA5A5)),
+                        shadowElevation = 9.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("advisor_voice_listening_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FiberManualRecord,
+                                contentDescription = "جاري التسجيل الصوتي",
+                                tint = Color(0xFFFCA5A5),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (advisorVoiceCtrl.isDirectAudio()) {
+                                        "🎤 تكلّم الآن (${recSec} ث) — اضغط إرسال عند الانتهاء"
+                                    } else {
+                                        "🎤 جاري الاستماع لك الآن…"
+                                    },
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (partialSpoken.isNotBlank()) {
+                                    Text(
+                                        text = partialSpoken,
+                                        color = Color(0xFFFECACA),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = { advisorVoiceCtrl.stop() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF991B1B)),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("advisor_voice_send_btn")
+                            ) {
+                                Text("إرسال", fontSize = 12.5.sp, fontWeight = FontWeight.Black)
+                            }
+                        }
+                    }
+                } else if (advisorState.loading) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xF20F172A),
+                        border = BorderStroke(1.2.dp, SayAccent.copy(alpha = 0.8f)),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("advisor_voice_thinking_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = SayAccent,
+                                strokeWidth = 2.4.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "✨ مستشار سيارتي يستمع لسؤالك ويجهّز الرد…",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
                 if (showFasterRouteBanner) {
                     nav.fasterRoute?.let { suggestion ->
                         FasterRouteAlertBanner(
@@ -2092,19 +2227,17 @@ private fun TripMenuSheet(
             )
         )
         add(MenuTileSpec(Icons.Filled.History, "سجل الرحلات", "وين راحت + ملخص ومشاركة", activeColor = SayBlue, onClick = onOpenHistory))
-        add(MenuTileSpec(Icons.Filled.PlayArrow, "طلعة جديدة", "تصفير وتسجيل مسار", onClick = onNewTrip))
-        if (isPhone) {
-            add(
-                MenuTileSpec(
-                    Icons.Filled.FiberManualRecord,
-                    if (phoneRecording) "إيقاف التسجيل" else "تسجيل مساري",
-                    if (phoneRecording) "جاري التسجيل الآن" else "سجّل مسار جوالك",
-                    active = phoneRecording,
-                    activeColor = SayRed,
-                    onClick = onTogglePhoneRecord
-                )
+        add(MenuTileSpec(Icons.Filled.PlayArrow, "طلعة جديدة", "تصفير وبدء تسجيل جديد", onClick = onNewTrip))
+        add(
+            MenuTileSpec(
+                if (phoneRecording) Icons.Filled.StopCircle else Icons.Filled.FiberManualRecord,
+                if (phoneRecording) "إيقاف تسجيل المسار" else "تسجيل المسار",
+                if (phoneRecording) "جاري التسجيل الآن — اضغط للإيقاف" else "ابدأ تسجيل مسارك متى شئت",
+                active = phoneRecording,
+                activeColor = SayRed,
+                onClick = onTogglePhoneRecord
             )
-        }
+        )
         add(MenuTileSpec(Icons.AutoMirrored.Filled.Undo, "رجّعني للبداية", if (backMode) "شغال + تنبيه انحراف" else "سهم وتنبيه صوتي للعودة", active = backMode, activeColor = SayGreen, onClick = onToggleBack))
         add(MenuTileSpec(Icons.Filled.Share, "مشاركة موقعي", "بطاقة إحداثية للواتساب", activeColor = SayBlue, onClick = onShareLocation))
         add(MenuTileSpec(Icons.Filled.AddLocationAlt, "ثبّت موقعي", "احفظ كشتة هنا", onClick = onSavePin))

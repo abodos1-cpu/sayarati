@@ -59,7 +59,8 @@ data class AdvisorDrivingReply(
     val actionType: AdvisorActionType = AdvisorActionType.NONE,
     val actionQuery: String = "",
     val actionLabel: String = "",
-    val followUps: List<String> = emptyList()
+    val followUps: List<String> = emptyList(),
+    val userTranscript: String = ""
 )
 
 data class AiKashtaBriefing(
@@ -152,6 +153,7 @@ object SayaratiAiAdvisor {
 
     private val drivingReplySchema = Schema.obj(
         properties = mapOf(
+            "transcript" to Schema.string("النص العربي لما قاله السائق في الصوت إن وجد تسجيل صوتي"),
             "title" to Schema.string("عنوان مختصر جداً من 2 إلى 5 كلمات"),
             "spokenSummary" to Schema.string("ملخص منطوق واضح جداً من جملة إلى جملتين للنطق الصوتي أثناء القيادة بدون رموز أو إيموجي"),
             "detailText" to Schema.string("تفاصيل عملية مختصرة ومنظمة بالعربي"),
@@ -163,7 +165,7 @@ object SayaratiAiAdvisor {
             "actionLabel" to Schema.string("نص الزر المختصر مثل: ابحث على الخريطة أو افتح مخطط الرحلة"),
             "followUps" to Schema.array(items = Schema.string(), description = "2 إلى 3 أسئلة متابعة قصيرة")
         ),
-        optionalProperties = listOf("actionQuery", "actionLabel", "followUps")
+        optionalProperties = listOf("transcript", "actionQuery", "actionLabel", "followUps")
     )
 
     private val primaryDrivingModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, drivingReplySchema) }
@@ -272,6 +274,29 @@ object SayaratiAiAdvisor {
         return JSONObject(raw)
     }
 
+    private fun parseDrivingReply(j: JSONObject): AdvisorDrivingReply {
+        val actStr = j.optString("actionType", "NONE")
+        val actType = runCatching { AdvisorActionType.valueOf(actStr) }.getOrDefault(AdvisorActionType.NONE)
+        val followArr = j.optJSONArray("followUps")
+        val followUps = buildList {
+            if (followArr != null) {
+                for (i in 0 until followArr.length()) {
+                    followArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
+        return AdvisorDrivingReply(
+            title = j.optString("title", "مستشار سيارتي").ifBlank { "مستشار سيارتي" },
+            spokenSummary = j.optString("spokenSummary", "").ifBlank { j.optString("detailText", "") },
+            detailText = j.optString("detailText", ""),
+            actionType = actType,
+            actionQuery = j.optString("actionQuery", ""),
+            actionLabel = j.optString("actionLabel", ""),
+            followUps = followUps,
+            userTranscript = j.optString("transcript", "").trim()
+        )
+    }
+
     suspend fun askDrivingAssistant(
         userQuery: String,
         contextSnapshot: String
@@ -290,25 +315,30 @@ object SayaratiAiAdvisor {
             )
         }
         val j = streamJson(primaryDrivingModel, fallbackDrivingModel, prompt)
-        val actStr = j.optString("actionType", "NONE")
-        val actType = runCatching { AdvisorActionType.valueOf(actStr) }.getOrDefault(AdvisorActionType.NONE)
-        val followArr = j.optJSONArray("followUps")
-        val followUps = buildList {
-            if (followArr != null) {
-                for (i in 0 until followArr.length()) {
-                    followArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
-                }
-            }
+        return parseDrivingReply(j)
+    }
+
+    suspend fun askDrivingAssistantAudio(
+        audioBytes: ByteArray,
+        mimeType: String,
+        contextSnapshot: String
+    ): AdvisorDrivingReply {
+        val prompt = content {
+            inlineData(audioBytes, mimeType)
+            text(
+                """
+                استمع للتسجيل الصوتي العربي المرفق من السائق (قد يكون باللهجة السعودية أو الخليجية أو الفصحى).
+                1) اكتب ما قاله السائق بدقة في حقل transcript.
+                2) أجب بدقة واختصار عملي يناسب القيادة بناءً على بيانات السيارة والرحلة الحالية:
+                $contextSnapshot
+
+                إذا لم يكن في الصوت كلام واضح، اطلب بلطف في spokenSummary و detailText إعادة السؤال بصوت أوضح.
+                إذا كان السائق يبحث عن مكان (مثل كوفي، مطعم، محطة بنزين، صيدلية، مسجد، فندق، أو اسم مكان محدد) فاجعل actionType = SEARCH_PLACE وضع نص البحث النظيف في actionQuery. إذا سأل عن الطوارئ في البر اجعلها OPEN_SOS، وإذا طلب تخطيط عدة محطات اجعلها OPEN_PLANNER، وإذا سأل عن الكشتة والبر والطقس والأبراج اجعلها OPEN_KASHTA، وإذا طلب خرائط بدون نت اجعلها OPEN_OFFLINE_MAPS، وإذا سأل عن القافلة اجعلها OPEN_CONVOY.
+                """.trimIndent()
+            )
         }
-        return AdvisorDrivingReply(
-            title = j.optString("title", "مستشار سيارتي").ifBlank { "مستشار سيارتي" },
-            spokenSummary = j.optString("spokenSummary", "").ifBlank { j.optString("detailText", "") },
-            detailText = j.optString("detailText", ""),
-            actionType = actType,
-            actionQuery = j.optString("actionQuery", ""),
-            actionLabel = j.optString("actionLabel", ""),
-            followUps = followUps
-        )
+        val j = streamJson(primaryDrivingModel, fallbackDrivingModel, prompt)
+        return parseDrivingReply(j)
     }
 
     suspend fun analyzeKashtaReadiness(desertContext: String): AiKashtaBriefing {

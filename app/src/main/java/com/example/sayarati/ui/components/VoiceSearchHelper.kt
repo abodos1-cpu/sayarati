@@ -4,51 +4,81 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private const val VOICE_TAG = "VoiceSearchHelper"
+private const val MAX_DIRECT_AUDIO_SEC = 10
 
 @Stable
 class VoiceSearchController(
     private val launchFn: () -> Unit,
     private val stopFn: () -> Unit,
     val isListening: () -> Boolean,
-    val partialText: () -> String
+    val partialText: () -> String,
+    val isDirectAudio: () -> Boolean = { false },
+    val recordingSeconds: () -> Int = { 0 }
 ) {
     fun start() = launchFn()
     fun stop() = stopFn()
 }
 
 /**
- * Reusable Arabic Voice Search controller with runtime RECORD_AUDIO permission handling,
- * inline on-device SpeechRecognizer (ar-SA) with live partial text, and graceful fallback
- * to system RecognizerIntent activity on devices without background recognition service.
+ * Reusable Arabic Voice controller with runtime RECORD_AUDIO permission handling.
+ *
+ * Supports two seamless capture modes:
+ * 1. Direct AAC audio recording (`preferDirectAudio = true` or fallback when SpeechRecognizer
+ *    is unavailable on Android car head-units) -> sends audio bytes straight to Gemini multimodal
+ *    for superior Saudi/Gulf Arabic understanding without depending on Google Speech Services.
+ * 2. On-device `SpeechRecognizer` (ar-SA) with preserved partial results when stopped early.
  */
 @Composable
 fun rememberVoiceSearchController(
     onResult: (String) -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit,
+    onAudioResult: ((ByteArray, String) -> Unit)? = null,
+    preferDirectAudio: Boolean = false
 ): VoiceSearchController {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val latestOnResult by rememberUpdatedState(onResult)
     val latestOnError by rememberUpdatedState(onError)
+    val latestOnAudio by rememberUpdatedState(onAudioResult)
 
     var listening by remember { mutableStateOf(false) }
+    var directAudioActive by remember { mutableStateOf(false) }
+    var recordedSec by remember { mutableIntStateOf(0) }
     var partial by remember { mutableStateOf("") }
     var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var mediaRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var audioFile by remember { mutableStateOf<File?>(null) }
+    var audioTimerJob by remember { mutableStateOf<Job?>(null) }
+    var speechServiceBroken by remember { mutableStateOf(false) }
 
     fun buildSpeechIntent(): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -56,7 +86,7 @@ fun rememberVoiceSearchController(
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ar-SA")
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-        putExtra(RecognizerIntent.EXTRA_PROMPT, "تحدث باسم المكان أو المطعم أو الكوفي…")
+        putExtra(RecognizerIntent.EXTRA_PROMPT, "تحدث الآن…")
     }
 
     val fallbackActivityLauncher = rememberLauncherForActivityResult(
@@ -75,6 +105,108 @@ fun rememberVoiceSearchController(
         }
     }
 
+    fun releaseRecorderSilently() {
+        audioTimerJob?.cancel()
+        audioTimerJob = null
+        val rec = mediaRecorder
+        mediaRecorder = null
+        runCatching { rec?.stop() }
+        runCatching { rec?.release() }
+        audioFile?.let { f -> runCatching { f.delete() } }
+        audioFile = null
+        directAudioActive = false
+        recordedSec = 0
+        listening = false
+    }
+
+    fun stopAndDeliverDirectAudio() {
+        audioTimerJob?.cancel()
+        audioTimerJob = null
+        val rec = mediaRecorder
+        val file = audioFile
+        mediaRecorder = null
+        audioFile = null
+        directAudioActive = false
+        val sec = recordedSec
+        recordedSec = 0
+        listening = false
+
+        if (rec == null || file == null) return
+
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching {
+                    runCatching { rec.stop() }
+                    runCatching { rec.release() }
+                    val data = if (file.exists() && file.length() > 0L) file.readBytes() else ByteArray(0)
+                    runCatching { file.delete() }
+                    data
+                }.getOrElse { e ->
+                    Log.e(VOICE_TAG, "Failed stopping direct audio recorder", e)
+                    runCatching { rec.release() }
+                    runCatching { file.delete() }
+                    ByteArray(0)
+                }
+            }
+            if (bytes.size >= 512) {
+                latestOnAudio?.invoke(bytes, "audio/mp4")
+            } else {
+                latestOnError(
+                    if (sec < 1) "التسجيل قصير جداً — اضغط وتكلّم ثم اضغط مرة ثانية للإرسال"
+                    else "ما التقط المايكروفون صوت واضح — حاول مرة ثانية"
+                )
+            }
+        }
+    }
+
+    fun startDirectAudioRecording(): Boolean {
+        val audioCb = latestOnAudio ?: return false
+        @Suppress("UNUSED_VARIABLE")
+        val unused = audioCb
+        return runCatching {
+            releaseRecorderSilently()
+            val outFile = File(context.cacheDir, "advisor_voice_${System.currentTimeMillis()}.m4a")
+            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioSamplingRate(16_000)
+            rec.setAudioEncodingBitRate(32_000)
+            rec.setAudioChannels(1)
+            rec.setOutputFile(outFile.absolutePath)
+            rec.prepare()
+            rec.start()
+
+            mediaRecorder = rec
+            audioFile = outFile
+            directAudioActive = true
+            recordedSec = 0
+            listening = true
+            partial = ""
+
+            audioTimerJob = scope.launch {
+                for (s in 1..MAX_DIRECT_AUDIO_SEC) {
+                    delay(1_000L)
+                    if (!directAudioActive) return@launch
+                    recordedSec = s
+                }
+                if (directAudioActive) {
+                    stopAndDeliverDirectAudio()
+                }
+            }
+            true
+        }.getOrElse { e ->
+            Log.e(VOICE_TAG, "Direct MediaRecorder start failed", e)
+            releaseRecorderSilently()
+            false
+        }
+    }
+
     fun launchFallbackIntent() {
         runCatching {
             fallbackActivityLauncher.launch(buildSpeechIntent())
@@ -85,19 +217,30 @@ fun rememberVoiceSearchController(
     }
 
     fun stopInternal() {
-        runCatching { recognizer?.stopListening() }
-        runCatching { recognizer?.cancel() }
-        listening = false
-        partial = ""
-    }
-
-    fun startRecognitionNow() {
-        if (listening) {
-            stopInternal()
+        if (directAudioActive) {
+            stopAndDeliverDirectAudio()
             return
         }
+        val captured = partial.trim()
+        listening = false
+        if (captured.isNotBlank()) {
+            // Deliver already-captured speech immediately instead of discarding it!
+            partial = ""
+            runCatching { recognizer?.stopListening() }
+            runCatching { recognizer?.destroy() }
+            recognizer = null
+            latestOnResult(captured)
+        } else {
+            // Call stopListening() WITHOUT cancel() so Android finalizes and fires onResults()
+            runCatching { recognizer?.stopListening() }
+        }
+    }
+
+    fun startSpeechRecognizerNow() {
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            launchFallbackIntent()
+            if (!startDirectAudioRecording()) {
+                launchFallbackIntent()
+            }
             return
         }
         runCatching {
@@ -122,13 +265,27 @@ fun rememberVoiceSearchController(
 
                 override fun onError(error: Int) {
                     listening = false
+                    val captured = partial.trim()
                     partial = ""
+                    if (captured.isNotBlank()) {
+                        latestOnResult(captured)
+                        return
+                    }
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH,
-                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> latestOnError("ما سمعنا صوت واضح — حاول مرة ثانية")
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                            latestOnError("ما سمعنا صوت واضح — حاول مرة ثانية")
+                        }
                         SpeechRecognizer.ERROR_AUDIO,
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> latestOnError("تأكد من السماح بالمايكروفون للبحث الصوتي")
-                        else -> launchFallbackIntent()
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                            latestOnError("تأكد من السماح بالمايكروفون للتسجيل الصوتي")
+                        }
+                        else -> {
+                            speechServiceBroken = true
+                            if (!startDirectAudioRecording()) {
+                                launchFallbackIntent()
+                            }
+                        }
                     }
                 }
 
@@ -138,11 +295,12 @@ fun rememberVoiceSearchController(
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
                         ?.trim()
+                        ?.ifBlank { partial.trim() }
                     partial = ""
                     if (!best.isNullOrBlank()) {
                         latestOnResult(best)
                     } else {
-                        latestOnError("ما تم التعرف على المكان — جرب مرة ثانية")
+                        latestOnError("ما تم التعرف على الصوت — جرّب مرة ثانية")
                     }
                 }
 
@@ -160,8 +318,27 @@ fun rememberVoiceSearchController(
             listening = true
             sr.startListening(buildSpeechIntent())
         }.onFailure {
-            launchFallbackIntent()
+            speechServiceBroken = true
+            if (!startDirectAudioRecording()) {
+                launchFallbackIntent()
+            }
         }
+    }
+
+    fun startRecognitionNow() {
+        if (listening) {
+            stopInternal()
+            return
+        }
+        val useDirect = latestOnAudio != null &&
+            (preferDirectAudio || speechServiceBroken || !SpeechRecognizer.isRecognitionAvailable(context))
+        if (useDirect) {
+            if (!startDirectAudioRecording()) {
+                startSpeechRecognizerNow()
+            }
+            return
+        }
+        startSpeechRecognizerNow()
     }
 
     val permLauncher = rememberLauncherForActivityResult(
@@ -170,12 +347,14 @@ fun rememberVoiceSearchController(
         if (granted) {
             startRecognitionNow()
         } else {
-            latestOnError("للبحث بالصوت يرجى السماح بصلاحية المايكروفون")
+            latestOnError("لاستخدام الصوت يرجى السماح بصلاحية المايكروفون")
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            releaseRecorderSilently()
+            runCatching { recognizer?.cancel() }
             runCatching { recognizer?.destroy() }
             recognizer = null
         }
@@ -196,7 +375,9 @@ fun rememberVoiceSearchController(
             },
             stopFn = { stopInternal() },
             isListening = { listening },
-            partialText = { partial }
+            partialText = { partial },
+            isDirectAudio = { directAudioActive },
+            recordingSeconds = { recordedSec }
         )
     }
 }

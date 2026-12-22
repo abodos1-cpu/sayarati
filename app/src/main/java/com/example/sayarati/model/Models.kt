@@ -231,8 +231,8 @@ data class NavStep(
 )
 
 enum class TrafficSeverity(val colorHex: String, val label: String, val emoji: String) {
-    FREE("#22C55E", "طريق سالك", "🟢"),
-    MODERATE("#F59E0B", "زحام متوسط", "🟡"),
+    FREE("#2563EB", "طريق سالك", "🔵"),
+    MODERATE("#FACC15", "زحام متوسط", "🟡"),
     HEAVY("#EF4444", "زحام كثيف", "🔴"),
     SEVERE("#991B1B", "زحام شديد", "🛑")
 }
