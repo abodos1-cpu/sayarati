@@ -35,6 +35,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,7 +73,8 @@ fun SettingsScreen(
 ) {
     BackHandler { onBack() }
 
-    val userEmail = remember { Firebase.auth.currentUser?.email }
+    val currentMode by AppPrefs.mode.collectAsState()
+    val userEmail = remember { runCatching { Firebase.auth.currentUser?.email }.getOrNull() }
     var firebase by remember { mutableStateOf(Keys.raw("firebase")) }
     var openCellId by remember { mutableStateOf(Keys.raw("opencellid")) }
     var mapTiler by remember { mutableStateOf(Keys.raw("maptiler")) }
@@ -134,7 +136,7 @@ fun SettingsScreen(
                     }
                 }
 
-                if (AppPrefs.mode.value != AppMode.PICKER) {
+                if (currentMode != AppMode.PICKER) {
                     OutlinedButton(
                         onClick = onSwitchMode,
                         modifier = Modifier

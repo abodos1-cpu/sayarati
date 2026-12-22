@@ -186,19 +186,25 @@ fun DraggableHudSlot(
     onRemove: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    if (containerWidthPx <= 1f || containerHeightPx <= 1f) return
+    if (!containerWidthPx.isFinite() || !containerHeightPx.isFinite() ||
+        containerWidthPx <= 1f || containerHeightPx <= 1f
+    ) return
+
+    val safeXFrac = if (xFrac.isFinite()) xFrac.coerceIn(0f, 1f) else 0.5f
+    val safeYFrac = if (yFrac.isFinite()) yFrac.coerceIn(0f, 1f) else 0.5f
+    val safeScale = if (scale.isFinite()) scale.coerceIn(0.55f, 1.65f) else 1.0f
 
     val haptic = LocalHapticFeedback.current
     var slotSize by remember { mutableStateOf(IntSize.Zero) }
     var isDragging by remember { mutableStateOf(false) }
     var isResizing by remember { mutableStateOf(false) }
-    var dragCenterX by remember { mutableFloatStateOf(xFrac * containerWidthPx) }
-    var dragCenterY by remember { mutableFloatStateOf(yFrac * containerHeightPx) }
-    var liveScale by remember { mutableFloatStateOf(scale) }
+    var dragCenterX by remember { mutableFloatStateOf(safeXFrac * containerWidthPx) }
+    var dragCenterY by remember { mutableFloatStateOf(safeYFrac * containerHeightPx) }
+    var liveScale by remember { mutableFloatStateOf(safeScale) }
 
-    val activeScale = (if (isResizing) liveScale else scale).coerceIn(0.55f, 1.65f)
-    val rawCenterX = if (isDragging) dragCenterX else xFrac * containerWidthPx
-    val rawCenterY = if (isDragging) dragCenterY else yFrac * containerHeightPx
+    val activeScale = (if (isResizing && liveScale.isFinite()) liveScale else safeScale).coerceIn(0.55f, 1.65f)
+    val rawCenterX = if (isDragging && dragCenterX.isFinite()) dragCenterX else safeXFrac * containerWidthPx
+    val rawCenterY = if (isDragging && dragCenterY.isFinite()) dragCenterY else safeYFrac * containerHeightPx
 
     val unscaledW = slotSize.width.toFloat()
     val unscaledH = slotSize.height.toFloat()
@@ -237,7 +243,11 @@ fun DraggableHudSlot(
     Box(
         modifier = Modifier
             .zIndex(zOrder)
-            .absoluteOffset { IntOffset(topLeftX.roundToInt(), topLeftY.roundToInt()) }
+            .absoluteOffset {
+                val ox = if (topLeftX.isFinite()) topLeftX.roundToInt() else 0
+                val oy = if (topLeftY.isFinite()) topLeftY.roundToInt() else 0
+                IntOffset(ox, oy)
+            }
             .onSizeChanged { slotSize = it }
             .graphicsLayer {
                 scaleX = activeScale

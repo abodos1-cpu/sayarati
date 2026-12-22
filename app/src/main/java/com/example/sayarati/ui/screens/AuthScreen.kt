@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,8 +19,10 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DirectionsCar
@@ -52,6 +55,8 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.sayarati.R
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBg
@@ -80,13 +85,17 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
 
 fun attemptAutoSignIn(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
-    if (Firebase.auth.currentUser != null) {
+    if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
         onAuthSuccess()
+        return
+    }
+    if (credentialManager == null) {
+        onUnauthenticated()
         return
     }
     val activity = context.findActivity() ?: run {
@@ -127,12 +136,16 @@ fun attemptAutoSignIn(
 
 fun onGoogleSignInClicked(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    if (credentialManager == null) {
+        onAuthError("خدمات Google Play غير مفعّلة أو تحتاج تحديث على شاشة السيارة")
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("تعذّر فتح تسجيل الدخول في هذا السياق")
         return
@@ -160,6 +173,12 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.e("Auth", "CredentialManager unsupported on device", e)
+            onAuthError("يرجى تحديث خدمات Google Play على شاشة السيارة لتسجيل الدخول")
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google account found on device", e)
+            onAuthError("أضف حساب قوقل في إعدادات شاشة السيارة أولاً ثم أعد المحاولة")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -170,18 +189,18 @@ fun onGoogleSignInClicked(
 }
 
 fun signOutSayarati(
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
         withContext(NonCancellable) {
             try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                credentialManager?.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }
@@ -194,7 +213,9 @@ fun AuthScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -211,39 +232,41 @@ fun AuthScreen(
         )
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(Color(0xFF162232), SayBg, Color(0xFF0A1018))))
             .safeDrawingPadding(),
         contentAlignment = Alignment.Center
     ) {
+        val compactCarHeight = maxHeight < 560.dp
         Column(
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
-                .padding(24.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = if (compactCarHeight) 14.dp else 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(if (compactCarHeight) 10.dp else 16.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(88.dp)
+                    .size(if (compactCarHeight) 62.dp else 88.dp)
                     .background(SayAccent.copy(alpha = 0.16f), CircleShape)
             ) {
                 Icon(
                     Icons.Filled.DirectionsCar,
                     contentDescription = "شعار سيارتي",
                     tint = SayAccent,
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(if (compactCarHeight) 36.dp else 48.dp)
                 )
             }
 
             Text(
                 "سيارتي",
                 color = Color.White,
-                fontSize = 36.sp,
+                fontSize = if (compactCarHeight) 28.sp else 36.sp,
                 fontWeight = FontWeight.Black
             )
 

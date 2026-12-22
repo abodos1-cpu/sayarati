@@ -10,6 +10,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.Manifest
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -21,7 +24,10 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.sayarati.MainActivity
 import com.example.sayarati.data.AppPrefs
@@ -47,6 +53,31 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
+
+@RequiresApi(31)
+private object CarLocationApi31 {
+    fun hasFusedProvider(allProviders: List<String>): Boolean =
+        LocationManager.FUSED_PROVIDER in allProviders
+
+    @SuppressLint("MissingPermission")
+    fun requestFusedUpdates(context: Context, lm: LocationManager, listener: LocationListener) {
+        val req = LocationRequest.Builder(750L)
+            .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+            .setMinUpdateIntervalMillis(450L)
+            .setMinUpdateDistanceMeters(0f)
+            .build()
+        lm.requestLocationUpdates(
+            LocationManager.FUSED_PROVIDER,
+            req,
+            ContextCompat.getMainExecutor(context),
+            listener
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    fun getLastKnownFused(lm: LocationManager): Location? =
+        runCatching { lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER) }.getOrNull()
+}
 
 data class TrackingStatus(
     val gps: String = "ينتظر إشارة القمر الصناعي…",
@@ -80,18 +111,31 @@ class CarTrackingService : Service() {
         private val _status = MutableStateFlow(TrackingStatus())
         val status: StateFlow<TrackingStatus> = _status.asStateFlow()
 
+        fun hasLocationPermission(context: Context): Boolean {
+            val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            return fine || coarse
+        }
+
         fun start(context: Context) {
+            if (!hasLocationPermission(context)) {
+                _status.value = _status.value.copy(gps = "يرجى منح صلاحية الموقع لتشغيل التتبع")
+                return
+            }
             val intent = Intent(context, CarTrackingService::class.java)
             runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { Log.e("CarTrackingService", "Failed to start foreground service", it) }
         }
 
         fun startWithEvent(context: Context, action: String) {
+            if (!hasLocationPermission(context)) return
             val intent = Intent(context, CarTrackingService::class.java).apply { this.action = action }
             runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { Log.e("CarTrackingService", "Failed to start foreground service with action $action", it) }
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, CarTrackingService::class.java))
+            runCatching { context.stopService(Intent(context, CarTrackingService::class.java)) }
         }
     }
 
@@ -265,7 +309,28 @@ class CarTrackingService : Service() {
         super.onCreate()
         runCatching { AppPrefs.init(applicationContext) }
         createChannel()
-        startForeground(NOTIF_ID, buildNotification("تتبع مباشر كل ثانية وشبكة سيارتي شغالين"))
+        if (!hasLocationPermission(this)) {
+            gpsState = "ما فيه صلاحية الموقع — يرجى تفعيلها من الإعدادات"
+            _status.value = TrackingStatus(gps = gpsState, net = netState, bt = btState, pos = latest, ignition = ignitionState)
+            stopSelf()
+            return
+        }
+        val fgStarted = runCatching {
+            val fgsType = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                buildNotification("تتبع مباشر كل ثانية وشبكة سيارتي شغالين"),
+                fgsType
+            )
+            true
+        }.onFailure {
+            Log.e("CarTrackingService", "startForeground failed", it)
+        }.getOrDefault(false)
+        if (!fgStarted) {
+            stopSelf()
+            return
+        }
 
         // Keep CPU awake so Android car head units don't freeze GPS/upload while app is in background
         runCatching {
@@ -286,11 +351,7 @@ class CarTrackingService : Service() {
             addAction(Intent.ACTION_SCREEN_OFF)
         }
         runCatching {
-            if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(powerReceiver, pFilter, RECEIVER_NOT_EXPORTED)
-            } else {
-                registerReceiver(powerReceiver, pFilter)
-            }
+            ContextCompat.registerReceiver(this, powerReceiver, pFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
 
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -390,8 +451,10 @@ class CarTrackingService : Service() {
         if (summary != lastNotifSummary || now - lastNotifAt >= 15_000L) {
             lastNotifSummary = summary
             lastNotifAt = now
-            val nm = getSystemService(NotificationManager::class.java)
-            nm?.notify(NOTIF_ID, buildNotification(summary))
+            runCatching {
+                val nm = getSystemService(NotificationManager::class.java)
+                nm?.notify(NOTIF_ID, buildNotification(summary))
+            }
         }
     }
 
@@ -402,7 +465,7 @@ class CarTrackingService : Service() {
         val raw = AppPrefs.gpsRaw.value
         try {
             val allProviders = runCatching { lm.allProviders }.getOrDefault(emptyList())
-            val hasFused = Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in allProviders
+            val hasFused = Build.VERSION.SDK_INT >= 31 && CarLocationApi31.hasFusedProvider(allProviders)
             val hasGps = LocationManager.GPS_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
             val hasNet = LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
 
@@ -411,12 +474,7 @@ class CarTrackingService : Service() {
             }
             if (!raw) {
                 if (hasFused && Build.VERSION.SDK_INT >= 31) {
-                    val req = LocationRequest.Builder(750L)
-                        .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
-                        .setMinUpdateIntervalMillis(450L)
-                        .setMinUpdateDistanceMeters(0f)
-                        .build()
-                    lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, mainExecutor, locListener)
+                    CarLocationApi31.requestFusedUpdates(this, lm, locListener)
                 } else if (!hasGps && hasNet) {
                     // Only fall back to coarse network provider when neither GPS nor Fused is enabled
                     lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, locListener, Looper.getMainLooper())
@@ -430,7 +488,7 @@ class CarTrackingService : Service() {
             val seedCandidates = buildList {
                 if (hasGps) runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()?.let(::add)
                 if (!raw && hasFused && Build.VERSION.SDK_INT >= 31) {
-                    runCatching { lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER) }.getOrNull()?.let(::add)
+                    CarLocationApi31.getLastKnownFused(lm)?.let(::add)
                 }
                 if (!raw && hasNet) {
                     runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()?.let(::add)

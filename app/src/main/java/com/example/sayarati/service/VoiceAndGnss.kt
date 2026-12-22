@@ -3,6 +3,7 @@ package com.example.sayarati.service
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.location.GnssStatus
 import android.location.LocationManager
 import android.media.AudioAttributes
@@ -15,10 +16,36 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import androidx.annotation.RequiresApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+
+@RequiresApi(26)
+private object AudioFocusApi26 {
+    fun buildRequest(attrs: AudioAttributes): Any =
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(attrs)
+            .setWillPauseWhenDucked(false)
+            .build()
+
+    fun request(am: AudioManager, req: Any) {
+        (req as? AudioFocusRequest)?.let { am.requestAudioFocus(it) }
+    }
+
+    fun abandon(am: AudioManager, req: Any) {
+        (req as? AudioFocusRequest)?.let { am.abandonAudioFocusRequest(it) }
+    }
+}
+
+@RequiresApi(33)
+private object PackageInfoApi33 {
+    fun checkInstalled(pm: PackageManager, pkg: String): Boolean {
+        pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+        return true
+    }
+}
 
 data class ArabicVoiceOption(
     val name: String,
@@ -38,7 +65,7 @@ object VoiceEngine {
     private var ready = false
     private var pendingText: String? = null
     private var pendingUrgent: Boolean = false
-    private var audioFocusRequest: AudioFocusRequest? = null
+    private var audioFocusRequest: Any? = null
     private lateinit var prefs: android.content.SharedPreferences
 
     private val _enabled = MutableStateFlow(true)
@@ -82,17 +109,19 @@ object VoiceEngine {
     }
 
     fun init(context: Context) {
-        val app = context.applicationContext
-        appContext = app
-        prefs = app.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
-        _enabled.value = prefs.getBoolean("voice_on", true)
-        _speedAlert.value = prefs.getBoolean("voice_speed", true)
-        _offTrailAlert.value = prefs.getBoolean("voice_offtrail", true)
-        _convoyAlert.value = prefs.getBoolean("voice_convoy", true)
-        _hazardAlert.value = prefs.getBoolean("voice_hazard", true)
-        _selectedVoiceName.value = prefs.getString("voice_name", "") ?: ""
-        _speechRate.value = prefs.getFloat("voice_rate", 0.94f).coerceIn(0.75f, 1.25f)
-        _speechPitch.value = prefs.getFloat("voice_pitch", 1.0f).coerceIn(0.85f, 1.18f)
+        runCatching {
+            val app = context.applicationContext
+            appContext = app
+            prefs = app.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
+            _enabled.value = prefs.getBoolean("voice_on", true)
+            _speedAlert.value = prefs.getBoolean("voice_speed", true)
+            _offTrailAlert.value = prefs.getBoolean("voice_offtrail", true)
+            _convoyAlert.value = prefs.getBoolean("voice_convoy", true)
+            _hazardAlert.value = prefs.getBoolean("voice_hazard", true)
+            _selectedVoiceName.value = prefs.getString("voice_name", "") ?: ""
+            _speechRate.value = prefs.getFloat("voice_rate", 0.94f).coerceIn(0.75f, 1.25f)
+            _speechPitch.value = prefs.getFloat("voice_pitch", 1.0f).coerceIn(0.85f, 1.18f)
+        }
     }
 
     /** Call when opening Voice Settings so device Arabic HD voices are immediately listed. */
@@ -120,12 +149,12 @@ object VoiceEngine {
 
     private fun isPackageInstalled(app: Context, pkg: String): Boolean = runCatching {
         if (Build.VERSION.SDK_INT >= 33) {
-            app.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.PackageInfoFlags.of(0))
+            PackageInfoApi33.checkInstalled(app.packageManager, pkg)
         } else {
             @Suppress("DEPRECATION")
             app.packageManager.getPackageInfo(pkg, 0)
+            true
         }
-        true
     }.getOrDefault(false)
 
     private fun ensureTts() {
@@ -488,11 +517,9 @@ object VoiceEngine {
         val am = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
             if (Build.VERSION.SDK_INT >= 26) {
-                val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                    .setAudioAttributes(navAudioAttributes)
-                    .setWillPauseWhenDucked(false)
-                    .build().also { audioFocusRequest = it }
-                am.requestAudioFocus(req)
+                val req = audioFocusRequest ?: AudioFocusApi26.buildRequest(navAudioAttributes)
+                    .also { audioFocusRequest = it }
+                AudioFocusApi26.request(am, req)
             } else {
                 @Suppress("DEPRECATION")
                 am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -504,7 +531,7 @@ object VoiceEngine {
         val am = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
             if (Build.VERSION.SDK_INT >= 26) {
-                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest?.let { AudioFocusApi26.abandon(am, it) }
             } else {
                 @Suppress("DEPRECATION")
                 am.abandonAudioFocus(null)

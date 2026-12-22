@@ -779,8 +779,10 @@ class Car3DRenderer {
         radF: Float,
         radR: Float
     ): Array<V3> {
-        val rf = radF.coerceIn(0.04f, min(halfWFront * 0.48f, (yFront - yRear) * 0.35f))
-        val rr = radR.coerceIn(0.04f, min(halfWRear * 0.48f, (yFront - yRear) * 0.35f))
+        val maxRf = min(halfWFront * 0.48f, (yFront - yRear) * 0.35f).coerceAtLeast(0.04f)
+        val maxRr = min(halfWRear * 0.48f, (yFront - yRear) * 0.35f).coerceAtLeast(0.04f)
+        val rf = radF.coerceIn(0.04f, maxRf)
+        val rr = radR.coerceIn(0.04f, maxRr)
         fun zAt(y: Float): Float {
             val t = ((y - yRear) / (yFront - yRear).coerceAtLeast(0.001f)).coerceIn(0f, 1f)
             return lerp(zRear, zFront, t)

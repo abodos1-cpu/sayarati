@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Looper
 import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -342,6 +343,7 @@ class SayaratiViewModel(
     private var phonePollJob: Job? = null
     private var phoneHybridJob: Job? = null
     private var carLoopJob: Job? = null
+    private var deadReckonJob: Job? = null
     private var btScanTimeoutJob: Job? = null
     private var convoyRoomJob: Job? = null
     private var convoyMembersJob: Job? = null
@@ -890,7 +892,8 @@ class SayaratiViewModel(
             }
         }
         // Dead reckoning watchdog (1s)
-        viewModelScope.launch {
+        deadReckonJob?.cancel()
+        deadReckonJob = viewModelScope.launch {
             while (isActive) {
                 delay(1000L)
                 if (AppPrefs.mode.value == AppMode.CAR) deadReckon()
@@ -1586,17 +1589,16 @@ class SayaratiViewModel(
 
         // Seed immediately from best recent high-precision lastKnownLocation
         val allProviders = runCatching { lm.allProviders }.getOrDefault(emptyList())
-        val hasFused = Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in allProviders
+        val hasFused = Build.VERSION.SDK_INT >= 31 && VmLocationApi31.hasFusedProvider(allProviders)
         val hasGps = LocationManager.GPS_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
         val hasNet = LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
 
-        val seedProviders = buildList {
-            if (hasGps) add(LocationManager.GPS_PROVIDER)
-            if (hasFused) add(LocationManager.FUSED_PROVIDER)
-            if (hasNet) add(LocationManager.NETWORK_PROVIDER)
+        val seedCandidates = buildList {
+            if (hasGps) runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()?.let(::add)
+            if (hasFused && Build.VERSION.SDK_INT >= 31) VmLocationApi31.getLastKnownFused(lm)?.let(::add)
+            if (hasNet) runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()?.let(::add)
         }
-        val bestLast = seedProviders
-            .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+        val bestLast = seedCandidates
             .filter { loc ->
                 val ageSec = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000_000.0
                 ageSec in 0.0..180.0 && loc.accuracy in 0.1f..160f
@@ -1624,12 +1626,7 @@ class SayaratiViewModel(
             if (!rawOnly && hasFused && Build.VERSION.SDK_INT >= 31) {
                 val l = makeListener()
                 phoneSelfListeners.add(l)
-                val req = android.location.LocationRequest.Builder(750L)
-                    .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
-                    .setMinUpdateIntervalMillis(450L)
-                    .setMinUpdateDistanceMeters(0f)
-                    .build()
-                lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, req, app.mainExecutor, l)
+                VmLocationApi31.requestFusedUpdates(app, lm, l)
             } else if (!rawOnly && !hasGps && hasNet) {
                 // Only register coarse network updates when neither GPS nor Fused is available
                 val l = makeListener()
@@ -2403,7 +2400,7 @@ class SayaratiViewModel(
                     val sig = CancellationSignal()
                     signals.add(sig)
                     runCatching {
-                        lm.getCurrentLocation(provider, sig, app.mainExecutor) { loc ->
+                        VmLocationApi30.requestCurrent(app, lm, provider, sig) { loc ->
                             if (loc != null && loc.accuracy <= 350f) acceptFix(loc)
                         }
                     }
@@ -3750,9 +3747,50 @@ class SayaratiViewModel(
     }
 
     override fun onCleared() {
-        Firebase.auth.removeAuthStateListener(authStateListener)
+        runCatching { Firebase.auth.removeAuthStateListener(authStateListener) }
         stopPhoneHybridTracking()
         gnssMonitor.stop()
         super.onCleared()
+    }
+}
+
+@RequiresApi(30)
+private object VmLocationApi30 {
+    @android.annotation.SuppressLint("MissingPermission")
+    fun requestCurrent(
+        context: Context,
+        lm: LocationManager,
+        provider: String,
+        signal: CancellationSignal,
+        onResult: (Location?) -> Unit
+    ) {
+        lm.getCurrentLocation(provider, signal, ContextCompat.getMainExecutor(context)) { loc ->
+            onResult(loc)
+        }
+    }
+}
+
+@RequiresApi(31)
+private object VmLocationApi31 {
+    fun hasFusedProvider(allProviders: List<String>): Boolean =
+        LocationManager.FUSED_PROVIDER in allProviders
+
+    @android.annotation.SuppressLint("MissingPermission")
+    fun getLastKnownFused(lm: LocationManager): Location? =
+        runCatching { lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER) }.getOrNull()
+
+    @android.annotation.SuppressLint("MissingPermission")
+    fun requestFusedUpdates(context: Context, lm: LocationManager, listener: LocationListener) {
+        val req = android.location.LocationRequest.Builder(750L)
+            .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
+            .setMinUpdateIntervalMillis(450L)
+            .setMinUpdateDistanceMeters(0f)
+            .build()
+        lm.requestLocationUpdates(
+            LocationManager.FUSED_PROVIDER,
+            req,
+            ContextCompat.getMainExecutor(context),
+            listener
+        )
     }
 }

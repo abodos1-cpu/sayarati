@@ -1822,31 +1822,53 @@ fun SayMapView(
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             val mv = mapViewHolder[0] ?: return@LifecycleEventObserver
-            when (event) {
-                Lifecycle.Event.ON_START -> if (!lifecycleFlags[0]) {
-                    lifecycleFlags[0] = true
-                    mv.onStart()
-                }
-                Lifecycle.Event.ON_RESUME -> {
-                    if (!lifecycleFlags[0]) {
+            runCatching {
+                when (event) {
+                    Lifecycle.Event.ON_START -> if (!lifecycleFlags[0]) {
                         lifecycleFlags[0] = true
                         mv.onStart()
                     }
-                    if (!lifecycleFlags[1]) {
-                        lifecycleFlags[1] = true
-                        mv.onResume()
+                    Lifecycle.Event.ON_RESUME -> {
+                        if (!lifecycleFlags[0]) {
+                            lifecycleFlags[0] = true
+                            mv.onStart()
+                        }
+                        if (!lifecycleFlags[1]) {
+                            lifecycleFlags[1] = true
+                            mv.onResume()
+                        }
                     }
+                    Lifecycle.Event.ON_PAUSE -> if (lifecycleFlags[1]) {
+                        lifecycleFlags[1] = false
+                        mv.onPause()
+                    }
+                    Lifecycle.Event.ON_STOP -> if (lifecycleFlags[0]) {
+                        lifecycleFlags[0] = false
+                        mv.onStop()
+                    }
+                    Lifecycle.Event.ON_DESTROY -> {
+                        controller.detach()
+                        if (lifecycleFlags[1]) {
+                            lifecycleFlags[1] = false
+                            mv.onPause()
+                        }
+                        if (lifecycleFlags[0]) {
+                            lifecycleFlags[0] = false
+                            mv.onStop()
+                        }
+                        mv.onDestroy()
+                        mapViewHolder[0] = null
+                    }
+                    else -> Unit
                 }
-                Lifecycle.Event.ON_PAUSE -> if (lifecycleFlags[1]) {
-                    lifecycleFlags[1] = false
-                    mv.onPause()
-                }
-                Lifecycle.Event.ON_STOP -> if (lifecycleFlags[0]) {
-                    lifecycleFlags[0] = false
-                    mv.onStop()
-                }
-                Lifecycle.Event.ON_DESTROY -> {
-                    controller.detach()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            controller.detach()
+            mapViewHolder[0]?.let { mv ->
+                runCatching {
                     if (lifecycleFlags[1]) {
                         lifecycleFlags[1] = false
                         mv.onPause()
@@ -1856,25 +1878,7 @@ fun SayMapView(
                         mv.onStop()
                     }
                     mv.onDestroy()
-                    mapViewHolder[0] = null
                 }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(obs)
-            controller.detach()
-            mapViewHolder[0]?.let { mv ->
-                if (lifecycleFlags[1]) {
-                    lifecycleFlags[1] = false
-                    mv.onPause()
-                }
-                if (lifecycleFlags[0]) {
-                    lifecycleFlags[0] = false
-                    mv.onStop()
-                }
-                mv.onDestroy()
                 mapViewHolder[0] = null
             }
         }
@@ -1883,45 +1887,49 @@ fun SayMapView(
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            MapLibre.getInstance(ctx.applicationContext)
+            runCatching { MapLibre.getInstance(ctx.applicationContext) }
             // Use default GLSurfaceView mode (textureMode = false) to avoid
             // MapLibre 11.x TextureViewRenderThread EGL SIGSEGV crashes.
             val options = MapLibreMapOptions.createFromAttributes(ctx).textureMode(false)
             MapView(ctx, options).apply {
-                onCreate(null)
-                val state = lifecycleOwner.lifecycle.currentState
-                if (state.isAtLeast(Lifecycle.State.STARTED) && !lifecycleFlags[0]) {
-                    lifecycleFlags[0] = true
-                    onStart()
-                }
-                if (state.isAtLeast(Lifecycle.State.RESUMED) && !lifecycleFlags[1]) {
-                    lifecycleFlags[1] = true
-                    onResume()
+                runCatching {
+                    onCreate(null)
+                    val state = lifecycleOwner.lifecycle.currentState
+                    if (state.isAtLeast(Lifecycle.State.STARTED) && !lifecycleFlags[0]) {
+                        lifecycleFlags[0] = true
+                        onStart()
+                    }
+                    if (state.isAtLeast(Lifecycle.State.RESUMED) && !lifecycleFlags[1]) {
+                        lifecycleFlags[1] = true
+                        onResume()
+                    }
                 }
                 mapViewHolder[0] = this
                 getMapAsync { m ->
                     if (mapViewHolder[0] !== this) return@getMapAsync
-                    controller.attach(m)
-                    m.cameraPosition = CameraPosition.Builder()
-                        .target(LatLng(24.7136, 46.6753))
-                        .zoom(11.0)
-                        .build()
-                    m.addOnCameraMoveStartedListener { reason ->
-                        if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
-                            onUserMove()
+                    runCatching {
+                        controller.attach(m)
+                        m.cameraPosition = CameraPosition.Builder()
+                            .target(LatLng(24.7136, 46.6753))
+                            .zoom(11.0)
+                            .build()
+                        m.addOnCameraMoveStartedListener { reason ->
+                            if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                                onUserMove()
+                            }
                         }
-                    }
-                    m.addOnCameraIdleListener { onIdle() }
-                    m.addOnMapClickListener { ll ->
-                        onTap(ll.latitude, ll.longitude)
-                        true
-                    }
-                    m.addOnMapLongClickListener { ll ->
-                        onLongPress(ll.latitude, ll.longitude)
-                        true
-                    }
-                    if (!styleContent.isNullOrBlank()) {
-                        applyStyle(m, styleContent)
+                        m.addOnCameraIdleListener { onIdle() }
+                        m.addOnMapClickListener { ll ->
+                            onTap(ll.latitude, ll.longitude)
+                            true
+                        }
+                        m.addOnMapLongClickListener { ll ->
+                            onLongPress(ll.latitude, ll.longitude)
+                            true
+                        }
+                        if (!styleContent.isNullOrBlank()) {
+                            applyStyle(m, styleContent)
+                        }
                     }
                 }
             }
@@ -1947,6 +1955,7 @@ fun Car3DOverlay(
         val margin = 380f
         fun drawFrame(f: Car3DFrame) {
             if (!f.visible) return
+            if (!f.screenX.isFinite() || !f.screenY.isFinite()) return
             if (f.screenX < -margin || f.screenX > size.width + margin ||
                 f.screenY < -margin || f.screenY > size.height + margin
             ) return
@@ -1956,17 +1965,19 @@ fun Car3DOverlay(
             val unitPx = 27.5f * density * zoomScale * pitchBoost * f.sizeScale.coerceIn(0.5f, 2.2f)
 
             drawIntoCanvas { canvas ->
-                renderer.draw(
-                    canvas = canvas.nativeCanvas,
-                    screenX = f.screenX,
-                    screenY = f.screenY,
-                    modelId = f.modelId,
-                    bodyColor = f.colorInt,
-                    relYawDeg = f.relYawDeg,
-                    pitchDeg = f.pitchDeg,
-                    unitScalePx = unitPx,
-                    showCone = f.showCone
-                )
+                runCatching {
+                    renderer.draw(
+                        canvas = canvas.nativeCanvas,
+                        screenX = f.screenX,
+                        screenY = f.screenY,
+                        modelId = f.modelId,
+                        bodyColor = f.colorInt,
+                        relYawDeg = f.relYawDeg,
+                        pitchDeg = f.pitchDeg,
+                        unitScalePx = unitPx,
+                        showCone = f.showCone
+                    )
+                }
             }
         }
         drawFrame(carFrame)

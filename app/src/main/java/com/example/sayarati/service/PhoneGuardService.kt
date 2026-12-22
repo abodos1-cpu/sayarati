@@ -7,11 +7,14 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.sayarati.MainActivity
 import com.example.sayarati.data.AppPrefs
@@ -129,7 +132,7 @@ class PhoneGuardService : Service() {
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, PhoneGuardService::class.java))
+            runCatching { context.stopService(Intent(context, PhoneGuardService::class.java)) }
         }
     }
 
@@ -141,7 +144,22 @@ class PhoneGuardService : Service() {
         super.onCreate()
         runCatching { AppPrefs.init(applicationContext) }
         CarSecurityNotifier.ensureChannels(this)
-        startForeground(NOTIF_ID, buildStatusNotification("حارس السيارة مفعّل — يراقب التشغيل والحركة"))
+        val fgStarted = runCatching {
+            val fgsType = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                buildStatusNotification("حارس السيارة مفعّل — يراقب التشغيل والحركة"),
+                fgsType
+            )
+            true
+        }.onFailure {
+            Log.e("PhoneGuardService", "startForeground failed", it)
+        }.getOrDefault(false)
+        if (!fgStarted) {
+            stopSelf()
+            return
+        }
         startObserving()
     }
 
@@ -213,8 +231,10 @@ class PhoneGuardService : Service() {
         if (!armed && AppPrefs.autoGuardOnPark.value && doc.ignition == "off" && doc.parkedAt > 0L) {
             if (doc.parkedAt > AppPrefs.lastHandledIgnitionAt) {
                 AppPrefs.armGuard(doc.lat, doc.lng, doc.parkedAt)
-                val nm = getSystemService(NotificationManager::class.java)
-                nm?.notify(NOTIF_ID, buildStatusNotification("تم تفعيل الحارس تلقائياً بعد إطفاء $carName 🛡️"))
+                runCatching {
+                    val nm = getSystemService(NotificationManager::class.java)
+                    nm?.notify(NOTIF_ID, buildStatusNotification("تم تفعيل الحارس تلقائياً بعد إطفاء $carName 🛡️"))
+                }
             }
             return
         }
