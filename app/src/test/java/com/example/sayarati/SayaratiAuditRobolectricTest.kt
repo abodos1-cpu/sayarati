@@ -489,30 +489,43 @@ class SayaratiAuditRobolectricTest {
             com.example.sayarati.service.HumanArabicVoiceService.personas.size
         )
 
-        // 6. EdgeSaudiNeuralTtsClient Sec-MS-GEC token, SSML, and binary audio frame extraction
-        val token = com.example.sayarati.service.EdgeSaudiNeuralTtsClient.generateSecMsGec(1_700_000_000L)
-        assertEquals(64, token.length)
-        assertTrue(token.all { it in '0'..'9' || it in 'A'..'F' })
+        // 6. FreeArabicHumanVoiceClient audio header validation, chunk splitting & source selection
+        val validMp3 = ByteArray(512).apply {
+            this[0] = 'I'.code.toByte()
+            this[1] = 'D'.code.toByte()
+            this[2] = '3'.code.toByte()
+        }
+        val validMpegFrame = ByteArray(512).apply {
+            this[0] = 0xFF.toByte()
+            this[1] = 0xFB.toByte()
+        }
+        val htmlErrorPage = "<html><body>403 Forbidden</body></html>".repeat(15).toByteArray()
+        assertTrue(com.example.sayarati.service.FreeArabicHumanVoiceClient.isValidAudioBytes(validMp3))
+        assertTrue(com.example.sayarati.service.FreeArabicHumanVoiceClient.isValidAudioBytes(validMpegFrame))
+        assertFalse(com.example.sayarati.service.FreeArabicHumanVoiceClient.isValidAudioBytes(htmlErrorPage))
 
-        val ssml = com.example.sayarati.service.EdgeSaudiNeuralTtsClient.buildSsml("خذ يمين & كمّل سيده")
-        assertTrue(ssml.contains("ar-SA-HamedNeural"))
-        assertTrue(ssml.contains("&amp;"))
+        val longText = "توكلنا على الله، بدأت الملاحة، بعد ميتين متر خذ يمين، درب الغانمين، ".repeat(4)
+        val chunks = com.example.sayarati.service.FreeArabicHumanVoiceClient.splitForShortTts(longText, maxChars = 120)
+        assertTrue("Expected text to split into multiple chunks", chunks.size >= 2)
+        assertTrue(chunks.all { it.length <= 120 })
 
-        val headerBytes = "X-RequestId:123\r\nContent-Type:audio/mpeg\r\nPath:audio\r\n".toByteArray(Charsets.UTF_8)
-        val fakeMp3 = byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x64)
-        val frame = ByteArray(2 + headerBytes.size + fakeMp3.size)
-        frame[0] = ((headerBytes.size shr 8) and 0xFF).toByte()
-        frame[1] = (headerBytes.size and 0xFF).toByte()
-        System.arraycopy(headerBytes, 0, frame, 2, headerBytes.size)
-        System.arraycopy(fakeMp3, 0, frame, 2 + headerBytes.size, fakeMp3.size)
-        val extracted = com.example.sayarati.service.EdgeSaudiNeuralTtsClient.extractAudioFromBinaryFrame(frame)
-        assertNotNull(extracted)
-        assertEquals(fakeMp3.size, extracted!!.size)
-        assertEquals(0xFF.toByte(), extracted[0])
+        com.example.sayarati.service.HumanArabicVoiceService.setVoiceSource(
+            com.example.sayarati.service.SaudiVoiceSource.POLLY_GULF,
+            preview = false
+        )
+        assertEquals(
+            com.example.sayarati.service.SaudiVoiceSource.POLLY_GULF,
+            com.example.sayarati.service.HumanArabicVoiceService.selectedSource.value
+        )
+        com.example.sayarati.service.HumanArabicVoiceService.setVoiceSource(
+            com.example.sayarati.service.SaudiVoiceSource.AUTO,
+            preview = false
+        )
         assertEquals("ميتين متر", VoiceEngine.formatArabicDistance(200.0))
         assertEquals("كيلو ونص", VoiceEngine.formatArabicDistance(1500.0))
     }
 }
+
 
 
 

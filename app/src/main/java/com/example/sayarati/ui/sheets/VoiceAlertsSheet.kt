@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sayarati.service.HumanArabicVoiceService
+import com.example.sayarati.service.SaudiVoiceSource
 import com.example.sayarati.service.VoiceEngine
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayGreen
@@ -61,6 +63,7 @@ fun VoiceAlertsSheetContent(
     val hazardOn by VoiceEngine.hazardAlert.collectAsState()
 
     val humorOn by HumanArabicVoiceService.humorEnabled.collectAsState()
+    val selectedSource by HumanArabicVoiceService.selectedSource.collectAsState()
     val humanStatus by HumanArabicVoiceService.statusNote.collectAsState()
     val activeEngine by HumanArabicVoiceService.activeEngineBadge.collectAsState()
     val prewarmProgress by HumanArabicVoiceService.prewarmProgress.collectAsState()
@@ -169,6 +172,60 @@ fun VoiceAlertsSheetContent(
                             softWrap = false,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
+                    }
+                }
+
+                // Human Saudi / Gulf Voice Engine Selector (with automatic failover)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SaudiVoiceSource.entries.forEach { source ->
+                        val isSel = source == selectedSource
+                        Surface(
+                            onClick = {
+                                HumanArabicVoiceService.setVoiceSource(source, preview = masterOn)
+                            },
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (isSel) SayAccent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.04f),
+                            border = BorderStroke(
+                                if (isSel) 1.4.dp else 1.dp,
+                                if (isSel) SayAccent else Color.White.copy(alpha = 0.10f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("saudi_source_${source.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isSel) Icons.Filled.CheckCircle else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = null,
+                                    tint = if (isSel) SayAccent else SayMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        source.title,
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (isSel) FontWeight.Black else FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        source.subtitle,
+                                        color = SayTextSecondary,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
