@@ -483,7 +483,36 @@ class SayaratiAuditRobolectricTest {
             "Offline common phrases should include signature Saudi humor phrases",
             com.example.sayarati.service.HumanArabicVoiceService.commonNavPhrases.contains("خذ يمين، درب الغانمين")
         )
+        assertEquals(
+            "All extra voices must be removed; only the single Saudi voice should remain",
+            1,
+            com.example.sayarati.service.HumanArabicVoiceService.personas.size
+        )
+
+        // 6. EdgeSaudiNeuralTtsClient Sec-MS-GEC token, SSML, and binary audio frame extraction
+        val token = com.example.sayarati.service.EdgeSaudiNeuralTtsClient.generateSecMsGec(1_700_000_000L)
+        assertEquals(64, token.length)
+        assertTrue(token.all { it in '0'..'9' || it in 'A'..'F' })
+
+        val ssml = com.example.sayarati.service.EdgeSaudiNeuralTtsClient.buildSsml("خذ يمين & كمّل سيده")
+        assertTrue(ssml.contains("ar-SA-HamedNeural"))
+        assertTrue(ssml.contains("&amp;"))
+
+        val headerBytes = "X-RequestId:123\r\nContent-Type:audio/mpeg\r\nPath:audio\r\n".toByteArray(Charsets.UTF_8)
+        val fakeMp3 = byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0x64)
+        val frame = ByteArray(2 + headerBytes.size + fakeMp3.size)
+        frame[0] = ((headerBytes.size shr 8) and 0xFF).toByte()
+        frame[1] = (headerBytes.size and 0xFF).toByte()
+        System.arraycopy(headerBytes, 0, frame, 2, headerBytes.size)
+        System.arraycopy(fakeMp3, 0, frame, 2 + headerBytes.size, fakeMp3.size)
+        val extracted = com.example.sayarati.service.EdgeSaudiNeuralTtsClient.extractAudioFromBinaryFrame(frame)
+        assertNotNull(extracted)
+        assertEquals(fakeMp3.size, extracted!!.size)
+        assertEquals(0xFF.toByte(), extracted[0])
+        assertEquals("ميتين متر", VoiceEngine.formatArabicDistance(200.0))
+        assertEquals("كيلو ونص", VoiceEngine.formatArabicDistance(1500.0))
     }
 }
+
 
 

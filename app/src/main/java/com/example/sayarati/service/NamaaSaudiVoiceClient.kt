@@ -10,8 +10,8 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 
 private const val NAMAA_TAG = "NamaaSaudiVoice"
 
@@ -296,13 +296,15 @@ data class GradioEndpointSpec(
 
 /**
  * Free, open-source Saudi colloquial voice synthesis client powered by the
- * `omarelshehy/NAMAA-Saudi-Voice` Hugging Face Gradio 5 Space (NAMAA-Saudi-TTS).
+ * `omarelshehy/NAMAA-Saudi-Voice` Hugging Face Gradio Space (NAMAA-Saudi-TTS).
  *
- * Self-discovers the live Gradio endpoint & default parameter schema via `/gradio_api/info`
- * so parameter/slider updates on the Space never break playback.
+ * Supports both Gradio 5 (`/gradio_api/...`) and Gradio 4 (`/info`, `/call/...`) API paths,
+ * uses OkHttp for reliable mobile TLS/HTTP2, and applies a brief cooldown when the free
+ * ZeroGPU Space is sleeping or rate-limited so driving guidance stays instant.
  */
 object NamaaSaudiVoiceClient {
     const val DEFAULT_SPACE_URL = "https://omarelshehy-namaa-saudi-voice.hf.space"
+    private const val SPACE_COOLDOWN_MS = 3L * 60_000L
 
     @Volatile
     private var cachedInfoJson: String? = null
@@ -311,59 +313,101 @@ object NamaaSaudiVoiceClient {
     private var cachedInfoBaseUrl: String? = null
 
     @Volatile
+    private var cachedApiPrefix: String = "/gradio_api"
+
+    @Volatile
     private var cachedInfoAtMs: Long = 0L
 
+    @Volatile
+    private var spaceCooldownUntilMs: Long = 0L
+
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    private val httpClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(28, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun clearCooldown() {
+        spaceCooldownUntilMs = 0L
+    }
+
     /**
-     * Synthesizes colloquial Saudi Arabic speech via NAMAA-Saudi-TTS Gradio 5 API
+     * Synthesizes colloquial Saudi Arabic speech via NAMAA-Saudi-TTS Gradio API
      * and writes the resulting audio file (.wav / .mp3 / .flac) atomically to [targetFile].
      */
     suspend fun synthesizeToFile(
         saudiText: String,
         targetFile: File,
         baseUrl: String = DEFAULT_SPACE_URL,
-        timeoutMs: Long = 16_000L
+        timeoutMs: Long = 22_000L,
+        bypassCooldown: Boolean = false
     ): File? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!bypassCooldown && now < spaceCooldownUntilMs) {
+            return@withContext null
+        }
         val cleanBase = baseUrl.trim().trimEnd('/').ifBlank { DEFAULT_SPACE_URL }
         try {
-            val infoJson = fetchOrCacheGradioInfo(cleanBase, timeoutMs.coerceAtMost(8_000L).toInt())
-            val spec = if (!infoJson.isNullOrBlank()) {
-                resolveEndpointAndPayload(infoJson, saudiText)
+            val infoPair = fetchOrCacheGradioInfo(cleanBase)
+            val prefix = infoPair?.first ?: cachedApiPrefix
+            val spec = if (!infoPair?.second.isNullOrBlank()) {
+                resolveEndpointAndPayload(infoPair!!.second, saudiText)
             } else {
-                // Fallback default payload if /gradio_api/info is temporarily unreachable
                 GradioEndpointSpec(
                     apiName = "predict",
                     dataPayload = JSONArray().put(saudiText).put(JSONObject.NULL)
                 )
             }
 
-            val callUrl = "$cleanBase/gradio_api/call/${spec.apiName.trimStart('/')}"
+            val callUrl = "$cleanBase$prefix/call/${spec.apiName.trimStart('/')}"
             val reqBody = JSONObject().put("data", spec.dataPayload).toString()
-            val eventId = postGradioCall(callUrl, reqBody, timeoutMs.coerceAtMost(10_000L).toInt())
-                ?: return@withContext null
+            val eventId = postGradioCall(callUrl, reqBody)
+            if (eventId == null) {
+                spaceCooldownUntilMs = System.currentTimeMillis() + SPACE_COOLDOWN_MS
+                return@withContext null
+            }
 
             val sseUrl = "$callUrl/$eventId"
-            val audioUrl = readGradioSseAudioUrl(sseUrl, cleanBase, timeoutMs.toInt())
-                ?: return@withContext null
+            val audioUrl = readGradioSseAudioUrl(sseUrl, cleanBase, prefix, timeoutMs)
+            if (audioUrl == null) {
+                spaceCooldownUntilMs = System.currentTimeMillis() + SPACE_COOLDOWN_MS
+                return@withContext null
+            }
 
-            val audioBytes = downloadBytes(audioUrl, timeoutMs.coerceAtMost(10_000L).toInt())
-            if (audioBytes == null || audioBytes.size < 256) return@withContext null
+            val audioBytes = downloadBytes(audioUrl)
+            if (audioBytes == null || audioBytes.size < 256) {
+                lastError = "NAMAA audio empty"
+                return@withContext null
+            }
 
             targetFile.parentFile?.mkdirs()
             val tmp = File(targetFile.parentFile, "${targetFile.name}.tmp")
             FileOutputStream(tmp).use { it.write(audioBytes) }
             if (targetFile.exists()) targetFile.delete()
             tmp.renameTo(targetFile)
+            lastError = null
+            spaceCooldownUntilMs = 0L
             targetFile
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            lastError = e.message ?: e.javaClass.simpleName
+            spaceCooldownUntilMs = System.currentTimeMillis() + SPACE_COOLDOWN_MS
             Log.w(NAMAA_TAG, "NAMAA Saudi TTS call failed: ${e.message}")
             null
         }
     }
 
     /**
-     * Parses Gradio 5 `/gradio_api/info` JSON to locate the primary TTS endpoint and build
+     * Parses Gradio `/gradio_api/info` (or `/info`) JSON to locate the primary TTS endpoint and build
      * a matching `data` array with [text] placed into the text input slot and defaults preserved.
      */
     internal fun resolveEndpointAndPayload(infoJsonStr: String, text: String): GradioEndpointSpec {
@@ -439,7 +483,6 @@ object NamaaSaudiVoiceClient {
                         data.put(text)
                         injectedText = true
                     } else if (comp.contains("audio") || comp.contains("file")) {
-                        // Use Space's default built-in Saudi speaker voice (no reference audio upload needed)
                         if (p.has("parameter_default") && !p.isNull("parameter_default")) {
                             data.put(p.get("parameter_default"))
                         } else {
@@ -447,6 +490,8 @@ object NamaaSaudiVoiceClient {
                         }
                     } else if (p.has("parameter_default") && !p.isNull("parameter_default")) {
                         data.put(p.get("parameter_default"))
+                    } else if (p.has("example_value") && !p.isNull("example_value")) {
+                        data.put(p.get("example_value"))
                     } else if (pname.contains("lang")) {
                         data.put("ar")
                     } else if (comp.contains("slider") || comp.contains("number")) {
@@ -466,8 +511,12 @@ object NamaaSaudiVoiceClient {
         )
     }
 
-    /** Extracts the downloadable audio URL from a Gradio 5 `data: [...]` SSE line. */
-    internal fun extractAudioUrlFromSseData(dataLineJson: String, baseUrl: String): String? {
+    /** Extracts the downloadable audio URL from a Gradio 4/5 `data: [...]` SSE line. */
+    internal fun extractAudioUrlFromSseData(
+        dataLineJson: String,
+        baseUrl: String,
+        apiPrefix: String = "/gradio_api"
+    ): String? {
         val cleanBase = baseUrl.trimEnd('/')
         val arr = runCatching { JSONArray(dataLineJson) }.getOrNull() ?: return null
         for (i in 0 until arr.length()) {
@@ -480,14 +529,14 @@ object NamaaSaudiVoiceClient {
                     }
                     val path = item.optString("path", "").trim()
                     if (path.isNotBlank()) {
-                        return "$cleanBase/gradio_api/file=$path"
+                        return "$cleanBase$apiPrefix/file=$path"
                     }
                 }
                 is String -> {
                     val s = item.trim()
                     if (s.startsWith("http://") || s.startsWith("https://")) return s
                     if (s.endsWith(".wav", true) || s.endsWith(".mp3", true) || s.endsWith(".flac", true) || s.endsWith(".ogg", true)) {
-                        return "$cleanBase/gradio_api/file=$s"
+                        return "$cleanBase$apiPrefix/file=$s"
                     }
                 }
             }
@@ -495,71 +544,79 @@ object NamaaSaudiVoiceClient {
         return null
     }
 
-    private fun fetchOrCacheGradioInfo(baseUrl: String, timeoutMs: Int): String? {
+    private fun fetchOrCacheGradioInfo(baseUrl: String): Pair<String, String>? {
         val now = System.currentTimeMillis()
         if (cachedInfoBaseUrl == baseUrl && cachedInfoJson != null && (now - cachedInfoAtMs) < 30 * 60_000L) {
-            return cachedInfoJson
+            return cachedApiPrefix to cachedInfoJson!!
         }
-        val conn = (URL("$baseUrl/gradio_api/info").openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "SayaratiAndroid/1.0")
-        }
-        return try {
-            if (conn.responseCode in 200..299) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                cachedInfoJson = body
-                cachedInfoBaseUrl = baseUrl
-                cachedInfoAtMs = now
-                body
-            } else {
-                null
+        for (prefix in listOf("/gradio_api", "")) {
+            val req = okhttp3.Request.Builder()
+                .url("$baseUrl$prefix/info")
+                .header("Accept", "application/json")
+                .header("User-Agent", "SayaratiAndroid/1.0")
+                .build()
+            runCatching {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        if (body.startsWith("{") && body.contains("named_endpoints")) {
+                            cachedInfoJson = body
+                            cachedInfoBaseUrl = baseUrl
+                            cachedApiPrefix = prefix
+                            cachedInfoAtMs = now
+                            return prefix to body
+                        }
+                    } else {
+                        lastError = "NAMAA info HTTP ${resp.code}"
+                    }
+                }
             }
-        } finally {
-            conn.disconnect()
+        }
+        return null
+    }
+
+    private fun postGradioCall(callUrl: String, jsonBody: String): String? {
+        val body = jsonBody.toRequestBody("application/json; charset=UTF-8".toMediaType())
+        val req = okhttp3.Request.Builder()
+            .url(callUrl)
+            .post(body)
+            .header("Accept", "application/json")
+            .header("User-Agent", "SayaratiAndroid/1.0")
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                lastError = "NAMAA POST HTTP ${resp.code}"
+                Log.w(NAMAA_TAG, "Gradio POST failed HTTP ${resp.code}")
+                return null
+            }
+            val text = resp.body?.string().orEmpty()
+            JSONObject(text).optString("event_id", "").takeIf { it.isNotBlank() }
         }
     }
 
-    private fun postGradioCall(callUrl: String, jsonBody: String, timeoutMs: Int): String? {
-        val conn = (URL(callUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "SayaratiAndroid/1.0")
-        }
-        return try {
-            conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) {
-                Log.w(NAMAA_TAG, "Gradio POST failed HTTP ${conn.responseCode}")
+    private fun readGradioSseAudioUrl(
+        sseUrl: String,
+        baseUrl: String,
+        apiPrefix: String,
+        timeoutMs: Long
+    ): String? {
+        val sseClient = httpClient.newBuilder()
+            .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        val req = okhttp3.Request.Builder()
+            .url(sseUrl)
+            .header("Accept", "text/event-stream")
+            .header("User-Agent", "SayaratiAndroid/1.0")
+            .build()
+        return sseClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                lastError = "NAMAA SSE HTTP ${resp.code}"
+                Log.w(NAMAA_TAG, "Gradio SSE failed HTTP ${resp.code}")
                 return null
             }
-            val resp = conn.inputStream.bufferedReader().use { it.readText() }
-            JSONObject(resp).optString("event_id", "").takeIf { it.isNotBlank() }
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun readGradioSseAudioUrl(sseUrl: String, baseUrl: String, timeoutMs: Int): String? {
-        val conn = (URL(sseUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = timeoutMs.coerceAtMost(8_000)
-            readTimeout = timeoutMs
-            setRequestProperty("Accept", "text/event-stream")
-            setRequestProperty("User-Agent", "SayaratiAndroid/1.0")
-        }
-        return try {
-            if (conn.responseCode !in 200..299) {
-                Log.w(NAMAA_TAG, "Gradio SSE failed HTTP ${conn.responseCode}")
-                return null
-            }
+            val stream = resp.body?.byteStream() ?: return null
             var currentEvent = ""
-            BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
                 while (true) {
                     val line = reader.readLine() ?: break
                     val trimmed = line.trim()
@@ -568,34 +625,32 @@ object NamaaSaudiVoiceClient {
                     } else if (trimmed.startsWith("data:")) {
                         val payload = trimmed.removePrefix("data:").trim()
                         if (currentEvent == "error") {
+                            lastError = "NAMAA ZeroGPU busy"
                             Log.w(NAMAA_TAG, "Gradio SSE error event: $payload")
                             return null
                         }
                         if (currentEvent == "complete" || payload.startsWith("[")) {
-                            val url = extractAudioUrlFromSseData(payload, baseUrl)
+                            val url = extractAudioUrlFromSseData(payload, baseUrl, apiPrefix)
                             if (url != null) return url
                         }
                     }
                 }
             }
             null
-        } finally {
-            conn.disconnect()
         }
     }
 
-    private fun downloadBytes(fileUrl: String, timeoutMs: Int): ByteArray? {
-        val conn = (URL(fileUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            setRequestProperty("User-Agent", "SayaratiAndroid/1.0")
-        }
-        return try {
-            if (conn.responseCode !in 200..299) return null
-            conn.inputStream.use { it.readBytes() }
-        } finally {
-            conn.disconnect()
+    private fun downloadBytes(fileUrl: String): ByteArray? {
+        val req = okhttp3.Request.Builder()
+            .url(fileUrl)
+            .header("User-Agent", "SayaratiAndroid/1.0")
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                lastError = "NAMAA audio HTTP ${resp.code}"
+                return null
+            }
+            resp.body?.bytes()
         }
     }
 }
