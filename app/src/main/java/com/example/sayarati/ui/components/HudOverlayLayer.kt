@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Check
@@ -44,8 +45,10 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sos
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
@@ -106,6 +109,9 @@ data class HudShortcutSpec(
 
 object HudShortcutCatalog {
     val all: List<HudShortcutSpec> = listOf(
+        HudShortcutSpec("ai_advisor", "مستشار سيارتي الذكي", "المستشار", Icons.Filled.AutoAwesome, SayAccent),
+        HudShortcutSpec("trip_planner", "مخطط رحلة بعدة محطات", "المخطط", Icons.Filled.Route, SayGreen),
+        HudShortcutSpec("desert_sos", "وضع طوارئ البر SOS", "طوارئ", Icons.Filled.Sos, SayRed),
         HudShortcutSpec("save_pin", "ثبّت كشتة هنا", "ثبّت", Icons.Filled.AddLocationAlt, SayAccent),
         HudShortcutSpec("road_hazards", "نقاط التحذير (مطبات/رادار)", "تحذيرات", Icons.Filled.Warning, Color(0xFFF59E0B)),
         HudShortcutSpec("pins", "كشتاتي المحفوظة", "كشتاتي", Icons.Filled.Bookmark, SayBlue),
@@ -136,6 +142,7 @@ object HudShortcutCatalog {
         "coords" -> "إحداثيات الموقع"
         "speed" -> "عداد السرعة"
         "hazard_btn" -> "زر التحذير السريع"
+        "ai_advisor" -> "مستشار سيارتي الذكي"
         else -> if (slotKey.startsWith("sc_")) {
             byId(slotKey.removePrefix("sc_"))?.label ?: "اختصار"
         } else "عنصر الشاشة"

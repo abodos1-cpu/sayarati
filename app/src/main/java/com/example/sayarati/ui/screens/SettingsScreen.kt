@@ -60,8 +60,7 @@ import com.example.sayarati.ui.theme.SayMuted
 import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayTextSecondary
 import com.example.sayarati.ui.theme.SayTileBg
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.google.firebase.auth.FirebaseAuth
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,7 +73,7 @@ fun SettingsScreen(
     BackHandler { onBack() }
 
     val currentMode by AppPrefs.mode.collectAsState()
-    val userEmail = remember { runCatching { Firebase.auth.currentUser?.email }.getOrNull() }
+    val userEmail = remember { runCatching { FirebaseAuth.getInstance().currentUser?.email }.getOrNull() }
     var firebase by remember { mutableStateOf(Keys.raw("firebase")) }
     var openCellId by remember { mutableStateOf(Keys.raw("opencellid")) }
     var mapTiler by remember { mutableStateOf(Keys.raw("maptiler")) }

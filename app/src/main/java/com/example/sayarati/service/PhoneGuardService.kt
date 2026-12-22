@@ -22,8 +22,7 @@ import com.example.sayarati.data.CarStateDoc
 import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.Pt
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -126,7 +125,7 @@ class PhoneGuardService : Service() {
         const val GUARD_MOVE_THRESHOLD_METERS = 35.0
 
         fun start(context: Context) {
-            if (Firebase.auth.currentUser == null) return
+            if (FirebaseAuth.getInstance().currentUser == null) return
             val intent = Intent(context, PhoneGuardService::class.java)
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
@@ -207,7 +206,7 @@ class PhoneGuardService : Service() {
 
     private fun startObserving() {
         observeJob?.cancel()
-        if (Firebase.auth.currentUser == null) {
+        if (FirebaseAuth.getInstance().currentUser == null) {
             stopSelf()
             return
         }

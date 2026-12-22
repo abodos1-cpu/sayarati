@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -21,6 +22,12 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.sayarati.data.AdvisorChatMessage
+import com.example.sayarati.data.AdvisorDrivingReply
+import com.example.sayarati.data.AiCarIssueAdvice
+import com.example.sayarati.data.AiConvoyAdvice
+import com.example.sayarati.data.AiKashtaBriefing
+import com.example.sayarati.data.AiPlaceComparison
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.CloudClient
 import com.example.sayarati.data.ConvoyMemberDoc
@@ -34,6 +41,7 @@ import com.example.sayarati.data.MapConfigState
 import com.example.sayarati.data.MapStyleEngine
 import com.example.sayarati.data.OsmNamesRepo
 import com.example.sayarati.data.PlaceReviewDoc
+import com.example.sayarati.data.SayaratiAiAdvisor
 import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.data.SmartIdentify
 import com.example.sayarati.data.SpeedLookup
@@ -68,9 +76,7 @@ import com.example.sayarati.service.GpsStabilizer
 import com.example.sayarati.service.MeshBeaconHit
 import com.example.sayarati.service.PhoneGuardService
 import com.example.sayarati.service.VoiceEngine
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import com.example.sayarati.ui.map.ConvoyMapPin
 import com.example.sayarati.ui.map.MapFocusMode
 import com.example.sayarati.ui.map.SayMapController
@@ -208,6 +214,35 @@ data class SearchMapUiState(
     val enrichingSelected: Boolean = false
 )
 
+data class AdvisorUiState(
+    val loading: Boolean = false,
+    val kashtaLoading: Boolean = false,
+    val compareLoading: Boolean = false,
+    val issueLoading: Boolean = false,
+    val convoyLoading: Boolean = false,
+    val tripSummaryLoading: Boolean = false,
+    val error: String? = null,
+    val floatingCard: AdvisorDrivingReply? = null,
+    val chatMessages: List<AdvisorChatMessage> = emptyList(),
+    val kashtaBriefing: AiKashtaBriefing? = null,
+    val placeComparison: AiPlaceComparison? = null,
+    val carIssueAdvice: AiCarIssueAdvice? = null,
+    val convoyAdvice: AiConvoyAdvice? = null,
+    val tripSummaryTripId: String? = null,
+    val tripSummaryText: String = ""
+)
+
+data class DesertSosSnapshot(
+    val lat: Double,
+    val lng: Double,
+    val ddCoords: String,
+    val dmsCoords: String,
+    val accuracyLabel: String,
+    val nearestTowerLine: String?,
+    val tripStartLine: String?,
+    val nearestPinLine: String?
+)
+
 class SayaratiViewModel(
     application: Application,
     private val fsRepo: SayaratiFirestoreRepository,
@@ -258,6 +293,17 @@ class SayaratiViewModel(
     val phoneRecording: StateFlow<Boolean> = _phoneRecording.asStateFlow()
 
     private val _userPos = MutableStateFlow<Pt?>(null)
+
+    private val _advisor = MutableStateFlow(AdvisorUiState())
+    val advisor: StateFlow<AdvisorUiState> = _advisor.asStateFlow()
+
+    private val _longDriveMinutes = MutableStateFlow<Int?>(null)
+    val longDriveMinutes: StateFlow<Int?> = _longDriveMinutes.asStateFlow()
+
+    private var continuousDriveStartMs: Long = 0L
+    private var lastDriveMovingMs: Long = 0L
+    private var longDriveAlertCooldownUntilMs: Long = 0L
+    private var advisorJob: Job? = null
     val userPos: StateFlow<Pt?> = _userPos.asStateFlow()
 
     private val _convoy = MutableStateFlow(ConvoyUiState())
@@ -387,7 +433,7 @@ class SayaratiViewModel(
     private var lastMeshNotifiedAt = 0L
 
     private val activeUid: String
-        get() = Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: currentUid
+        get() = FirebaseAuth.getInstance().currentUser?.uid?.takeIf { it.isNotBlank() } ?: currentUid
 
     private val authStateListener = FirebaseAuth.AuthStateListener { fa ->
         val uid = fa.currentUser?.uid.orEmpty()
@@ -511,7 +557,7 @@ class SayaratiViewModel(
         // Restore Phone pairing if saved
         AppPrefs.pairJson?.let { applyPairJson(it, silent = true) }
         // Listen for auth state changes so signing in AFTER ViewModel creation ALWAYS starts live Firestore sync!
-        Firebase.auth.addAuthStateListener(authStateListener)
+        FirebaseAuth.getInstance().addAuthStateListener(authStateListener)
         val initialUid = activeUid
         if (initialUid.isNotBlank()) {
             observedUid = initialUid
@@ -934,6 +980,7 @@ class SayaratiViewModel(
         if (navState.active) updateNavProgress(displayLat, displayLng, src.acc)
         checkOffTrailReturnAlert(displayLat, displayLng)
         checkRoadHazardProximity(displayLat, displayLng, src.spd, if (src.hdg >= 0) src.hdg else mapController.heading.roundToInt())
+        trackContinuousDriving(src.spd)
         maybePublishConvoyFix(displayLat, displayLng, src.spd, src.hdg)
         mapController.followUpdate(
             mode = _followMode.value,
@@ -2971,6 +3018,7 @@ class SayaratiViewModel(
         enrichPlaceJob?.cancel()
         placeReviewsJob?.cancel()
         _searchMap.value = SearchMapUiState()
+        _advisor.value = _advisor.value.copy(placeComparison = null)
         _selectedPlaceReviews.value = emptyList()
         _reviewsLoading.value = false
         mapController.updateSearchResults(emptyList())
@@ -3036,7 +3084,7 @@ class SayaratiViewModel(
             return
         }
         val key = fsRepo.placeKeyOf(place.name, place.lat, place.lng)
-        val author = Firebase.auth.currentUser?.displayName?.trim()?.takeIf { it.isNotBlank() }
+        val author = FirebaseAuth.getInstance().currentUser?.displayName?.trim()?.takeIf { it.isNotBlank() }
             ?: AppPrefs.carName.takeIf { it.isNotBlank() }
             ?: "عضو سيارتي"
         val catId = _searchMap.value.category?.id ?: ""
@@ -3113,6 +3161,30 @@ class SayaratiViewModel(
         viewModelScope.launch {
             _nav.value = NavUiState(loading = true, dest = dest, preference = curPref, previewMode = true)
             recomputeRoute(origin = origin, dest = dest, stops = emptyList(), pref = curPref, keepPreview = true)
+        }
+    }
+
+    fun startMultiStopNavigation(stops: List<Place>) {
+        if (stops.isEmpty()) return
+        clearMapSearch()
+        val origin = currentUserOrigin()
+        if (origin == null) {
+            emitToast("ننتظر إشارة الـ GPS لحساب مسار الرحلة")
+            return
+        }
+        val intermediate = stops.dropLast(1)
+        val finalDest = stops.last()
+        val curPref = _nav.value.preference
+        viewModelScope.launch {
+            _nav.value = NavUiState(
+                loading = true,
+                dest = finalDest,
+                stops = intermediate,
+                preference = curPref,
+                previewMode = true
+            )
+            recomputeRoute(origin = origin, dest = finalDest, stops = intermediate, pref = curPref, keepPreview = true)
+            VoiceEngine.say("تم حساب مسار رحلتك من ${stops.size} محطات، رافقتك السلامة")
         }
     }
 
@@ -3746,8 +3818,332 @@ class SayaratiViewModel(
         }
     }
 
+    // ============================================================================================
+    // SMART AI ADVISOR («مستشار سيارتي الذكي») + DESERT SOS + LONG-DRIVE REST REMINDER
+    // ============================================================================================
+
+    private fun trackContinuousDriving(kmh: Int) {
+        val now = System.currentTimeMillis()
+        if (kmh >= 20) {
+            if (continuousDriveStartMs == 0L || (lastDriveMovingMs > 0L && now - lastDriveMovingMs > 12 * 60_000L)) {
+                continuousDriveStartMs = now
+            }
+            lastDriveMovingMs = now
+            val mins = ((now - continuousDriveStartMs) / 60_000L).toInt()
+            if (mins >= 120 && now >= longDriveAlertCooldownUntilMs && _longDriveMinutes.value == null) {
+                _longDriveMinutes.value = mins
+                longDriveAlertCooldownUntilMs = now + 45 * 60_000L
+                VoiceEngine.say("تسوق منذ ساعتين متواصلتين، أنصحك بالتوقف عشر دقائق للراحة والقهوة، سلامتك تهمنا")
+            }
+        } else if (lastDriveMovingMs > 0L && now - lastDriveMovingMs > 12 * 60_000L) {
+            continuousDriveStartMs = 0L
+            _longDriveMinutes.value = null
+        }
+    }
+
+    fun dismissLongDriveReminder() {
+        _longDriveMinutes.value = null
+        longDriveAlertCooldownUntilMs = System.currentTimeMillis() + 60 * 60_000L
+    }
+
+    private suspend fun buildDrivingContextSnapshot(): String {
+        val origin = currentUserOrigin()
+        val cam = mapController.camera.value
+        val lat = origin?.first ?: cam.lat
+        val lng = origin?.second ?: cam.lng
+        val spd = _speed.value.speed
+        val navSt = _nav.value
+        val convoySt = _convoy.value
+        val solar = DesertGuideEngine.computeSolarAndPrayer(lat, lng)
+        val tower = TowersRepo.nearestCached(lat, lng, _towerOperatorFilter.value)
+        val towerStr = if (tower != null) {
+            val d = GeoMath.meters(lat, lng, tower.lat, tower.lng)
+            val b = GeoMath.bearing(lat, lng, tower.lat, tower.lng)
+            "${tower.displayLabel} على بُعد ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}"
+        } else "غير محدد محلياً"
+        return buildString {
+            appendLine("- الموقع: ${"%.5f".format(Locale.US, lat)}, ${"%.5f".format(Locale.US, lng)}")
+            appendLine("- السرعة الحالية: $spd كم/س")
+            appendLine("- الإضاءة والغروب: ${solar.daylightHint} (المغرب ${solar.maghrib})")
+            appendLine("- أقرب برج اتصال: $towerStr")
+            if (navSt.active && navSt.dest != null) {
+                appendLine("- الملاحة النشطة نحو: ${navSt.dest.name} (متبقي ${GeoMath.fmtDist(navSt.remaining)})")
+            }
+            if (convoySt.active) {
+                appendLine("- القافلة النشطة: ${convoySt.roomName} (${convoySt.members.size} سيارات)")
+            }
+        }
+    }
+
+    fun askSmartAdvisor(query: String, speakReply: Boolean = true, showFloatingCard: Boolean = true) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        advisorJob?.cancel()
+        advisorJob = viewModelScope.launch {
+            val userMsg = AdvisorChatMessage(isUser = true, text = clean)
+            _advisor.value = _advisor.value.copy(
+                loading = true,
+                error = null,
+                chatMessages = (_advisor.value.chatMessages + userMsg).takeLast(14)
+            )
+            runCatching {
+                val snapshot = buildDrivingContextSnapshot()
+                SayaratiAiAdvisor.askDrivingAssistant(clean, snapshot)
+            }.onSuccess { reply ->
+                val aiMsg = AdvisorChatMessage(
+                    isUser = false,
+                    text = reply.detailText.ifBlank { reply.spokenSummary },
+                    actionType = reply.actionType,
+                    actionQuery = reply.actionQuery,
+                    actionLabel = reply.actionLabel
+                )
+                _advisor.value = _advisor.value.copy(
+                    loading = false,
+                    error = null,
+                    floatingCard = if (showFloatingCard) reply else _advisor.value.floatingCard,
+                    chatMessages = (_advisor.value.chatMessages + aiMsg).takeLast(14)
+                )
+                if (speakReply && reply.spokenSummary.isNotBlank()) {
+                    VoiceEngine.say(reply.spokenSummary, urgent = true)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _advisor.value = _advisor.value.copy(
+                    loading = false,
+                    error = "تعذّر الوصول للمستشار الذكي حالياً — تأكد من الاتصال بالإنترنت وحاول مرة أخرى."
+                )
+            }
+        }
+    }
+
+    fun dismissAdvisorCarCard() {
+        _advisor.value = _advisor.value.copy(floatingCard = null)
+    }
+
+    fun runKashtaAdvisorBriefing() {
+        viewModelScope.launch {
+            val origin = currentUserOrigin()
+            val cam = mapController.camera.value
+            val lat = origin?.first ?: cam.lat
+            val lng = origin?.second ?: cam.lng
+            _advisor.value = _advisor.value.copy(kashtaLoading = true, error = null)
+            runCatching {
+                val weather = DesertGuideEngine.fetchWeather(lat, lng)
+                val solar = DesertGuideEngine.computeSolarAndPrayer(lat, lng)
+                val tower = TowersRepo.nearestCached(lat, lng, _towerOperatorFilter.value)
+                    ?: TowersRepo.nearest(lat, lng, _towerOperatorFilter.value, getApplication())
+                val towerDesc = if (tower != null) {
+                    val d = GeoMath.meters(lat, lng, tower.lat, tower.lng)
+                    val b = GeoMath.bearing(lat, lng, tower.lat, tower.lng)
+                    "${tower.displayLabel} على مسافة ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}"
+                } else "لا يوجد برج معروف قريب — تغطية ضعيفة متوقعة"
+                val weatherDesc = if (weather != null) {
+                    "الحرارة ${weather.tempC}° (المحسوسة ${weather.feelsLikeC}°)، الرياح ${weather.windKmh} كم/س ${weather.windDirArabic}، الرطوبة ${weather.humidityPct}%، احتمال المطر ${weather.rainProbPct}%، الحالة: ${weather.description}"
+                } else "الطقس غير متوفر حالياً"
+                val ctx = """
+                    الموقع: ${"%.5f".format(Locale.US, lat)}, ${"%.5f".format(Locale.US, lng)}
+                    الطقس الحي: $weatherDesc
+                    الضوء والغروب: ${solar.daylightHint} (الغروب ${solar.maghrib}، الفجر ${solar.fajr})
+                    أقرب برج اتصال: $towerDesc
+                    القافلة: ${if (_convoy.value.active) "نشطة (${_convoy.value.members.size} سيارات)" else "سيارة منفردة"}
+                """.trimIndent()
+                SayaratiAiAdvisor.analyzeKashtaReadiness(ctx)
+            }.onSuccess { briefing ->
+                _advisor.value = _advisor.value.copy(kashtaLoading = false, kashtaBriefing = briefing)
+                if (briefing.spokenSummary.isNotBlank()) {
+                    VoiceEngine.say(briefing.spokenSummary, urgent = true)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _advisor.value = _advisor.value.copy(
+                    kashtaLoading = false,
+                    error = "تعذّر تحليل جاهزية الكشتة — تأكد من الاتصال بالإنترنت."
+                )
+            }
+        }
+    }
+
+    fun compareCurrentSearchPlaces() {
+        val st = _searchMap.value
+        if (st.results.size < 2) return
+        viewModelScope.launch {
+            _advisor.value = _advisor.value.copy(compareLoading = true, error = null)
+            runCatching {
+                val queryLabel = st.category?.label ?: st.query.ifBlank { "أماكن قريبة" }
+                val lines = st.results.take(8).mapIndexed { idx, p ->
+                    val distStr = p.dist?.let { GeoMath.fmtDist(it) } ?: "غير معروف"
+                    val ratingStr = p.communityRating?.let { "تقييم ${"%.1f".format(Locale.US, it)}" } ?: "إقبال ${p.popularityPct}%"
+                    val feats = p.features.joinToString("، ")
+                    "${idx + 1}. ${p.name} | المسافة: $distStr | $ratingStr | ${p.popularityLabel} ${if (feats.isNotBlank()) "| $feats" else ""}"
+                }.joinToString("\n")
+                SayaratiAiAdvisor.compareSearchPlaces(queryLabel, lines)
+            }.onSuccess { comp ->
+                _advisor.value = _advisor.value.copy(compareLoading = false, placeComparison = comp)
+                if (comp.spokenSummary.isNotBlank()) {
+                    VoiceEngine.say(comp.spokenSummary, urgent = true)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _advisor.value = _advisor.value.copy(
+                    compareLoading = false,
+                    error = "تعذّر مقارنة الخيارات حالياً."
+                )
+                emitToast("تعذّر مقارنة الأماكن بالذكاء الاصطناعي")
+            }
+        }
+    }
+
+    fun clearPlaceComparison() {
+        _advisor.value = _advisor.value.copy(placeComparison = null)
+    }
+
+    fun analyzeCarIssue(description: String, photo: Bitmap?) {
+        if (description.isBlank() && photo == null) return
+        viewModelScope.launch {
+            _advisor.value = _advisor.value.copy(issueLoading = true, error = null)
+            runCatching {
+                SayaratiAiAdvisor.analyzeCarIssueOrWarningLight(description.trim(), photo)
+            }.onSuccess { advice ->
+                _advisor.value = _advisor.value.copy(issueLoading = false, carIssueAdvice = advice)
+                if (advice.spokenSummary.isNotBlank()) {
+                    VoiceEngine.say(advice.spokenSummary, urgent = true)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _advisor.value = _advisor.value.copy(
+                    issueLoading = false,
+                    error = "تعذّر تحليل المشكلة — تأكد من الاتصال بالإنترنت وحاول مرة أخرى."
+                )
+            }
+        }
+    }
+
+    fun analyzeLiveConvoy() {
+        val c = _convoy.value
+        if (!c.active) return
+        viewModelScope.launch {
+            _advisor.value = _advisor.value.copy(convoyLoading = true, error = null)
+            runCatching {
+                val origin = currentUserOrigin()
+                val snapshot = buildString {
+                    appendLine("اسم القافلة: ${c.roomName} (${c.members.size} سيارات)")
+                    c.members.forEach { m ->
+                        val dist = if (origin != null && (m.lat != 0.0 || m.lng != 0.0)) {
+                            GeoMath.fmtDist(GeoMath.meters(origin.first, origin.second, m.lat, m.lng))
+                        } else "غير محدد"
+                        val statusLabel = when (m.status) {
+                            "stuck" -> "غراز/طلب فزعة!"
+                            "stop" -> "متوقف"
+                            "gather" -> "دعوة تجمع"
+                            else -> "طبيعي"
+                        }
+                        appendLine("- ${m.displayName}: المسافة عني $dist، السرعة ${m.spd} كم/س، الحالة: $statusLabel ${m.statusNote}")
+                    }
+                }
+                SayaratiAiAdvisor.analyzeConvoyStatus(snapshot)
+            }.onSuccess { advice ->
+                _advisor.value = _advisor.value.copy(convoyLoading = false, convoyAdvice = advice)
+                if (advice.spokenSummary.isNotBlank()) {
+                    VoiceEngine.say(advice.spokenSummary, urgent = true)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _advisor.value = _advisor.value.copy(
+                    convoyLoading = false,
+                    error = "تعذّر تحليل حالة القافلة حالياً."
+                )
+            }
+        }
+    }
+
+    fun analyzeTripWithAi(trip: TripRecord) {
+        viewModelScope.launch {
+            _advisor.value = _advisor.value.copy(
+                tripSummaryLoading = true,
+                tripSummaryTripId = trip.id,
+                tripSummaryText = ""
+            )
+            val snap = buildString {
+                appendLine("المسافة الإجمالية: ${GeoMath.fmtDist(trip.distanceMeters)}")
+                appendLine("المدة: ${trip.durationMinutes} دقيقة")
+                appendLine("أقصى سرعة مسجلة: ${trip.maxSpeedKmh} كم/س")
+                appendLine("عدد نقاط المسار: ${trip.pts.size}")
+            }
+            runCatching {
+                SayaratiAiAdvisor.analyzeTripStream(snap) { partial ->
+                    _advisor.value = _advisor.value.copy(tripSummaryText = partial)
+                }
+            }.onSuccess { full ->
+                _advisor.value = _advisor.value.copy(tripSummaryLoading = false, tripSummaryText = full)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _advisor.value = _advisor.value.copy(
+                    tripSummaryLoading = false,
+                    tripSummaryText = "ملخص رحلتك: مسافة ${GeoMath.fmtDist(trip.distanceMeters)} خلال ${trip.durationMinutes} دقيقة، وأقصى سرعة ${trip.maxSpeedKmh} كم/س."
+                )
+            }
+        }
+    }
+
+    fun buildQuickDesertSosSnapshot(nearestTowerLine: String? = null): DesertSosSnapshot {
+        val origin = currentUserOrigin()
+        val cam = mapController.camera.value
+        val lat = origin?.first ?: cam.lat
+        val lng = origin?.second ?: cam.lng
+        val accMeters = if (AppPrefs.mode.value == AppMode.CAR) {
+            CarTrackingService.status.value.pos?.acc
+        } else {
+            _userPos.value?.acc
+        }
+        val dd = "${"%.5f".format(Locale.US, lat)}, ${"%.5f".format(Locale.US, lng)}"
+        val dms = "${toDms(lat, 'N', 'S')}  ${toDms(lng, 'E', 'W')}"
+        val start = _tripStart.value
+        val startLine = start?.let {
+            val d = GeoMath.meters(lat, lng, it.lat, it.lng)
+            val b = GeoMath.bearing(lat, lng, it.lat, it.lng)
+            "${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}"
+        }
+        val nearestPin = AppPrefs.pins.value.minByOrNull { GeoMath.meters(lat, lng, it.lat, it.lng) }
+        val pinLine = nearestPin?.let {
+            val d = GeoMath.meters(lat, lng, it.lat, it.lng)
+            val b = GeoMath.bearing(lat, lng, it.lat, it.lng)
+            "${it.icon} ${it.name} — ${GeoMath.fmtDist(d)} (${GeoMath.dirName(b)})"
+        }
+        return DesertSosSnapshot(
+            lat = lat,
+            lng = lng,
+            ddCoords = dd,
+            dmsCoords = dms,
+            accuracyLabel = if (accMeters != null && accMeters > 0) "±$accMeters متر (GPS حي)" else "تقديري من الخريطة",
+            nearestTowerLine = nearestTowerLine,
+            tripStartLine = startLine,
+            nearestPinLine = pinLine
+        )
+    }
+
+    suspend fun buildDesertSosSnapshot(): DesertSosSnapshot {
+        val base = buildQuickDesertSosSnapshot()
+        val tower = TowersRepo.nearestCached(base.lat, base.lng, _towerOperatorFilter.value)
+        val towerLine = tower?.let {
+            val d = GeoMath.meters(base.lat, base.lng, it.lat, it.lng)
+            val b = GeoMath.bearing(base.lat, base.lng, it.lat, it.lng)
+            "${it.displayLabel} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}"
+        }
+        return base.copy(nearestTowerLine = towerLine)
+    }
+
+    private fun toDms(value: Double, posHem: Char, negHem: Char): String {
+        val hem = if (value >= 0) posHem else negHem
+        val absVal = kotlin.math.abs(value)
+        val deg = absVal.toInt()
+        val minFloat = (absVal - deg) * 60.0
+        val min = minFloat.toInt()
+        val sec = (minFloat - min) * 60.0
+        return String.format(Locale.US, "%d°%02d'%04.1f\"%c", deg, min, sec, hem)
+    }
+
     override fun onCleared() {
-        runCatching { Firebase.auth.removeAuthStateListener(authStateListener) }
+        runCatching { FirebaseAuth.getInstance().removeAuthStateListener(authStateListener) }
         stopPhoneHybridTracking()
         gnssMonitor.stop()
         super.onCleared()

@@ -55,9 +55,7 @@ import com.example.sayarati.ui.screens.signOutSayarati
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayaratiTheme
 import com.example.sayarati.ui.viewmodel.SayaratiViewModel
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 
 private enum class SubScreen { NONE, SETTINGS, QR_SCANNER }
 
@@ -72,6 +70,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         runCatching {
             enableEdgeToEdge(
                 statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -158,19 +157,19 @@ private fun SayaratiAppGate(
     onConsumeIntent: () -> Unit,
     onStopCarService: () -> Unit
 ) {
-    var currentUser by remember { mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull()) }
+    var currentUser by remember { mutableStateOf(runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
         }
-        runCatching { Firebase.auth.addAuthStateListener(listener) }
-        onDispose { runCatching { Firebase.auth.removeAuthStateListener(listener) } }
+        runCatching { FirebaseAuth.getInstance().addAuthStateListener(listener) }
+        onDispose { runCatching { FirebaseAuth.getInstance().removeAuthStateListener(listener) } }
     }
 
     val user = currentUser
     if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = runCatching { Firebase.auth.currentUser }.getOrNull() })
+        AuthScreen(onAuthSuccess = { currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull() })
     } else {
         val uid = user.uid
         key(uid) {

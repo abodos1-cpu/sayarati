@@ -37,8 +37,7 @@ import com.example.sayarati.data.Keys
 import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.Pt
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -229,10 +228,10 @@ class CarTrackingService : Service() {
     }
 
     private fun ownBeaconKey(): String =
-        Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: AppPrefs.ensureCarId()
+        FirebaseAuth.getInstance().currentUser?.uid?.takeIf { it.isNotBlank() } ?: AppPrefs.ensureCarId()
 
     private fun ownMeshTags(): Set<String> = listOfNotNull(
-        Firebase.auth.currentUser?.uid,
+        FirebaseAuth.getInstance().currentUser?.uid,
         AppPrefs.carId
     ).map { BeaconCodec.meshTagOf(it) }.filter { it.isNotBlank() }.toSet()
 
@@ -259,7 +258,7 @@ class CarTrackingService : Service() {
         val lng = if (hasCarCoords) hit.lng else latest?.lng ?: return
         meshRelayedAt[hit.tagId] = now
         scope.launch {
-            val uid = Firebase.auth.currentUser?.uid
+            val uid = FirebaseAuth.getInstance().currentUser?.uid
             val sent = if (!uid.isNullOrBlank()) {
                 fsRepo.reportMeshSighting(hit.tagId, lat, lng, hit.speedKmh, hit.rssi, now).isSuccess
             } else {
@@ -281,7 +280,7 @@ class CarTrackingService : Service() {
     }
 
     private suspend fun flushMeshQueue() {
-        if (Firebase.auth.currentUser?.uid.isNullOrBlank()) return
+        if (FirebaseAuth.getInstance().currentUser?.uid.isNullOrBlank()) return
         val rows = FileStore.readAll(MESH_QUEUE_FILE)
         if (rows.isEmpty()) return
         var uploaded = 0
@@ -616,7 +615,7 @@ class CarTrackingService : Service() {
         val due = force || !latestSent || (now - lastSentAt >= Keys.PARKED_HEARTBEAT_SECONDS * 1000L)
         if (!due) return
 
-        val uid = Firebase.auth.currentUser?.uid
+        val uid = FirebaseAuth.getInstance().currentUser?.uid
         if (!uid.isNullOrBlank()) {
             val res = fsRepo.upsertCarState(
                 carName = AppPrefs.carName,
@@ -682,7 +681,7 @@ class CarTrackingService : Service() {
                 ensureMeshScanner()
                 flushMeshQueue()
 
-                val uid = Firebase.auth.currentUser?.uid
+                val uid = FirebaseAuth.getInstance().currentUser?.uid
                 if (!uid.isNullOrBlank()) {
                     val q = FileStore.readAll(QUEUE_FILE)
                     if (q.isEmpty()) continue

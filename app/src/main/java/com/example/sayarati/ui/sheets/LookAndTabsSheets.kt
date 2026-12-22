@@ -68,7 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
 import com.example.sayarati.data.AppPrefs
-import com.google.firebase.auth.auth
+import com.google.firebase.auth.FirebaseAuth
 import com.example.sayarati.data.Keys
 import com.example.sayarati.graphics.MapBitmaps
 import com.example.sayarati.model.Pin
@@ -780,7 +780,7 @@ fun QrPairingDialog(
         JSONObject().apply {
             put("db", Keys.firebaseUrl)
             put("id", AppPrefs.ensureCarId())
-            put("uid", com.google.firebase.Firebase.auth.currentUser?.uid ?: "")
+            put("uid", FirebaseAuth.getInstance().currentUser?.uid ?: "")
             put("n", AppPrefs.carName)
         }.toString()
     }

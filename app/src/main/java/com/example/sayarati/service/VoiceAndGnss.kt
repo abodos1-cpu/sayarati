@@ -121,6 +121,7 @@ object VoiceEngine {
             _selectedVoiceName.value = prefs.getString("voice_name", "") ?: ""
             _speechRate.value = prefs.getFloat("voice_rate", 0.94f).coerceIn(0.75f, 1.25f)
             _speechPitch.value = prefs.getFloat("voice_pitch", 1.0f).coerceIn(0.85f, 1.18f)
+            HumanArabicVoiceService.init(app)
         }
     }
 
@@ -400,6 +401,7 @@ object VoiceEngine {
         if (::prefs.isInitialized) prefs.edit().putBoolean("voice_on", next).apply()
         if (!next) {
             pendingText = null
+            HumanArabicVoiceService.stopPlayback()
             runCatching { tts?.stop() }
             abandonAudioFocus()
         }
@@ -539,12 +541,32 @@ object VoiceEngine {
         }
     }
 
+    fun stopAll() {
+        pendingText = null
+        HumanArabicVoiceService.stopPlayback()
+        runCatching { tts?.stop() }
+        abandonAudioFocus()
+    }
+
     fun say(text: String, urgent: Boolean = false) {
         if (!_enabled.value) return
         val clean = prepareClearArabicSpeech(text)
         if (clean.isBlank()) return
+        if (HumanArabicVoiceService.enabled.value) {
+            HumanArabicVoiceService.speak(
+                text = clean,
+                urgent = urgent,
+                fallbackToDevice = { speakDeviceFallback(it, urgent) }
+            )
+            return
+        }
+        speakDeviceFallback(clean, urgent)
+    }
+
+    internal fun speakDeviceFallback(cleanText: String, urgent: Boolean) {
+        if (!_enabled.value || cleanText.isBlank()) return
         if (!ready) {
-            pendingText = clean
+            pendingText = cleanText
             pendingUrgent = urgent
             ensureTts()
             return
@@ -557,7 +579,7 @@ object VoiceEngine {
             }
             tts?.setSpeechRate(_speechRate.value)
             tts?.setPitch(_speechPitch.value)
-            tts?.speak(clean, mode, params, "say_${System.currentTimeMillis()}")
+            tts?.speak(cleanText, mode, params, "say_${System.currentTimeMillis()}")
         }
     }
 }

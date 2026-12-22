@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.sayarati.data.AiPlaceComparison
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.PlaceReviewDoc
 import com.example.sayarati.model.GeoMath
@@ -798,6 +800,10 @@ fun MapSearchBottomDeck(
     recommendedIds: Set<String>,
     reviews: List<PlaceReviewDoc> = emptyList(),
     reviewsLoading: Boolean = false,
+    aiComparison: AiPlaceComparison? = null,
+    aiCompareLoading: Boolean = false,
+    onRequestAiCompare: (() -> Unit)? = null,
+    onClearAiCompare: (() -> Unit)? = null,
     onSelectIndex: (Int) -> Unit,
     onStartNav: (Place) -> Unit,
     onAddRouteStop: ((Place) -> Unit)? = null,
@@ -861,6 +867,110 @@ fun MapSearchBottomDeck(
                 }
             }
             return
+        }
+
+        // 0. 1-Tap AI Place Comparison Pill or Top-3 Picks Card
+        if (state.results.size >= 2 && onRequestAiCompare != null) {
+            if (aiComparison != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xF50F1C2E),
+                    border = BorderStroke(1.3.dp, SayAccent.copy(alpha = 0.72f)),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth().testTag("map_search_ai_compare_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = SayAccent, modifier = Modifier.size(16.dp))
+                                Text("ترشيح المستشار الذكي (أفضل 3)", color = SayAccent, fontSize = 12.5.sp, fontWeight = FontWeight.Black)
+                            }
+                            if (onClearAiCompare != null) {
+                                IconButton(onClick = onClearAiCompare) {
+                                    Icon(Icons.Filled.Close, contentDescription = "إغلاق مقارنة المستشار", tint = SayTextSecondary, modifier = Modifier.size(17.dp))
+                                }
+                            }
+                        }
+                        aiComparison.picks.take(3).forEach { pick ->
+                            val matchedIdx = state.results.indexOfFirst {
+                                it.name.equals(pick.placeName, ignoreCase = true) ||
+                                    it.name.contains(pick.placeName, ignoreCase = true) ||
+                                    pick.placeName.contains(it.name, ignoreCase = true)
+                            }
+                            Surface(
+                                onClick = {
+                                    if (matchedIdx >= 0) onSelectIndex(matchedIdx)
+                                },
+                                shape = RoundedCornerShape(11.dp),
+                                color = Color.White.copy(alpha = 0.06f),
+                                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(pick.placeName, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                            Surface(shape = RoundedCornerShape(999.dp), color = SayAccent.copy(alpha = 0.22f)) {
+                                                Text(pick.badge, color = SayAccent, fontSize = 10.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                            }
+                                        }
+                                        Text(pick.reason, color = SayTextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (matchedIdx >= 0) {
+                                        val mp = state.results[matchedIdx]
+                                        Surface(
+                                            onClick = { onStartNav(mp) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = SayGreen,
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Text("انطلق", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    onClick = { if (!aiCompareLoading) onRequestAiCompare() },
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xEE0F1C2E),
+                    border = BorderStroke(1.2.dp, SayAccent.copy(alpha = 0.72f)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("map_search_ai_compare_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (aiCompareLoading) {
+                            CircularProgressIndicator(color = SayAccent, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                            Text("المستشار يقارن الخيارات…", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = SayAccent, modifier = Modifier.size(16.dp))
+                            Text("اختر لي الأفضل بالذكاء الاصطناعي", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
         }
 
         // 1. Ultra-Compact Single-Row Selected Place Card (Tap text area to open Full Details Sheet!)

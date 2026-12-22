@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CellTower
@@ -65,9 +66,11 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sos
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
@@ -112,6 +115,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.sayarati.BuildConfig
+import com.example.sayarati.data.AdvisorActionType
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.HudAnchor
 import com.example.sayarati.data.LocationLinkParser
@@ -120,8 +124,11 @@ import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.Place
+import com.example.sayarati.model.TripRecord
+import com.example.sayarati.model.kNearbyCats
 import com.example.sayarati.service.CarTrackingService
 import com.example.sayarati.service.PhoneGuardService
+import com.example.sayarati.service.VoiceEngine
 import com.example.sayarati.ui.components.ActionTile
 import com.example.sayarati.ui.components.AddStopSheetContent
 import com.example.sayarati.ui.components.BackGuide
@@ -136,6 +143,7 @@ import com.example.sayarati.ui.components.HudShortcutCatalog
 import com.example.sayarati.ui.components.IdentifyBubbleCard
 import com.example.sayarati.ui.components.LocalHudDark
 import com.example.sayarati.ui.components.LocalMapDark
+import com.example.sayarati.ui.components.LongDriveRestBanner
 import com.example.sayarati.ui.components.ActiveHazardAlertBanner
 import androidx.activity.compose.BackHandler
 import com.example.sayarati.ui.components.MapSearchBottomDeck
@@ -150,6 +158,9 @@ import com.example.sayarati.ui.components.SayNavItem
 import com.example.sayarati.ui.components.SelectedHazardPopupCard
 import com.example.sayarati.ui.components.ShortcutPickerSheetContent
 import com.example.sayarati.ui.components.SideBtn
+import com.example.sayarati.ui.components.SmartAdvisorCarCard
+import com.example.sayarati.ui.components.SmartAdvisorFloatingButton
+import com.example.sayarati.ui.components.SmartAdvisorSheetContent
 import com.example.sayarati.ui.components.SpeedBadge
 import com.example.sayarati.ui.components.StatusChip
 import com.example.sayarati.ui.components.StatusLine
@@ -164,11 +175,13 @@ import com.example.sayarati.ui.sheets.AppUpdateMonitor
 import com.example.sayarati.ui.sheets.AppUpdateSheetContent
 import com.example.sayarati.ui.sheets.ConvoySheetContent
 import com.example.sayarati.ui.sheets.DesertGuideSheetContent
+import com.example.sayarati.ui.sheets.DesertSosSheetContent
 import com.example.sayarati.ui.sheets.GnssSheetContent
 import com.example.sayarati.ui.sheets.GpsSourceDialog
 import com.example.sayarati.ui.sheets.LayersSheetContent
 import com.example.sayarati.ui.sheets.LookSheetContent
 import com.example.sayarati.ui.sheets.MeshSecuritySheetContent
+import com.example.sayarati.ui.sheets.MultiStopPlannerSheetContent
 import com.example.sayarati.ui.sheets.OfflinePickerSheetContent
 import com.example.sayarati.ui.sheets.PinsListSheetContent
 import com.example.sayarati.ui.sheets.PlaceSheetContent
@@ -178,6 +191,7 @@ import com.example.sayarati.ui.sheets.SearchSheetContent
 import com.example.sayarati.ui.sheets.SpeedLimitDialog
 import com.example.sayarati.ui.sheets.TabsSheetContent
 import com.example.sayarati.ui.sheets.TripHistorySheetContent
+import com.example.sayarati.ui.sheets.TripSummaryDialog
 import com.example.sayarati.ui.sheets.VoiceAlertsSheetContent
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBg
@@ -189,7 +203,7 @@ import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import java.util.Locale
 
 private enum class ActiveSheet {
-    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP, HAZARDS
+    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP, HAZARDS, AI_ADVISOR, TRIP_PLANNER, DESERT_SOS
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -236,9 +250,15 @@ fun MainMapScreen(
     val recommendedPlaces by vm.recommendedPlaces.collectAsState()
     val selectedPlaceReviews by vm.selectedPlaceReviews.collectAsState()
     val reviewsLoading by vm.reviewsLoading.collectAsState()
+    val advisorState by vm.advisor.collectAsState()
+    val longDriveMinutes by vm.longDriveMinutes.collectAsState()
 
     val mapVoiceSearch = rememberVoiceSearchController(
         onResult = { spoken -> vm.searchTextOnMap(spoken) },
+        onError = { msg -> vm.emitToast(msg) }
+    )
+    val advisorVoiceCtrl = rememberVoiceSearchController(
+        onResult = { spoken -> vm.askSmartAdvisor(spoken, speakReply = true, showFloatingCard = true) },
         onError = { msg -> vm.emitToast(msg) }
     )
 
@@ -248,6 +268,8 @@ fun MainMapScreen(
     }
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
     var desertGuideTarget by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
+    var advisorInitialTab by remember { mutableStateOf(0) }
+    var summaryTrip by remember { mutableStateOf<TripRecord?>(null) }
     var statusExpanded by remember { mutableStateOf(false) }
     var hazardBarOpen by remember { mutableStateOf(false) }
     var hudEditMode by remember { mutableStateOf(false) }
@@ -403,8 +425,38 @@ fun MainMapScreen(
         }
     }
 
+    fun executeAdvisorAction(actionType: AdvisorActionType, query: String) {
+        vm.dismissAdvisorCarCard()
+        when (actionType) {
+            AdvisorActionType.SEARCH_PLACE, AdvisorActionType.SEARCH_NEARBY_CATEGORY -> {
+                sheet = ActiveSheet.NONE
+                val q = query.trim()
+                val matchedCat = kNearbyCats.firstOrNull { c ->
+                    q.contains(c.label, ignoreCase = true) || c.label.contains(q, ignoreCase = true)
+                }
+                if (matchedCat != null) {
+                    if (nav.active) vm.searchAlongRoute(matchedCat) else vm.searchNearbyOnMap(matchedCat)
+                } else if (q.isNotBlank()) {
+                    vm.searchTextOnMap(q)
+                }
+            }
+            AdvisorActionType.OPEN_KASHTA -> openDesertGuideAtCurrent()
+            AdvisorActionType.OPEN_SOS -> sheet = ActiveSheet.DESERT_SOS
+            AdvisorActionType.OPEN_PLANNER -> sheet = ActiveSheet.TRIP_PLANNER
+            AdvisorActionType.OPEN_OFFLINE_MAPS -> sheet = ActiveSheet.OFFLINE
+            AdvisorActionType.OPEN_CONVOY -> sheet = ActiveSheet.CONVOY
+            AdvisorActionType.NONE -> Unit
+        }
+    }
+
     fun triggerCustomShortcut(id: String) {
         when (id) {
+            "ai_advisor" -> {
+                advisorInitialTab = 0
+                sheet = ActiveSheet.AI_ADVISOR
+            }
+            "trip_planner" -> sheet = ActiveSheet.TRIP_PLANNER
+            "desert_sos" -> sheet = ActiveSheet.DESERT_SOS
             "save_pin" -> openPinAtCurrent()
             "road_hazards" -> sheet = ActiveSheet.HAZARDS
             "pins" -> sheet = ActiveSheet.PINS
@@ -855,6 +907,37 @@ fun MainMapScreen(
             }
             }
 
+            // 3E-3. Draggable Floating Smart AI Advisor Button — tap for instant voice, chip for full hub
+            if (!searchFocus) {
+                val aiPos = anchorFor("ai_advisor")
+                DraggableHudSlot(
+                    slotKey = "ai_advisor",
+                    xFrac = aiPos.xFrac,
+                    yFrac = aiPos.yFrac,
+                    scale = if (navFocus) aiPos.scale * 0.86f else aiPos.scale,
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
+                    editMode = hudEditMode,
+                    selected = selectedHudKey == "ai_advisor",
+                    onSelect = { selectSlot("ai_advisor") },
+                    onDirectCustomize = { directCustomizeSlot("ai_advisor") },
+                    onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "ai_advisor", x, y) },
+                    onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "ai_advisor", s) }
+                ) {
+                    SmartAdvisorFloatingButton(
+                        loading = advisorState.loading,
+                        listening = advisorVoiceCtrl.isListening(),
+                        compact = isCompact || navFocus,
+                        editMode = hudEditMode,
+                        onVoiceTap = { advisorVoiceCtrl.start() },
+                        onOpenFullAdvisor = {
+                            advisorInitialTab = 0
+                            sheet = ActiveSheet.AI_ADVISOR
+                        }
+                    )
+                }
+            }
+
             // 3F. Bottom Navigation Bar — auto-hides during Search & Navigation so the map and road ahead stay clear!
             if (hudEditMode || (!searchFocus && !navFocus)) {
                 val bottomPos = anchorFor("bottom_bar")
@@ -912,8 +995,10 @@ fun MainMapScreen(
             }
         }
 
-        // 4. Contextual Floating Cards (300–400m Road Hazard Alert / 1-Tap Hazard Drop Bar / Selected Hazard / Route Preview / Smart Identify)
-        val hasContextualCard = activeHazardWarning != null ||
+        // 4. Contextual Floating Cards (AI Car Card / Long-Drive Rest Reminder / Hazard Alert / Drop Bar / Selected Hazard / Route Preview / Smart Identify)
+        val hasContextualCard = advisorState.floatingCard != null ||
+            longDriveMinutes != null ||
+            activeHazardWarning != null ||
             hazardBarOpen ||
             selectedHazard != null ||
             (nav.previewMode && nav.route != null) ||
@@ -934,6 +1019,30 @@ fun MainMapScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp)
             ) {
+                advisorState.floatingCard?.let { aiReply ->
+                    SmartAdvisorCarCard(
+                        reply = aiReply,
+                        onExecuteAction = { act, q -> executeAdvisorAction(act, q) },
+                        onReplayVoice = { VoiceEngine.say(aiReply.spokenSummary, urgent = true) },
+                        onOpenFullAdvisor = {
+                            vm.dismissAdvisorCarCard()
+                            advisorInitialTab = 0
+                            sheet = ActiveSheet.AI_ADVISOR
+                        },
+                        onDismiss = { vm.dismissAdvisorCarCard() }
+                    )
+                }
+                longDriveMinutes?.let { mins ->
+                    LongDriveRestBanner(
+                        drivingMinutes = mins,
+                        onFindRestStop = {
+                            vm.dismissLongDriveReminder()
+                            val coffee = kNearbyCats.firstOrNull { it.id == "cafe" } ?: kNearbyCats.first()
+                            if (nav.active) vm.searchAlongRoute(coffee) else vm.searchNearbyOnMap(coffee)
+                        },
+                        onDismiss = { vm.dismissLongDriveReminder() }
+                    )
+                }
                 activeHazardWarning?.let { warn ->
                     ActiveHazardAlertBanner(
                         warning = warn,
@@ -1067,6 +1176,10 @@ fun MainMapScreen(
                 recommendedIds = recommendedPlaces,
                 reviews = selectedPlaceReviews,
                 reviewsLoading = reviewsLoading,
+                aiComparison = advisorState.placeComparison,
+                aiCompareLoading = advisorState.compareLoading,
+                onRequestAiCompare = { vm.compareCurrentSearchPlaces() },
+                onClearAiCompare = { vm.clearPlaceComparison() },
                 onSelectIndex = { idx -> vm.selectSearchResult(idx, zoomToPin = true) },
                 onStartNav = { p -> vm.startNavigation(p.lat, p.lng, p.name) },
                 onAddRouteStop = { p -> vm.addStopFromMapSearch(p) },
@@ -1183,6 +1296,11 @@ fun MainMapScreen(
                     backMode = backMode,
                     convoyActive = convoyState.active,
                     convoyCount = convoyState.members.size,
+                    onOpenAdvisor = {
+                        advisorInitialTab = 0
+                        sheet = ActiveSheet.AI_ADVISOR
+                    },
+                    onOpenPlanner = { sheet = ActiveSheet.TRIP_PLANNER },
                     onNewTrip = { vm.startNewTrip(); sheet = ActiveSheet.NONE },
                     onTogglePhoneRecord = { vm.togglePhoneRecording(); sheet = ActiveSheet.NONE },
                     onOpenHistory = { sheet = ActiveSheet.HISTORY },
@@ -1201,6 +1319,10 @@ fun MainMapScreen(
                         sheet = ActiveSheet.NONE
                         vm.previewTrip(trip)
                     },
+                    onOpenSummary = { trip ->
+                        sheet = ActiveSheet.NONE
+                        summaryTrip = trip
+                    },
                     onStartNewTrip = {
                         sheet = ActiveSheet.NONE
                         vm.startNewTrip()
@@ -1209,6 +1331,11 @@ fun MainMapScreen(
                 ActiveSheet.WILD -> WildMenuSheet(
                     isCompact = isCompactScreen,
                     convoyActive = convoyState.active,
+                    onOpenKashtaAdvisor = {
+                        advisorInitialTab = 1
+                        sheet = ActiveSheet.AI_ADVISOR
+                    },
+                    onOpenDesertSos = { sheet = ActiveSheet.DESERT_SOS },
                     onDesertGuide = { openDesertGuideAtCurrent() },
                     onConvoy = { sheet = ActiveSheet.CONVOY },
                     onNearestTower = { vm.findNearestTower(); sheet = ActiveSheet.NONE },
@@ -1423,12 +1550,74 @@ fun MainMapScreen(
                         vm.selectHazard(h)
                     }
                 )
+                ActiveSheet.AI_ADVISOR -> SmartAdvisorSheetContent(
+                    vm = vm,
+                    initialTab = advisorInitialTab,
+                    onExecuteAction = { act, q -> executeAdvisorAction(act, q) },
+                    onOpenOfflineMaps = { sheet = ActiveSheet.OFFLINE },
+                    onOpenDesertSos = { sheet = ActiveSheet.DESERT_SOS },
+                    onOpenConvoy = { sheet = ActiveSheet.CONVOY }
+                )
+                ActiveSheet.TRIP_PLANNER -> MultiStopPlannerSheetContent(
+                    vm = vm,
+                    onStartRoute = { stops ->
+                        sheet = ActiveSheet.NONE
+                        vm.startMultiStopNavigation(stops)
+                    }
+                )
+                ActiveSheet.DESERT_SOS -> {
+                    val sosSnapshot by androidx.compose.runtime.produceState(
+                        initialValue = vm.buildQuickDesertSosSnapshot(),
+                        key1 = nav.active,
+                        key2 = sheet
+                    ) {
+                        value = vm.buildDesertSosSnapshot()
+                    }
+                    DesertSosSheetContent(
+                        snapshot = sosSnapshot,
+                    onSendSms = {
+                        sheet = ActiveSheet.NONE
+                        launchEmergencySms()
+                    },
+                    onShareCard = { card ->
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, card)
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(sendIntent, "مشاركة نداء طوارئ البر")) }
+                            .onFailure { copyText(card, "تم نسخ بطاقة الطوارئ ✅") }
+                    },
+                    onCopyCard = { card -> copyText(card, "تم نسخ بطاقة الطوارئ ✅") },
+                    onActivateBackMode = {
+                        sheet = ActiveSheet.NONE
+                        if (!backMode) vm.toggleBackMode()
+                    },
+                    onFindNearestTower = {
+                        sheet = ActiveSheet.NONE
+                        vm.findNearestTower()
+                    }
+                )
+                }
                 ActiveSheet.NONE -> Unit
             }
         }
     }
 
     // ---- Dialogs ----
+    summaryTrip?.let { trip ->
+        TripSummaryDialog(
+            trip = trip,
+            aiText = if (advisorState.tripSummaryTripId == trip.id) advisorState.tripSummaryText else "",
+            aiLoading = advisorState.tripSummaryLoading && advisorState.tripSummaryTripId == trip.id,
+            onGenerateAiSummary = { vm.analyzeTripWithAi(trip) },
+            onPreviewOnMap = {
+                summaryTrip = null
+                vm.previewTrip(trip)
+            },
+            onDismiss = { summaryTrip = null }
+        )
+    }
+
     pinDraft?.let { (lat, lng, initialName) ->
         SavePinDialog(
             initialName = initialName,
@@ -1810,6 +1999,8 @@ private fun TripMenuSheet(
     backMode: Boolean,
     convoyActive: Boolean,
     convoyCount: Int,
+    onOpenAdvisor: () -> Unit,
+    onOpenPlanner: () -> Unit,
     onNewTrip: () -> Unit,
     onTogglePhoneRecord: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -1823,6 +2014,26 @@ private fun TripMenuSheet(
     hazardsCount: Int
 ) {
     val tiles = buildList {
+        add(
+            MenuTileSpec(
+                Icons.Filled.AutoAwesome,
+                "مستشار سيارتي الذكي",
+                "مساعد صوتي، كشتات، تحليل لمبات الطبلون",
+                active = true,
+                activeColor = SayAccent,
+                onClick = onOpenAdvisor
+            )
+        )
+        add(
+            MenuTileSpec(
+                Icons.Filled.Route,
+                "مخطط عدة محطات",
+                "أضف محطات ورتّبها بأقصر مسار",
+                active = true,
+                activeColor = SayGreen,
+                onClick = onOpenPlanner
+            )
+        )
         add(
             MenuTileSpec(
                 Icons.Filled.Warning,
@@ -1843,7 +2054,7 @@ private fun TripMenuSheet(
                 onClick = onOpenConvoy
             )
         )
-        add(MenuTileSpec(Icons.Filled.History, "سجل الرحلات", "وين راحت ووين جت", activeColor = SayBlue, onClick = onOpenHistory))
+        add(MenuTileSpec(Icons.Filled.History, "سجل الرحلات", "وين راحت + ملخص ومشاركة", activeColor = SayBlue, onClick = onOpenHistory))
         add(MenuTileSpec(Icons.Filled.PlayArrow, "طلعة جديدة", "تصفير وتسجيل مسار", onClick = onNewTrip))
         if (isPhone) {
             add(
@@ -1881,6 +2092,8 @@ private fun TripMenuSheet(
 private fun WildMenuSheet(
     isCompact: Boolean,
     convoyActive: Boolean,
+    onOpenKashtaAdvisor: () -> Unit,
+    onOpenDesertSos: () -> Unit,
     onDesertGuide: () -> Unit,
     onConvoy: () -> Unit,
     onNearestTower: () -> Unit,
@@ -1890,6 +2103,8 @@ private fun WildMenuSheet(
     onLayers: () -> Unit
 ) {
     val tiles = listOf(
+        MenuTileSpec(Icons.Filled.AutoAwesome, "مستشار الكشتات الذكي", "تحليل الطقس والأبراج والغروب", active = true, activeColor = SayAccent, onClick = onOpenKashtaAdvisor),
+        MenuTileSpec(Icons.Filled.Sos, "طوارئ البر SOS", "إحداثيات + SMS + أقرب برج بدون نت", active = true, activeColor = SayRed, onClick = onOpenDesertSos),
         MenuTileSpec(Icons.Filled.WbSunny, "الطقس والقبلة", "رياح، مطر، صلاة، قبلة", active = true, activeColor = SayAccent, onClick = onDesertGuide),
         MenuTileSpec(Icons.Filled.Groups, "القافلة الجماعية", if (convoyActive) "مفعّلة الآن" else "مواقع وتنبيهات الرحلة", active = convoyActive, activeColor = SayGreen, onClick = onConvoy),
         MenuTileSpec(Icons.Filled.CloudDownload, "خرائط بدون نت", "تحميل بر وستلايت مسبقاً", onClick = onOffline),

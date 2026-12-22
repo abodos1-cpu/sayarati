@@ -16,7 +16,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
@@ -26,6 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -45,8 +48,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.sayarati.service.HumanArabicVoiceService
 import com.example.sayarati.service.VoiceEngine
 import com.example.sayarati.ui.theme.SayAccent
+import com.example.sayarati.ui.theme.SayBlue
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayMuted
 import com.example.sayarati.ui.theme.SayTextSecondary
@@ -69,6 +74,12 @@ fun VoiceAlertsSheetContent(
     val activeVoiceLabel by VoiceEngine.activeVoiceLabel.collectAsState()
     val speechRate by VoiceEngine.speechRate.collectAsState()
 
+    val humanAiOn by HumanArabicVoiceService.enabled.collectAsState()
+    val selectedHumanId by HumanArabicVoiceService.selectedPersonaId.collectAsState()
+    val humanStatus by HumanArabicVoiceService.statusNote.collectAsState()
+    val prewarmProgress by HumanArabicVoiceService.prewarmProgress.collectAsState()
+    val cachedCount by HumanArabicVoiceService.cachedCount.collectAsState()
+
     LaunchedEffect(Unit) {
         VoiceEngine.ensureReady()
     }
@@ -86,20 +97,205 @@ fun VoiceAlertsSheetContent(
             Text("التوجيه الصوتي وتنبيهات الطريق", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
         }
         Text(
-            "محرك نطق عربي عالي الوضوح بتشكيل تلقائي وتخفيض صوت المسجل أثناء التوجيه.",
+            "صوت بشري عربي حقيقي وواضح للملاحة مع حفظ العبارات للعمل بدون إنترنت في البر، وتخفيض تلقائي لصوت المسجل.",
             color = SayTextSecondary,
-            fontSize = 13.sp
+            fontSize = 13.sp,
+            lineHeight = 19.sp
         )
 
         VoiceToggleRow(
             title = "تفعيل الصوت والتوجيه العربي",
-            sub = "الصوت الحالي: $activeVoiceLabel",
+            sub = if (humanAiOn) "الوضع النشط: ${HumanArabicVoiceService.currentPersona().title}" else "الصوت المحلي: $activeVoiceLabel",
             checked = masterOn,
             onToggle = { VoiceEngine.toggle() },
             tag = "voice_master_switch"
         )
 
-        // Arabic HD Voice Quality & Picker Card
+        // ---- Featured Card: Natural Human-Like Arabic AI Voice ----
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xFF152235),
+            border = BorderStroke(1.5.dp, if (humanAiOn && masterOn) SayAccent.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.12f)),
+            modifier = Modifier.fillMaxWidth().testTag("human_ai_voice_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = SayAccent, modifier = Modifier.size(22.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "الصوت البشري العربي الذكي",
+                            color = Color.White,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            "نطق بشري طبيعي وواضح جداً بدون نبرة آلية",
+                            color = SayGreen,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Switch(
+                        checked = humanAiOn && masterOn,
+                        enabled = masterOn,
+                        onCheckedChange = { HumanArabicVoiceService.setEnabled(it) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SayAccent),
+                        modifier = Modifier.testTag("human_ai_voice_switch")
+                    )
+                }
+
+                // Status & offline cache pill
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        humanStatus,
+                        color = SayTextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = SayGreen.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            "محفوظ بدون نت: $cachedCount",
+                            color = SayGreen,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                // 4 Curated Human Arabic Personas
+                HumanArabicVoiceService.personas.forEach { persona ->
+                    val isSel = persona.id == selectedHumanId
+                    Surface(
+                        onClick = {
+                            if (!humanAiOn) HumanArabicVoiceService.setEnabled(true)
+                            HumanArabicVoiceService.selectPersona(persona.id, preview = masterOn)
+                        },
+                        shape = RoundedCornerShape(13.dp),
+                        color = if (isSel && humanAiOn) SayAccent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.04f),
+                        border = BorderStroke(
+                            if (isSel && humanAiOn) 1.5.dp else 1.dp,
+                            if (isSel && humanAiOn) SayAccent else Color.White.copy(alpha = 0.10f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .testTag("human_persona_${persona.id.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSel && humanAiOn) Icons.Filled.CheckCircle else Icons.Filled.VolumeUp,
+                                contentDescription = null,
+                                tint = if (isSel && humanAiOn) SayAccent else SayMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    persona.title,
+                                    color = Color.White,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isSel) FontWeight.Black else FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    persona.subtitle,
+                                    color = SayTextSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                "تجربة",
+                                color = if (isSel && humanAiOn) SayAccent else SayBlue,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                // 1-tap Offline Pre-warm for Desert & Highway Navigation
+                val prog = prewarmProgress
+                if (prog != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            "جاري تجهيز عبارات الملاحة للعمل بدون إنترنت (${prog.first}/${prog.second})…",
+                            color = SayAccent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        LinearProgressIndicator(
+                            progress = { if (prog.second > 0) prog.first.toFloat() / prog.second.toFloat() else 0f },
+                            color = SayAccent,
+                            trackColor = Color.White.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth().height(6.dp)
+                        )
+                    }
+                } else {
+                    Surface(
+                        onClick = {
+                            if (!humanAiOn) HumanArabicVoiceService.setEnabled(true)
+                            HumanArabicVoiceService.prewarmCommonNavPhrases()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = SayGreen.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("human_voice_prewarm_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = SayGreen, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "تجهيز 15 عبارة ملاحة بالصوت البشري للعمل بدون نت",
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Offline Fallback Device TTS Picker Card
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = SayTileBg,
@@ -120,11 +316,11 @@ fun VoiceAlertsSheetContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = SayGreen, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = SayBlue, modifier = Modifier.size(20.dp))
                         Text(
-                            "اختيار الصوت العربي الواضح",
+                            "الصوت الاحتياطي المحلي (عند انقطاع النت)",
                             color = Color.White,
-                            fontSize = 14.5.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Black,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -145,21 +341,21 @@ fun VoiceAlertsSheetContent(
 
                 if (voices.isEmpty()) {
                     Text(
-                        "لم يتم العثور على أصوات عربية عالية الدقة مثبّتة على الجهاز بعد. اضغط «إعدادات صوت جوجل العربي» لتنزيل حزمة الصوت العربي الواضح مجاناً.",
+                        "إذا انقطع الإنترنت عن عبارة جديدة لم تُحفظ بعد، يستخدم التطبيق صوت الجهاز. اضغط بالأسفل لتحسين الصوت الاحتياطي.",
                         color = SayTextSecondary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
                     )
                 } else {
-                    voices.take(5).forEach { v ->
+                    voices.take(4).forEach { v ->
                         val isSel = v.name == selectedVoice
                         Surface(
                             onClick = { VoiceEngine.selectVoice(v.name, preview = true) },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSel) SayAccent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.04f),
+                            color = if (isSel) SayBlue.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.04f),
                             border = BorderStroke(
                                 if (isSel) 1.4.dp else 1.dp,
-                                if (isSel) SayAccent else Color.White.copy(alpha = 0.09f)
+                                if (isSel) SayBlue else Color.White.copy(alpha = 0.09f)
                             ),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         ) {
@@ -171,7 +367,7 @@ fun VoiceAlertsSheetContent(
                                 Icon(
                                     imageVector = if (isSel) Icons.Filled.CheckCircle else Icons.Filled.VolumeUp,
                                     contentDescription = null,
-                                    tint = if (isSel) SayAccent else SayMuted,
+                                    tint = if (isSel) SayBlue else SayMuted,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
@@ -195,14 +391,13 @@ fun VoiceAlertsSheetContent(
                     }
                 }
 
-                // Speech clarity / speed slider
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("سرعة النطق العربي", color = SayTextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("سرعة الصوت الاحتياطي", color = SayTextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         Text(
                             "${(speechRate * 100).roundToInt()}%",
                             color = SayAccent,
@@ -240,7 +435,7 @@ fun VoiceAlertsSheetContent(
                         Icon(Icons.Filled.SettingsVoice, contentDescription = null, tint = SayGreen, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "تنزيل / اختيار صوت Google العربي عالي الدقة",
+                            "إعدادات صوت الجهاز الاحتياطي",
                             color = Color.White,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold
@@ -287,7 +482,7 @@ fun VoiceAlertsSheetContent(
             Button(
                 onClick = {
                     VoiceEngine.say(
-                        "التوجيه الصوتي في سيارتي جاهز لرحلتك، بعد ثلاثمئة متر، انعطف يميناً، رافقتك السلامة",
+                        "أهلاً بك في سيارتي، بعد ثلاثمئة متر انعطف يميناً، رافقتك السلامة",
                         urgent = true
                     )
                 },

@@ -628,7 +628,8 @@ object AppPrefs {
             "zoom_controls" to HudAnchor(xFrac = 0.90f, yFrac = 0.50f, scale = 1.0f),
             "side_controls" to HudAnchor(xFrac = 0.10f, yFrac = 0.54f, scale = 1.0f),
             "speed" to HudAnchor(xFrac = 0.15f, yFrac = 0.77f, scale = 1.0f),
-            "hazard_btn" to HudAnchor(xFrac = 0.90f, yFrac = if (phone) 0.74f else 0.72f, scale = 1.0f)
+            "hazard_btn" to HudAnchor(xFrac = 0.90f, yFrac = if (phone) 0.74f else 0.72f, scale = 1.0f),
+            "ai_advisor" to HudAnchor(xFrac = 0.89f, yFrac = if (phone) 0.25f else 0.26f, scale = 1.0f)
         ),
         shortcuts = emptyList()
     )

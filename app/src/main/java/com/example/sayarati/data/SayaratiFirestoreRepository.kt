@@ -4,10 +4,8 @@ import android.content.Context
 import android.util.Log
 import androidx.annotation.Keep
 import com.example.sayarati.R
-import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -221,7 +219,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         )
     )
 
-    private val auth = Firebase.auth
+    private val auth = FirebaseAuth.getInstance()
     private val carDocKnownExists = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun requireUserId(): String {

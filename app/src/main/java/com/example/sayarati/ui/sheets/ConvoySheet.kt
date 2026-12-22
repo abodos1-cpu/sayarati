@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.ExitToApp
@@ -81,6 +82,7 @@ fun ConvoySheetContent(
 ) {
     val context = LocalContext.current
     val st by vm.convoy.collectAsState()
+    val advisor by vm.advisor.collectAsState()
     val myOrigin = vm.currentUserOrigin()
 
     var displayName by remember {
@@ -263,6 +265,41 @@ fun ConvoySheetContent(
                             ) {
                                 Icon(Icons.Filled.Share, contentDescription = "مشاركة الرمز", tint = SayAccent)
                             }
+                        }
+                    }
+                }
+            }
+
+            // 1-Tap AI Convoy Coordinator
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF122334),
+                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { vm.analyzeLiveConvoy() },
+                        enabled = !advisor.convoyLoading,
+                        colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("convoy_ai_analyze_btn")
+                    ) {
+                        if (advisor.convoyLoading) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("المستشار يحلل حالة القافلة…", color = Color.White, fontWeight = FontWeight.Black)
+                        } else {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("تحليل القافلة ونقطة التجمع بالذكاء الاصطناعي", color = Color.White, fontWeight = FontWeight.Black, fontSize = 12.5.sp)
+                        }
+                    }
+                    advisor.convoyAdvice?.let { ca ->
+                        Text(ca.statusHeadline, color = SayGreen, fontSize = 13.5.sp, fontWeight = FontWeight.Black)
+                        Text(ca.regroupAdvice, color = Color.White, fontSize = 12.5.sp, lineHeight = 18.sp)
+                        ca.alerts.forEach { al ->
+                            Text("⚠️ $al", color = SayAccent, fontSize = 12.sp)
                         }
                     }
                 }

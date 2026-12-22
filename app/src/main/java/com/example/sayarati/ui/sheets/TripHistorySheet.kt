@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
@@ -35,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,6 +70,7 @@ import java.util.Locale
 fun TripHistorySheetContent(
     vm: SayaratiViewModel,
     onPreviewTrip: (TripRecord) -> Unit,
+    onOpenSummary: (TripRecord) -> Unit = {},
     onStartNewTrip: () -> Unit
 ) {
     val allTrips by vm.trips.collectAsState()
@@ -244,7 +247,11 @@ fun TripHistorySheetContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filteredTrips, key = { it.id }) { trip ->
-                    TripRecordCard(trip = trip, onClick = { onPreviewTrip(trip) })
+                    TripRecordCard(
+                        trip = trip,
+                        onClick = { onPreviewTrip(trip) },
+                        onSummary = { onOpenSummary(trip) }
+                    )
                 }
             }
         }
@@ -285,7 +292,8 @@ private fun HistoryStatCard(
 @Composable
 private fun TripRecordCard(
     trip: TripRecord,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onSummary: () -> Unit
 ) {
     val dateLabel = remember(trip.startMs, trip.endMs) { formatTripHeader(trip.startMs, trip.endMs) }
     val durLabel = remember(trip.durationMinutes) {
@@ -376,11 +384,34 @@ private fun TripRecordCard(
                         }
                     }
                 }
-                Text(
-                    "اضغط لعرض المسار كاملاً على الخريطة (${trip.pts.size} نقطة)",
-                    color = SayMuted,
-                    fontSize = 11.sp
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "اضغط لعرض المسار (${trip.pts.size} نقطة)",
+                        color = SayMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        onClick = onSummary,
+                        shape = RoundedCornerShape(999.dp),
+                        color = SayAccent.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.55f)),
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("trip_summary_btn_${trip.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = "ملخص الرحلة الذكي", tint = SayAccent, modifier = Modifier.size(13.dp))
+                            Text("ملخص ومشاركة", color = SayAccent, fontSize = 11.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
             }
         }
     }
