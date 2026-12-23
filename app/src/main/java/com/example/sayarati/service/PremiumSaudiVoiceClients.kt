@@ -56,6 +56,33 @@ object PremiumSaudiVoiceClients {
     fun hasElevenLabsKey(): Boolean = Keys.isSet(Keys.elevenLabs)
     fun hasLahajatiKey(): Boolean = Keys.isSet(Keys.lahajati)
 
+    /** Verifies real audio file headers (MP3 ID3/MPEG, WAV RIFF, OGG, FLAC, M4A/MP4 ftyp). */
+    fun isValidAudioBytes(bytes: ByteArray): Boolean {
+        if (bytes.size < 256) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+        // ID3 MP3 tag ("ID3")
+        if (b0 == 'I'.code && b1 == 'D'.code && b2 == '3'.code) return true
+        // Raw MPEG audio frame sync (0xFF 0xE0..0xFF)
+        if (b0 == 0xFF && (b1 and 0xE0) == 0xE0) return true
+        // RIFF WAVE ("RIFF")
+        if (b0 == 'R'.code && b1 == 'I'.code && b2 == 'F'.code && b3 == 'F'.code) return true
+        // Ogg ("OggS")
+        if (b0 == 'O'.code && b1 == 'g'.code && b2 == 'g'.code && b3 == 'S'.code) return true
+        // FLAC ("fLaC")
+        if (b0 == 'f'.code && b1 == 'L'.code && b2 == 'a'.code && b3 == 'C'.code) return true
+        // MP4 / M4A ("....ftyp")
+        if (bytes.size >= 8 &&
+            bytes[4] == 'f'.code.toByte() &&
+            bytes[5] == 't'.code.toByte() &&
+            bytes[6] == 'y'.code.toByte() &&
+            bytes[7] == 'p'.code.toByte()
+        ) return true
+        return false
+    }
+
     /**
      * Synthesizes studio-grade human Arabic/Saudi speech via ElevenLabs `eleven_multilingual_v2`.
      */
@@ -99,7 +126,7 @@ object PremiumSaudiVoiceClients {
                     return@withContext null
                 }
                 val bytes = resp.body?.bytes()
-                if (bytes == null || !FreeArabicHumanVoiceClient.isValidAudioBytes(bytes)) {
+                if (bytes == null || !isValidAudioBytes(bytes)) {
                     lastElevenLabsError = "ElevenLabs invalid audio"
                     return@withContext null
                 }
@@ -168,7 +195,7 @@ object PremiumSaudiVoiceClients {
                     rawBytes
                 }
 
-                if (audioBytes == null || !FreeArabicHumanVoiceClient.isValidAudioBytes(audioBytes)) {
+                if (audioBytes == null || !isValidAudioBytes(audioBytes)) {
                     lastLahajatiError = "Lahajati invalid audio"
                     return@withContext null
                 }

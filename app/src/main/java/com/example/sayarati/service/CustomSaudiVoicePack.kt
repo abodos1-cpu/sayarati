@@ -5,18 +5,33 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 private const val CUSTOM_PACK_TAG = "CustomSaudiVoicePack"
+private const val MAX_ZIP_ENTRY_BYTES = 12 * 1024 * 1024 // 12 MB safety cap per clip
 
 /**
  * Curated Waze-style Saudi colloquial voice cue slots.
- * Users can record their own voice (or a friend's Saudi voice) OR import ready MP3/M4A/WAV clips
- * for any cue — played instantaneously 100% offline with ZERO servers and ZERO robotic TTS.
+ * Users can record their own voice, import individual MP3/M4A/WAV/OGG clips,
+ * import a whole ZIP voice pack in 1 tap, download a ZIP pack from a direct HTTPS link,
+ * or export/share their pack to another car head-unit — played 100% offline in 0ms with ZERO robotic TTS.
  */
 enum class VoiceCueSlot(
     val id: String,
@@ -42,6 +57,48 @@ enum class VoiceCueSlot(
     companion object {
         fun fromCategory(cat: SaudiHumorCategory?): VoiceCueSlot? =
             cat?.let { c -> entries.firstOrNull { it.category == c } }
+
+        /**
+         * Matches any audio filename inside a ZIP pack (Sayarati names, Waze names, OsmAnd names, or Arabic names)
+         * to its corresponding [VoiceCueSlot].
+         */
+        fun matchFilename(rawName: String): VoiceCueSlot? {
+            val base = rawName.substringAfterLast('/').substringAfterLast('\\')
+                .substringBeforeLast('.')
+                .trim()
+                .lowercase(Locale.ROOT)
+                .replace('-', '_')
+                .replace(' ', '_')
+            if (base.isBlank()) return null
+
+            // 1. Exact slot ID match
+            entries.firstOrNull { it.id == base }?.let { return it }
+
+            // 2. Smart Waze / OsmAnd / Arabic keyword matching
+            return when {
+                base.contains("nav_start") || base.contains("start") || base.contains("let_us_go") ||
+                    base.contains("بداية") || base.contains("توكلنا") -> NAV_START
+                base.contains("uturn") || base.contains("u_turn") || base.contains("make_uturn") ||
+                    base.contains("فوق_تحت") || base.contains("يوتيرن") -> UTURN
+                base.contains("roundabout") || base.contains("rotary") || base.contains("دوار") -> ROUNDABOUT
+                base.contains("right") || base.contains("يمين") -> TURN_RIGHT
+                base.contains("left") || base.contains("يسار") -> TURN_LEFT
+                base.contains("straight") || base.contains("go_ahead") || base.contains("continue") ||
+                    base.contains("سيده") || base.contains("سيدة") || base.contains("الأمام") -> STRAIGHT
+                base.contains("reroute") || base.contains("recalc") || base.contains("اعادة") || base.contains("إعادة") -> REROUTE
+                base.contains("saher") || base.contains("radar") || base.contains("speed_cam") || base.contains("camera") ||
+                    base.contains("ساهر") || base.contains("رادار") -> SAHER
+                base.contains("bump") || base.contains("مطب") -> BUMP
+                base.contains("pothole") || base.contains("حفر") -> POTHOLE
+                base.contains("speeding") || base.contains("over_speed") || base.contains("speed_limit") ||
+                    base.contains("سرع") -> SPEEDING
+                base.contains("traffic") || base.contains("signal") || base.contains("jam") ||
+                    base.contains("زحم") || base.contains("اشارة") || base.contains("إشارة") -> TRAFFIC
+                base.contains("arriv") || base.contains("destination") || base.contains("وصل") -> ARRIVAL
+                base.contains("off_trail") || base.contains("offroute") || base.contains("البر") || base.contains("انحراف") -> OFF_TRAIL
+                else -> null
+            }
+        }
     }
 }
 
@@ -55,6 +112,15 @@ object CustomSaudiVoicePack {
 
     private val _activeRecordingSlotId = MutableStateFlow<String?>(null)
     val activeRecordingSlotId: StateFlow<String?> = _activeRecordingSlotId.asStateFlow()
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -149,15 +215,11 @@ object CustomSaudiVoicePack {
         val dest = clipFileFor(slot) ?: return false
         val tmp = File(dest.parentFile, "${slot.id}.import.tmp")
         return try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tmp).use { output ->
-                    input.copyTo(output)
-                }
-            } ?: return false
-            if (tmp.length() < 512L) {
-                tmp.delete()
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return false
+            if (bytes.size < 512 || !PremiumSaudiVoiceClients.isValidAudioBytes(bytes)) {
                 return false
             }
+            FileOutputStream(tmp).use { it.write(bytes) }
             if (dest.exists()) dest.delete()
             tmp.renameTo(dest)
             refreshRecordedSlots()
@@ -167,6 +229,160 @@ object CustomSaudiVoicePack {
             runCatching { tmp.delete() }
             false
         }
+    }
+
+    /**
+     * Imports a full `.zip` voice pack in 1 tap (matching Sayarati, Waze, OsmAnd, or Arabic filenames).
+     * Validates real audio headers on every entry so invalid/HTML files are rejected.
+     */
+    fun importVoicePackZip(context: Context, uri: Uri): Pair<Int, String> {
+        appContext = context.applicationContext
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                importZipStream(stream)
+            } ?: (0 to "تعذّر فتح ملف ZIP المختار")
+        } catch (e: Exception) {
+            Log.e(CUSTOM_PACK_TAG, "Failed to import ZIP pack", e)
+            0 to "تعذّر قراءة ملف ZIP: ${e.message?.take(40) ?: "ملف غير صالح"}"
+        }
+    }
+
+    internal fun importZipStream(input: InputStream): Pair<Int, String> {
+        var imported = 0
+        val matchedNames = mutableListOf<String>()
+        ZipInputStream(input).use { zis ->
+            var entry: ZipEntry? = zis.nextEntry
+            while (entry != null) {
+                val name = entry.name
+                if (!entry.isDirectory && !name.contains("..")) {
+                    val lower = name.lowercase(Locale.ROOT)
+                    val isAudioExt = lower.endsWith(".mp3") || lower.endsWith(".m4a") ||
+                        lower.endsWith(".ogg") || lower.endsWith(".wav") || lower.endsWith(".aac") ||
+                        lower.endsWith(".flac")
+                    val slot = if (isAudioExt) VoiceCueSlot.matchFilename(name) else null
+                    if (slot != null) {
+                        val bytes = readBoundedBytes(zis, MAX_ZIP_ENTRY_BYTES)
+                        if (bytes != null && bytes.size >= 512 && PremiumSaudiVoiceClients.isValidAudioBytes(bytes)) {
+                            val dest = clipFileFor(slot)
+                            if (dest != null) {
+                                val tmp = File(dest.parentFile, "${slot.id}.zip.tmp")
+                                FileOutputStream(tmp).use { it.write(bytes) }
+                                if (dest.exists()) dest.delete()
+                                tmp.renameTo(dest)
+                                imported++
+                                matchedNames.add(slot.title)
+                            }
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        refreshRecordedSlots()
+        return if (imported > 0) {
+            imported to "✅ تم استيراد $imported عبارة صوتية بنجاح وتعمل الآن بدون نت!"
+        } else {
+            0 to "⚠️ لم يتم العثور على ملفات صوت مطابقة داخل الـ ZIP (سمّ الملفات مثل turn_right.mp3 أو يمين.mp3)"
+        }
+    }
+
+    /**
+     * Exports all currently recorded/imported Saudi clips into a portable `.zip` archive
+     * (plus a helper script guide) for transferring to a car head-unit or sharing with convoy friends.
+     */
+    fun exportVoicePackZip(context: Context, destUri: Uri): Int {
+        appContext = context.applicationContext
+        var count = 0
+        return try {
+            context.contentResolver.openOutputStream(destUri)?.use { out ->
+                ZipOutputStream(out).use { zos ->
+                    // Include a readable guide file inside the ZIP
+                    zos.putNextEntry(ZipEntry("README_SAUDI_SCRIPTS.txt"))
+                    zos.write(buildCopyableScriptsText().toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+
+                    for (slot in VoiceCueSlot.entries) {
+                        val f = clipFileFor(slot) ?: continue
+                        if (!f.exists() || f.length() <= 512L) continue
+                        zos.putNextEntry(ZipEntry("${slot.id}.m4a"))
+                        FileInputStream(f).use { it.copyTo(zos) }
+                        zos.closeEntry()
+                        count++
+                    }
+                }
+            }
+            count
+        } catch (e: Exception) {
+            Log.e(CUSTOM_PACK_TAG, "Failed to export ZIP pack", e)
+            0
+        }
+    }
+
+    /**
+     * Normalizes direct cloud share links (e.g., Google Drive `file/d/{id}/view` -> direct download URL).
+     */
+    internal fun normalizeDirectZipUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val gdriveMatch = Regex("drive\\.google\\.com/file/d/([A-Za-z0-9_-]+)").find(trimmed)
+        if (gdriveMatch != null) {
+            val fileId = gdriveMatch.groupValues[1]
+            return "https://drive.google.com/uc?export=download&id=$fileId"
+        }
+        return trimmed
+    }
+
+    /**
+     * Downloads a `.zip` voice pack over HTTPS from a user-provided direct link and installs all valid clips offline.
+     */
+    suspend fun downloadVoicePackFromUrl(context: Context, rawUrl: String): Pair<Int, String> = withContext(Dispatchers.IO) {
+        appContext = context.applicationContext
+        val url = normalizeDirectZipUrl(rawUrl)
+        if (!url.startsWith("https://")) {
+            return@withContext 0 to "⚠️ يرجى إدخال رابط HTTPS مباشر لملف ZIP"
+        }
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Sayarati-Android/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext 0 to "⚠️ تعذّر التحميل من الرابط (HTTP ${resp.code})"
+                }
+                val stream = resp.body?.byteStream() ?: return@withContext 0 to "⚠️ الرابط فارغ"
+                importZipStream(stream)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(CUSTOM_PACK_TAG, "URL ZIP download failed: ${e.message}")
+            0 to "⚠️ تعذّر تحميل الحزمة من الرابط: ${e.message?.take(36) ?: "خطأ شبكة"}"
+        }
+    }
+
+    /** Formats all 14 Saudi colloquial scripts with their exact filenames for 1-tap clipboard copy. */
+    fun buildCopyableScriptsText(): String = buildString {
+        appendLine("قائمة عبارات سيارتي باللهجة السعودية العامية (سمّ ملفات MP3 بنفس الأسماء وضعها في ملف ZIP):")
+        appendLine()
+        VoiceCueSlot.entries.forEachIndexed { idx, slot ->
+            appendLine("${idx + 1}) ${slot.id}.mp3 — (${slot.title}):")
+            appendLine("   ${slot.saudiScript}")
+        }
+    }
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray? {
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            baos.write(buf, 0, read)
+        }
+        return baos.toByteArray()
     }
 
     fun deleteClip(slot: VoiceCueSlot) {

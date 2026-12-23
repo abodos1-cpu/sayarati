@@ -1,6 +1,9 @@
 package com.example.sayarati.ui.sheets
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,12 +28,16 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,7 +57,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -63,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.sayarati.data.Keys
+import com.example.sayarati.service.BundledArabicVoicePack
 import com.example.sayarati.service.CustomSaudiVoicePack
 import com.example.sayarati.service.HumanArabicVoiceService
 import com.example.sayarati.service.PremiumSaudiVoiceClients
@@ -100,9 +110,13 @@ fun VoiceAlertsSheetContent(
     val recordedIds by CustomSaudiVoicePack.recordedIds.collectAsState()
     val activeRecordingId by CustomSaudiVoicePack.activeRecordingSlotId.collectAsState()
 
-    // 0 = Cloud & API Keys (ElevenLabs / Lahajati / Smart Auto), 1 = Waze-style Studio (Record / Import Offline)
+    // 0 = Cloud Human Voice (Gemini / ElevenLabs / Lahajati), 1 = Waze-style Offline Voice Pack Studio (ZIP / Record / URL)
     var activeTab by remember { mutableIntStateOf(0) }
     var studioMessage by remember { mutableStateOf<String?>(null) }
+    var showUrlDownloadBox by remember { mutableStateOf(false) }
+    var zipDownloadUrl by remember { mutableStateOf("") }
+    var zipDownloading by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
     // API key fields for ElevenLabs & Lahajati (entered optionally by user — never hardcoded)
     var elevenKey by remember { mutableStateOf(Keys.elevenLabs) }
@@ -141,7 +155,31 @@ fun VoiceAlertsSheetContent(
             studioMessage = if (ok) {
                 "✅ تم استيراد الصوت السعودي لعبارة «${slot.title}» ويعمل الآن بدون نت!"
             } else {
-                "⚠️ تعذّر قراءة ملف الصوت المختار"
+                "⚠️ الملف المختار ليس ملف صوت صالح (MP3 / M4A / WAV / OGG)"
+            }
+        }
+    }
+
+    val importZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val (_, msg) = CustomSaudiVoicePack.importVoicePackZip(context, uri)
+                studioMessage = msg
+            }
+        }
+    }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            val exported = CustomSaudiVoicePack.exportVoicePackZip(context, uri)
+            studioMessage = if (exported > 0) {
+                "✅ تم تصدير حزمتك ($exported عبارة) كملف ZIP جاهز للمشاركة أو النقل لشاشة السيارة!"
+            } else {
+                "⚠️ سجّل أو استورد عبارة واحدة على الأقل قبل التصدير"
             }
         }
     }
@@ -233,9 +271,9 @@ fun VoiceAlertsSheetContent(
                     Icon(Icons.Filled.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "سجّل / استورد (${recordedIds.size}/${VoiceCueSlot.entries.size})",
+                        "حزمة ZIP / تسجيل (${recordedIds.size}/${VoiceCueSlot.entries.size})",
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
@@ -244,7 +282,7 @@ fun VoiceAlertsSheetContent(
         }
 
         if (activeTab == 1) {
-            // ---- TAB 2: Waze-Style 100% Offline Saudi Voice Studio (Record or Import MP3/M4A) ----
+            // ---- TAB 2: Waze-Style 100% Offline Saudi Voice Pack Studio (ZIP / URL / Record / MP3) ----
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = Color(0xFF142420),
@@ -256,17 +294,158 @@ fun VoiceAlertsSheetContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "استوديو الصوت السعودي (مثل Waze — بدون نت ومدى الحياة)",
+                        "حزمة الصوت السعودية (مثل Waze — بدون نت وصفر صوت آلي)",
                         color = Color.White,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Black
                     )
                     Text(
-                        "سجّل العبارات بصوتك أو صوت أحد أصدقائك، أو استورد ملفات MP3 جاهزة باللهجة السعودية. أي عبارة مسجّلة تشتغل فوراً بدون إنترنت ومستحيل تتحول لصوت آلي!",
+                        "استورد حزمة ZIP دفعة واحدة، أو حمّلها من رابط مباشر، أو سجّل العبارات بصوتك/صوت ربعك. تعمل فوراً بدون نت وبسرعة 0 مللي ثانية!",
                         color = SayTextSecondary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
                     )
+
+                    // Row 1: 1-Tap Import ZIP + Export ZIP
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            onClick = {
+                                importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = SayGreen,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("import_voice_zip_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Filled.FolderZip, contentDescription = "استيراد حزمة ZIP", tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("استيراد ZIP", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                exportZipLauncher.launch("sayarati_saudi_voice_pack.zip")
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = SayBlue.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, SayBlue.copy(alpha = 0.7f)),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_voice_zip_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = "تصدير الحزمة ZIP", tint = SayBlue, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("تصدير ZIP", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    // Row 2: Download from Direct URL + Copy Saudi Scripts List
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            onClick = { showUrlDownloadBox = !showUrlDownloadBox },
+                            shape = RoundedCornerShape(12.dp),
+                            color = SayAccent.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f)),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("toggle_zip_url_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Filled.Link, contentDescription = "تحميل حزمة من رابط", tint = SayAccent, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("تحميل من رابط", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("sayarati_saudi_scripts", CustomSaudiVoicePack.buildCopyableScriptsText()))
+                                studioMessage = "✅ تم نسخ قائمة الـ 14 عبارة السعودية وأسماء ملفاتها — الصقها في لهجتي أو ElevenLabs!"
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("copy_saudi_scripts_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ قائمة العبارات", tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("نسخ العبارات", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    if (showUrlDownloadBox) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF0E1B18),
+                            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "الصق رابط ملف ZIP مباشر (Google Drive أو GitHub أو OsmAnd):",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                OutlinedTextField(
+                                    value = zipDownloadUrl,
+                                    onValueChange = { zipDownloadUrl = it },
+                                    singleLine = true,
+                                    placeholder = { Text("https://.../saudi_voice.zip", color = SayMuted, fontSize = 12.sp) },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
+                                        focusedBorderColor = SayAccent,
+                                        unfocusedBorderColor = Color.White.copy(alpha = 0.22f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().testTag("zip_url_input")
+                                )
+                                Button(
+                                    onClick = {
+                                        if (!zipDownloading && zipDownloadUrl.isNotBlank()) {
+                                            zipDownloading = true
+                                            studioMessage = "⏳ جاري تحميل وفك حزمة الصوت من الرابط…"
+                                            coroutineScope.launch {
+                                                val (_, msg) = CustomSaudiVoicePack.downloadVoicePackFromUrl(context, zipDownloadUrl)
+                                                studioMessage = msg
+                                                zipDownloading = false
+                                                showUrlDownloadBox = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !zipDownloading && zipDownloadUrl.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("download_zip_url_confirm_btn")
+                                ) {
+                                    Text(
+                                        if (zipDownloading) "جاري التحميل…" else "تحميل وتثبيت الحزمة الآن",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     studioMessage?.let { msg ->
                         Surface(
@@ -433,9 +612,16 @@ fun VoiceAlertsSheetContent(
                                 fontWeight = FontWeight.Black
                             )
                             Text(
-                                if (PremiumSaudiVoiceClients.hasElevenLabsKey()) "✅ مربوط مع ElevenLabs (صوت بشري سعودي حقيقي)"
-                                else if (PremiumSaudiVoiceClients.hasLahajatiKey()) "✅ مربوط مع لهجتي (سعودي نجدي أصيل)"
-                                else "لأفضل صوت بشري 100%: أضف مفتاح ElevenLabs المجاني أو سجّل في الاستوديو",
+                                when {
+                                    selectedSource == SaudiVoiceSource.BUNDLED_OFFLINE ->
+                                        "✅ مدمج وجاهز (${BundledArabicVoicePack.CLIP_COUNT} مقطع صوتي بشري بدون نت 100%)"
+                                    PremiumSaudiVoiceClients.hasElevenLabsKey() ->
+                                        "✅ مربوط مع ElevenLabs (صوت بشري سعودي حقيقي)"
+                                    PremiumSaudiVoiceClients.hasLahajatiKey() ->
+                                        "✅ مربوط مع لهجتي (سعودي نجدي أصيل)"
+                                    else ->
+                                        "✅ الحزمة البشرية المدمجة (${BundledArabicVoicePack.CLIP_COUNT} مقطع) تعمل بدون نت"
+                                },
                                 color = SayGreen,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -619,7 +805,11 @@ fun VoiceAlertsSheetContent(
                             color = SayGreen.copy(alpha = 0.16f)
                         ) {
                             Text(
-                                "محفوظ: $cachedCount / $totalCommon",
+                                if (selectedSource == SaudiVoiceSource.BUNDLED_OFFLINE) {
+                                    "مدمج: ${BundledArabicVoicePack.CLIP_COUNT} مقطع"
+                                } else {
+                                    "محفوظ: $cachedCount / $totalCommon"
+                                },
                                 color = SayGreen,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -702,35 +892,55 @@ fun VoiceAlertsSheetContent(
                             )
                         }
                     } else {
-                        Surface(
-                            onClick = { HumanArabicVoiceService.prewarmCommonNavPhrases(forceRedownload = false) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = SayGreen.copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("human_voice_prewarm_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                onClick = { HumanArabicVoiceService.prewarmCommonNavPhrases(forceRedownload = false) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = SayGreen.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("human_voice_prewarm_btn")
                             ) {
-                                Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = SayGreen, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    if (cachedCount >= totalCommon) {
-                                        "✅ تم تحميل جميع عبارات اللهجة السعودية ($cachedCount بدون نت)"
-                                    } else {
-                                        "تحميل اللهجة السعودية ($totalCommon عبارة للعمل بدون نت)"
-                                    },
-                                    color = Color.White,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = SayGreen, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (cachedCount >= totalCommon) {
+                                            "✅ محمّل بالكامل ($cachedCount)"
+                                        } else {
+                                            "تحميل العبارات البشرية ($totalCommon)"
+                                        },
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (cachedCount > 0) {
+                                Surface(
+                                    onClick = { HumanArabicVoiceService.clearSavedCloudClips() },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = SayRed.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, SayRed.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clear_cloud_voice_cache_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Filled.Delete, contentDescription = "مسح الكاش الصوتي", tint = SayRed, modifier = Modifier.size(18.dp))
+                                    }
+                                }
                             }
                         }
                     }

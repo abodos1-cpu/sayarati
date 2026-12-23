@@ -382,48 +382,23 @@ class SayaratiAuditRobolectricTest {
         assertTrue("Expected Saudi 'كمّل سيده' in: $straight", straight.contains("كمّل سيده"))
 
         // 3. Gradio 5 /gradio_api/info self-discovery & SSE audio URL extraction
-        val mockGradioInfo = """
-            {
-              "named_endpoints": {
-                "/generate_tts": {
-                  "parameters": [
-                    {"parameter_name": "text", "component": "Textbox", "label": "Text", "python_type": "str"},
-                    {"parameter_name": "audio_prompt", "component": "Audio", "label": "Reference Audio", "parameter_default": null},
-                    {"parameter_name": "exaggeration", "component": "Slider", "parameter_default": 0.5}
-                  ],
-                  "returns": [
-                    {"component": "Audio", "label": "Output Audio"}
-                  ]
-                }
-              }
-            }
-        """.trimIndent()
-        val spec = com.example.sayarati.service.NamaaSaudiVoiceClient.resolveEndpointAndPayload(
-            mockGradioInfo,
-            "خذ يمين بعد ميتين متر"
-        )
-        assertEquals("generate_tts", spec.apiName)
-        assertEquals(3, spec.dataPayload.length())
-        assertEquals("خذ يمين بعد ميتين متر", spec.dataPayload.getString(0))
-        assertTrue(spec.dataPayload.isNull(1))
-        assertEquals(0.5, spec.dataPayload.getDouble(2), 0.001)
-
-        val directUrl = com.example.sayarati.service.NamaaSaudiVoiceClient.extractAudioUrlFromSseData(
-            """[{"url":"https://omarelshehy-namaa-saudi-voice.hf.space/gradio_api/file=/tmp/out.wav"}]""",
-            com.example.sayarati.service.NamaaSaudiVoiceClient.DEFAULT_SPACE_URL
+        assertEquals(
+            com.example.sayarati.service.VoiceCueSlot.TURN_RIGHT,
+            com.example.sayarati.service.VoiceCueSlot.matchFilename("pack/turn_right.mp3")
         )
         assertEquals(
-            "https://omarelshehy-namaa-saudi-voice.hf.space/gradio_api/file=/tmp/out.wav",
-            directUrl
-        )
-
-        val relUrl = com.example.sayarati.service.NamaaSaudiVoiceClient.extractAudioUrlFromSseData(
-            """[{"path":"/tmp/saudi_clip.wav"}]""",
-            com.example.sayarati.service.NamaaSaudiVoiceClient.DEFAULT_SPACE_URL
+            com.example.sayarati.service.VoiceCueSlot.BUMP,
+            com.example.sayarati.service.VoiceCueSlot.matchFilename("مطب.mp3")
         )
         assertEquals(
-            "https://omarelshehy-namaa-saudi-voice.hf.space/gradio_api/file=/tmp/saudi_clip.wav",
-            relUrl
+            com.example.sayarati.service.VoiceCueSlot.SAHER,
+            com.example.sayarati.service.VoiceCueSlot.matchFilename("speed_camera.ogg")
+        )
+        assertEquals(
+            "https://drive.google.com/uc?export=download&id=ABC123xyz",
+            com.example.sayarati.service.CustomSaudiVoicePack.normalizeDirectZipUrl(
+                "https://drive.google.com/file/d/ABC123xyz/view?usp=sharing"
+            )
         )
     }
 
@@ -489,32 +464,51 @@ class SayaratiAuditRobolectricTest {
             com.example.sayarati.service.HumanArabicVoiceService.personas.size
         )
 
-        // 6. FreeArabicHumanVoiceClient audio header validation, chunk splitting & source selection
-        val validMp3 = ByteArray(512).apply {
+        // 6. Audio header validation, ZIP voice pack import & human-only source selection
+        val validMp3 = ByteArray(1024).apply {
             this[0] = 'I'.code.toByte()
             this[1] = 'D'.code.toByte()
             this[2] = '3'.code.toByte()
         }
-        val validMpegFrame = ByteArray(512).apply {
+        val validMpegFrame = ByteArray(1024).apply {
             this[0] = 0xFF.toByte()
             this[1] = 0xFB.toByte()
         }
-        val htmlErrorPage = "<html><body>403 Forbidden</body></html>".repeat(15).toByteArray()
-        assertTrue(com.example.sayarati.service.FreeArabicHumanVoiceClient.isValidAudioBytes(validMp3))
-        assertTrue(com.example.sayarati.service.FreeArabicHumanVoiceClient.isValidAudioBytes(validMpegFrame))
-        assertFalse(com.example.sayarati.service.FreeArabicHumanVoiceClient.isValidAudioBytes(htmlErrorPage))
+        val htmlErrorPage = "<html><body>403 Forbidden</body></html>".repeat(20).toByteArray()
+        assertTrue(com.example.sayarati.service.PremiumSaudiVoiceClients.isValidAudioBytes(validMp3))
+        assertTrue(com.example.sayarati.service.PremiumSaudiVoiceClients.isValidAudioBytes(validMpegFrame))
+        assertFalse(com.example.sayarati.service.PremiumSaudiVoiceClients.isValidAudioBytes(htmlErrorPage))
 
-        val longText = "توكلنا على الله، بدأت الملاحة، بعد ميتين متر خذ يمين، درب الغانمين، ".repeat(4)
-        val chunks = com.example.sayarati.service.FreeArabicHumanVoiceClient.splitForShortTts(longText, maxChars = 120)
-        assertTrue("Expected text to split into multiple chunks", chunks.size >= 2)
-        assertTrue(chunks.all { it.length <= 120 })
+        // Build in-memory ZIP with 2 valid audio clips + 1 fake HTML disguised as .mp3 -> only 2 must import!
+        val zipBytes = java.io.ByteArrayOutputStream().apply {
+            java.util.zip.ZipOutputStream(this).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("saudi/turn_right.mp3"))
+                zos.write(validMp3)
+                zos.closeEntry()
+                zos.putNextEntry(java.util.zip.ZipEntry("saudi/مطب.mp3"))
+                zos.write(validMpegFrame)
+                zos.closeEntry()
+                zos.putNextEntry(java.util.zip.ZipEntry("saudi/saher.mp3"))
+                zos.write(htmlErrorPage)
+                zos.closeEntry()
+            }
+        }.toByteArray()
+        com.example.sayarati.service.CustomSaudiVoicePack.deleteAllClips()
+        val (importedCount, _) = com.example.sayarati.service.CustomSaudiVoicePack.importZipStream(
+            java.io.ByteArrayInputStream(zipBytes)
+        )
+        assertEquals(2, importedCount)
+        assertTrue(com.example.sayarati.service.CustomSaudiVoicePack.recordedIds.value.contains("turn_right"))
+        assertTrue(com.example.sayarati.service.CustomSaudiVoicePack.recordedIds.value.contains("bump"))
+        assertFalse(com.example.sayarati.service.CustomSaudiVoicePack.recordedIds.value.contains("saher"))
+        com.example.sayarati.service.CustomSaudiVoicePack.deleteAllClips()
 
         com.example.sayarati.service.HumanArabicVoiceService.setVoiceSource(
-            com.example.sayarati.service.SaudiVoiceSource.POLLY_GULF,
+            com.example.sayarati.service.SaudiVoiceSource.CUSTOM_PACK_ONLY,
             preview = false
         )
         assertEquals(
-            com.example.sayarati.service.SaudiVoiceSource.POLLY_GULF,
+            com.example.sayarati.service.SaudiVoiceSource.CUSTOM_PACK_ONLY,
             com.example.sayarati.service.HumanArabicVoiceService.selectedSource.value
         )
         com.example.sayarati.service.HumanArabicVoiceService.setVoiceSource(
@@ -634,6 +628,69 @@ class SayaratiAuditRobolectricTest {
         assertFalse(ctrl.toggleTeslaMode())
         assertFalse(ctrl.isTeslaMode.value)
         assertFalse(ctrl.is3dMode.value)
+    }
+
+    @Test
+    fun bundledArabicVoicePackTest() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val bundledFiles = app.assets.list(com.example.sayarati.service.BundledArabicVoicePack.ASSET_DIR)?.toList().orEmpty()
+        assertEquals(
+            "All 144 human Arabic .ogg voice clips must be bundled in assets/voice_pack",
+            com.example.sayarati.service.BundledArabicVoicePack.CLIP_COUNT,
+            bundledFiles.size
+        )
+
+        // Default source is BUNDLED_OFFLINE
+        assertEquals(
+            com.example.sayarati.service.SaudiVoiceSource.BUNDLED_OFFLINE,
+            com.example.sayarati.service.SaudiVoiceSource.fromId(null)
+        )
+
+        // Distance + Turn composition
+        assertEquals(
+            listOf("after.ogg", "300.ogg", "meter.ogg", "right.ogg"),
+            com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("يا هلا والله في سيارتي، بعد ثلاثمية متر خذ يمين، درب السلامة")
+        )
+        assertEquals(
+            listOf("after.ogg", "500.ogg", "meter.ogg", "left.ogg"),
+            com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("بعد خمسمية متر، خذ يسار")
+        )
+        assertEquals(
+            listOf("after.ogg", "around_1_kilometer.ogg", "prepare_roundabout.ogg"),
+            com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("بعد كيلو واحد، ادخل الدوار")
+        )
+
+        // Roundabout exit ordinal
+        assertEquals(
+            listOf("roundabout.ogg", "take.ogg", "exit.ogg", "2nd.ogg"),
+            com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("ادخل الدوار وخذ المخرج الثاني")
+        )
+
+        // Road safety alerts
+        assertEquals(
+            listOf("attention.ogg", "speed_camera.ogg"),
+            com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("انتبه، قدامك كاميرا ساهر، هدّ السرعة")
+        )
+        assertEquals(
+            listOf("attention.ogg", "exceed_limit.ogg"),
+            com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("تجاوزت السرعة يا الغالي، هدّ شوي")
+        )
+        assertEquals(
+            listOf("attention.ogg", "traffic_calming.ogg"),
+            com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("انتبه، قدامك مطب")
+        )
+        assertEquals(
+            listOf("route_calculate.ogg"),
+            com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("لحظة، نعيد لك المسار")
+        )
+        assertEquals(
+            listOf("reached_destination.ogg"),
+            com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("الحمد لله على السلامة، وصلنا لوجهتك")
+        )
+        assertEquals(
+            listOf("make_uturn.ogg"),
+            com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("خذ فوق تحت")
+        )
     }
 }
 
