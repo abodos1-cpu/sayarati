@@ -76,11 +76,13 @@ import org.maplibre.android.offline.OfflineRegionStatus
 import org.maplibre.android.offline.OfflineTilePyramidRegionDefinition
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.VectorSource
 
 data class CameraSnapshot(
     val lat: Double = 24.7136,
@@ -238,6 +240,7 @@ class SayMapController {
         addedHazardImages.clear()
         addedSearchImages.clear()
         ensureBaseSourcesAndLayers(s)
+        sync3dBuildingsOverlay(s)
         mapVisualCfg = AppPrefs.mapVisual.value
         applyMapVisualToStyle(s)
         applyFocusModeToStyle(s)
@@ -1645,6 +1648,7 @@ class SayMapController {
     fun set3dMode(enabled: Boolean) {
         _is3dMode.value = enabled
         if (!enabled) _isTeslaMode.value = false
+        style?.let { sync3dBuildingsOverlay(it) }
         val m = map ?: return
         val cur = m.cameraPosition
         val nextTilt = when {
@@ -1666,12 +1670,72 @@ class SayMapController {
         return next
     }
 
+    /**
+     * Ensures real 3D extruded buildings (`fill-extrusion`) are rendered in 3D / Tesla 3D mode
+     * across EVERY base map — including Google Hybrid / Satellite / Road raster styles —
+     * by attaching OpenFreeMap's global vector building footprints underneath our route & car layers.
+     */
+    private fun sync3dBuildingsOverlay(s: Style) {
+        val want3d = _isTeslaMode.value || _is3dMode.value
+        runCatching {
+            val existing = s.getLayer("say-buildings-3d")
+            if (existing != null) {
+                if (s.getSource("say-buildings-vec-src") != null) {
+                    existing.setProperties(
+                        PropertyFactory.visibility(if (want3d) Property.VISIBLE else Property.NONE)
+                    )
+                }
+                return
+            }
+            if (!want3d) return
+            if (s.getSource("say-buildings-vec-src") == null) {
+                s.addSource(VectorSource("say-buildings-vec-src", "https://tiles.openfreemap.org/planet"))
+            }
+            val heightExpr = Expression.interpolate(
+                Expression.linear(),
+                Expression.zoom(),
+                Expression.stop(13.5, 0),
+                Expression.stop(
+                    14.8,
+                    Expression.coalesce(
+                        Expression.get("render_height"),
+                        Expression.get("height"),
+                        Expression.literal(15)
+                    )
+                )
+            )
+            val baseExpr = Expression.coalesce(
+                Expression.get("render_min_height"),
+                Expression.get("min_height"),
+                Expression.literal(0)
+            )
+            val layer = FillExtrusionLayer("say-buildings-3d", "say-buildings-vec-src").apply {
+                sourceLayer = "building"
+                minZoom = 13.5f
+                setProperties(
+                    PropertyFactory.fillExtrusionColor("#64748B"),
+                    PropertyFactory.fillExtrusionOpacity(0.78f),
+                    PropertyFactory.fillExtrusionVerticalGradient(true),
+                    PropertyFactory.fillExtrusionHeight(heightExpr),
+                    PropertyFactory.fillExtrusionBase(baseExpr),
+                    PropertyFactory.visibility(Property.VISIBLE)
+                )
+            }
+            if (s.getLayer("say-trail-layer") != null) {
+                s.addLayerBelow(layer, "say-trail-layer")
+            } else {
+                s.addLayer(layer)
+            }
+        }
+    }
+
     fun setTeslaMode(enabled: Boolean) {
         if (enabled == _isTeslaMode.value) return
         if (enabled) {
             was3dBeforeTesla = _is3dMode.value
             _isTeslaMode.value = true
             _is3dMode.value = true
+            style?.let { sync3dBuildingsOverlay(it) }
             val m = map ?: return
             val cur = m.cameraPosition
             val targetZoom = maxOf(cur.zoom, 17.2).coerceAtMost(18.4)
@@ -1687,6 +1751,7 @@ class SayMapController {
         } else {
             _isTeslaMode.value = false
             _is3dMode.value = was3dBeforeTesla
+            style?.let { sync3dBuildingsOverlay(it) }
             val m = map ?: return
             val cur = m.cameraPosition
             val nextTilt = if (was3dBeforeTesla) NAV_3D_TILT else 0.0

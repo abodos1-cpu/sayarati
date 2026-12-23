@@ -143,7 +143,8 @@ object SayaratiAiAdvisor {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = schema
-                maxOutputTokens = 4096
+                // Arabic text + thinking tokens need generous headroom to avoid ResponseStoppedException
+                maxOutputTokens = 8192
                 thinkingConfig = thinkingConfig { thinkingLevel = level }
             }
         )
@@ -258,20 +259,68 @@ object SayaratiAiAdvisor {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
-    private suspend fun streamJson(
+    private suspend fun streamRawText(
         primary: GenerativeModel,
         fallback: GenerativeModel,
         prompt: Content
-    ): JSONObject {
+    ): String {
         val raw = runWithFallback(primary, fallback) { model ->
             val sb = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->
                 chunk.text?.let { sb.append(it) }
             }
-            sb.toString()
+            sb.toString().trim()
         }
         if (raw.isBlank()) throw IllegalStateException("لم يصل رد من المستشار الذكي")
-        return JSONObject(raw)
+        return raw
+    }
+
+    private suspend fun streamJson(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        prompt: Content
+    ): JSONObject {
+        val raw = streamRawText(primary, fallback, prompt)
+        return parseJsonLenient(raw)
+    }
+
+    internal fun parseJsonLenient(raw: String): JSONObject {
+        val trimmed = raw.trim()
+        runCatching { return JSONObject(trimmed) }
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        if (start >= 0 && end > start) {
+            runCatching { return JSONObject(trimmed.substring(start, end + 1)) }
+        }
+        throw IllegalStateException("تعذّر قراءة رد المستشار بصيغة JSON")
+    }
+
+    internal fun parseDrivingReplyOrFallback(raw: String): AdvisorDrivingReply {
+        val parsed = runCatching { parseDrivingReply(parseJsonLenient(raw)) }.getOrNull()
+        if (parsed != null) return parsed
+        val cleanText = raw.trim().take(1200)
+        return AdvisorDrivingReply(
+            title = "مستشار سيارتي",
+            spokenSummary = cleanText.take(260),
+            detailText = cleanText
+        )
+    }
+
+    fun formatAdvisorError(err: Throwable): String {
+        val msg = err.message.orEmpty()
+        val low = msg.lowercase()
+        return when {
+            err is TimeoutCancellationException || "timeout" in low || "deadline" in low ->
+                "استغرق المستشار وقتاً أطول من المعتاد — حاول مرة ثانية"
+            "app check" in low || "403" in low ->
+                "تعذّر التحقق من صلاحية التطبيق (App Check 403) — أعد تشغيل التطبيق أو تحقق من إعداد Firebase"
+            "429" in low || "quota" in low || "resource_exhausted" in low ->
+                "تم الوصول للحد المؤقت لطلبات المستشار — انتظر لحظات وحاول مرة أخرى"
+            "unable to resolve host" in low || "failed to connect" in low || "network" in low || "internet" in low ->
+                "لا يوجد اتصال بالإنترنت — تأكد من الشبكة وحاول مرة ثانية"
+            else ->
+                "تعذّر إكمال رد المستشار (${msg.take(60).ifBlank { "خطأ غير متوقع" }})"
+        }
     }
 
     private fun parseDrivingReply(j: JSONObject): AdvisorDrivingReply {
@@ -314,8 +363,8 @@ object SayaratiAiAdvisor {
                 """.trimIndent()
             )
         }
-        val j = streamJson(primaryDrivingModel, fallbackDrivingModel, prompt)
-        return parseDrivingReply(j)
+        val raw = streamRawText(primaryDrivingModel, fallbackDrivingModel, prompt)
+        return parseDrivingReplyOrFallback(raw)
     }
 
     suspend fun askDrivingAssistantAudio(
@@ -337,8 +386,8 @@ object SayaratiAiAdvisor {
                 """.trimIndent()
             )
         }
-        val j = streamJson(primaryDrivingModel, fallbackDrivingModel, prompt)
-        return parseDrivingReply(j)
+        val raw = streamRawText(primaryDrivingModel, fallbackDrivingModel, prompt)
+        return parseDrivingReplyOrFallback(raw)
     }
 
     suspend fun analyzeKashtaReadiness(desertContext: String): AiKashtaBriefing {

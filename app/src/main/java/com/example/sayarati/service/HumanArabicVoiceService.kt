@@ -341,6 +341,58 @@ object HumanArabicVoiceService {
     }
 
     /**
+     * Speaks open-ended Smart Advisor replies using authentic human cloud synthesis
+     * (Lahajati / ElevenLabs / Gemini 3.1 Flash TTS) — never falls back to navigation-only
+     * `attention.ogg` clips or robotic TTS.
+     */
+    fun speakAdvisorReply(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        activeSpeakJob?.cancel()
+        releasePlayer()
+        activeSpeakJob = scope.launch {
+            try {
+                val saved = savedFileFor("advisor|$clean")
+                val file = if (saved != null && saved.exists() && saved.length() > 512L) {
+                    saved
+                } else {
+                    synthesizeAdvisorCloudHuman(clean, saved)
+                }
+                if (file != null) {
+                    playAudioFile(file)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(HUMAN_VOICE_TAG, "Advisor reply voice skipped: ${e.message}")
+            }
+        }
+    }
+
+    private suspend fun synthesizeAdvisorCloudHuman(
+        spokenText: String,
+        targetFile: File?
+    ): File? = synthMutex.withLock {
+        val ctx = appContext ?: return@withLock null
+        val dest = targetFile ?: File(ctx.cacheDir, "sayarati_advisor_tts_${System.currentTimeMillis()}.audio")
+        if (targetFile != null && targetFile.exists() && targetFile.length() > 512L) {
+            return@withLock targetFile
+        }
+        if (PremiumSaudiVoiceClients.hasLahajatiKey()) {
+            PremiumSaudiVoiceClients.synthesizeViaLahajati(spokenText, dest)?.let { return@withLock it }
+        }
+        if (PremiumSaudiVoiceClients.hasElevenLabsKey()) {
+            PremiumSaudiVoiceClients.synthesizeViaElevenLabs(spokenText, dest)?.let { return@withLock it }
+        }
+        synthesizeViaGeminiSaudi(
+            arabicText = spokenText,
+            targetFile = dest,
+            timeoutMs = GEMINI_URGENT_TIMEOUT_MS,
+            bypassCooldown = false
+        )
+    }
+
+    /**
      * Speaks Saudi colloquial Arabic using ONLY authentic human audio.
      * NEVER falls back to any robotic TTS engine.
      */

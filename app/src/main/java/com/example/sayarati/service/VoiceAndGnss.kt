@@ -126,6 +126,17 @@ object VoiceEngine {
         if (stripped.isBlank()) return
         HumanArabicVoiceService.speak(text = stripped, urgent = urgent)
     }
+
+    fun sayAdvisorReply(text: String) {
+        if (!_enabled.value) return
+        val stripped = text
+            .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), " ")
+            .replace(Regex("[✅⚠🚨📍🔴🟢🟡🔵⭐•·|—–←→↑↓]+"), "، ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (stripped.isBlank()) return
+        HumanArabicVoiceService.speakAdvisorReply(stripped)
+    }
 }
 
 data class GnssState(

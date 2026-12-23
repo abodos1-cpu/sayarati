@@ -692,6 +692,55 @@ class SayaratiAuditRobolectricTest {
             com.example.sayarati.service.BundledArabicVoicePack.resolveClipSequence("خذ فوق تحت")
         )
     }
+
+    @Test
+    fun voiceAutoSendAndTeslaFreezeTest() {
+        // 1. Tesla 3D road animation must be strictly 0f when parked (0-1 km/h) and move when driving
+        assertEquals(0f, com.example.sayarati.ui.components.TeslaCockpitMath.roadCyclesPerSecond(0), 0.0001f)
+        assertEquals(0f, com.example.sayarati.ui.components.TeslaCockpitMath.roadCyclesPerSecond(1), 0.0001f)
+        assertTrue(com.example.sayarati.ui.components.TeslaCockpitMath.roadCyclesPerSecond(40) > 1.5f)
+        assertTrue(com.example.sayarati.ui.components.TeslaCockpitMath.roadCyclesPerSecond(120) > 4.0f)
+
+        // 2. VoiceSilenceDetector learns ambient noise, detects speech, then triggers AUTO_SEND on silence
+        val detector = com.example.sayarati.ui.components.VoiceSilenceDetector()
+        // 400ms calm cabin noise
+        repeat(4) {
+            assertEquals(
+                com.example.sayarati.ui.components.VoiceSilenceDetector.Decision.CONTINUE,
+                detector.onAmplitude(220, 100L)
+            )
+        }
+        assertFalse(detector.hasHeardSpeech)
+        // 800ms clear user speech
+        repeat(8) {
+            assertEquals(
+                com.example.sayarati.ui.components.VoiceSilenceDetector.Decision.CONTINUE,
+                detector.onAmplitude(4200, 100L)
+            )
+        }
+        assertTrue(detector.hasHeardSpeech)
+        // Silence after speech -> triggers AUTO_SEND around 1.25s
+        var autoSent = false
+        repeat(15) {
+            if (detector.onAmplitude(180, 100L) == com.example.sayarati.ui.components.VoiceSilenceDetector.Decision.AUTO_SEND) {
+                autoSent = true
+            }
+        }
+        assertTrue("Expected silence detector to trigger AUTO_SEND after user stops speaking", autoSent)
+
+        // 3. Smart Advisor resilient JSON & plain-text fallback parsing
+        val replyFromJson = com.example.sayarati.data.SayaratiAiAdvisor.parseDrivingReplyOrFallback(
+            """{"title":"أقرب محطة","spokenSummary":"أقرب محطة بنزين على طريق الملك فهد","detailText":"تبعد 2 كم","actionType":"SEARCH_PLACE","actionQuery":"محطة بنزين","actionLabel":"ابحث الآن"}"""
+        )
+        assertEquals("أقرب محطة", replyFromJson.title)
+        assertEquals(com.example.sayarati.data.AdvisorActionType.SEARCH_PLACE, replyFromJson.actionType)
+
+        val replyFallback = com.example.sayarati.data.SayaratiAiAdvisor.parseDrivingReplyOrFallback(
+            "أقرب محطة بنزين قريبة منك على بعد كيلومترين."
+        )
+        assertTrue(replyFallback.detailText.contains("محطة بنزين"))
+        assertTrue(com.example.sayarati.data.SayaratiAiAdvisor.formatAdvisorError(IllegalStateException("HTTP 403 App Check")).contains("App Check"))
+    }
 }
 
 

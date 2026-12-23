@@ -516,7 +516,13 @@ fun SmartAdvisorSheetContent(
                 ) {
                     Icon(Icons.Filled.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                     Text(
-                        text = if (voiceCtrl.isDirectAudio()) "جاري التسجيل (${sec} ث)… تكلّم ثم اضغط إرسال" else "جاري الاستماع…",
+                        text = when {
+                            voiceCtrl.isDirectAudio() && voiceCtrl.hasHeardSpeech() ->
+                                "🎤 أسمعك (${sec} ث)… سيُرسل تلقائياً عند السكوت"
+                            voiceCtrl.isDirectAudio() ->
+                                "🎤 تكلّم الآن (${sec} ث)… يُرسل تلقائياً بعد انتهاء كلامك"
+                            else -> "جاري الاستماع…"
+                        },
                         color = Color.White,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
@@ -529,7 +535,7 @@ fun SmartAdvisorSheetContent(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Text("إرسال", fontSize = 12.sp, fontWeight = FontWeight.Black)
+                        Text("إرسال الآن", fontSize = 12.sp, fontWeight = FontWeight.Black)
                     }
                 }
             }

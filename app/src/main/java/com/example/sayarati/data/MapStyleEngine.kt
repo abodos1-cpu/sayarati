@@ -673,25 +673,25 @@ object MapStyleEngine {
                 l.put("paint", paint)
                 l.put("layout", layout)
             }
-            // Inject real MapLibre 3D extruded buildings (visible at zoom >= 14.5) beneath street/city labels
+            // Inject real MapLibre 3D extruded buildings (visible at zoom >= 13.5) beneath street/city labels
             if (!has3dBuildings && !buildingSource.isNullOrBlank() && !buildingSourceLayer.isNullOrBlank()) {
                 val extrudeLayer = JSONObject().apply {
                     put("id", "say-buildings-3d")
                     put("type", "fill-extrusion")
                     put("source", buildingSource)
                     put("source-layer", buildingSourceLayer)
-                    put("minzoom", 14.5)
+                    put("minzoom", 13.5)
                     put("paint", JSONObject().apply {
                         put("fill-extrusion-color", p.building)
                         put(
                             "fill-extrusion-height",
-                            JSONArray("""["interpolate",["linear"],["zoom"],14.5,0,15.5,["coalesce",["get","render_height"],["get","height"],12]]""")
+                            JSONArray("""["interpolate",["linear"],["zoom"],13.5,0,14.8,["coalesce",["get","render_height"],["get","height"],15]]""")
                         )
                         put(
                             "fill-extrusion-base",
                             JSONArray("""["coalesce",["get","render_min_height"],["get","min_height"],0]""")
                         )
-                        put("fill-extrusion-opacity", 0.78)
+                        put("fill-extrusion-opacity", 0.85)
                         put("fill-extrusion-vertical-gradient", true)
                     })
                 }

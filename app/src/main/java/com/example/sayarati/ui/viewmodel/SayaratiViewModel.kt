@@ -4204,17 +4204,14 @@ class SayaratiViewModel(
                     chatMessages = (_advisor.value.chatMessages + aiMsg).takeLast(14)
                 )
                 if (speakReply && reply.spokenSummary.isNotBlank()) {
-                    VoiceEngine.say(reply.spokenSummary, urgent = true)
+                    VoiceEngine.sayAdvisorReply(reply.spokenSummary)
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 android.util.Log.e("SayaratiVM", "askSmartAdvisor failed", err)
-                val msg = "تعذّر الوصول للمستشار الذكي حالياً — تأكد من الاتصال بالإنترنت وحاول مرة أخرى."
+                val msg = SayaratiAiAdvisor.formatAdvisorError(err)
                 _advisor.value = _advisor.value.copy(loading = false, error = msg)
                 emitToast("⚠️ $msg")
-                if (speakReply && showFloatingCard) {
-                    VoiceEngine.say("تعذر الوصول للمستشار الذكي حالياً، تأكد من الاتصال بالإنترنت", urgent = true)
-                }
             }
         }
     }
@@ -4232,12 +4229,12 @@ class SayaratiViewModel(
         advisorJob?.cancel()
         advisorJob = viewModelScope.launch {
             _advisor.value = _advisor.value.copy(loading = true, error = null)
-            emitToast("✨ جاري الاستماع لرسالتك والرد عليك…")
+            emitToast("✨ جاري تحليل رسالتك الصوتية بدقة…")
             runCatching {
                 val snapshot = buildDrivingContextSnapshot()
                 SayaratiAiAdvisor.askDrivingAssistantAudio(audioBytes, mimeType, snapshot)
             }.onSuccess { reply ->
-                val heard = reply.userTranscript.ifBlank { "🎤 رسالة صوتية" }
+                val heard = reply.userTranscript.ifBlank { "رسالة صوتية" }
                 val userMsg = AdvisorChatMessage(isUser = true, text = "🎤 $heard")
                 val aiMsg = AdvisorChatMessage(
                     isUser = false,
@@ -4253,17 +4250,14 @@ class SayaratiViewModel(
                     chatMessages = (_advisor.value.chatMessages + userMsg + aiMsg).takeLast(14)
                 )
                 if (speakReply && reply.spokenSummary.isNotBlank()) {
-                    VoiceEngine.say(reply.spokenSummary, urgent = true)
+                    VoiceEngine.sayAdvisorReply(reply.spokenSummary)
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 android.util.Log.e("SayaratiVM", "askSmartAdvisorAudio failed", err)
-                val msg = "تعذّر سماع الرد من المستشار — تأكد من الإنترنت وحاول مرة أخرى."
+                val msg = SayaratiAiAdvisor.formatAdvisorError(err)
                 _advisor.value = _advisor.value.copy(loading = false, error = msg)
                 emitToast("⚠️ $msg")
-                if (speakReply && showFloatingCard) {
-                    VoiceEngine.say("تعذر الوصول للمستشار الذكي حالياً، تأكد من الاتصال بالإنترنت", urgent = true)
-                }
             }
         }
     }

@@ -159,6 +159,13 @@ object TeslaCockpitMath {
     }
 
     /**
+     * Returns road animation scroll speed in cycles/sec.
+     * Strictly 0f when parked/stopped (0–1 km/h) so the road never drifts while stationary.
+     */
+    fun roadCyclesPerSecond(speedKmh: Int): Float =
+        if (speedKmh <= 1) 0f else (0.45f + speedKmh * 0.042f).coerceAtMost(6.0f)
+
+    /**
      * Projects a real world coordinate (hazard or convoy teammate) onto the 3D perspective road ahead.
      * Returns Pair(lateralNorm, depthNorm) or null if behind the car or outside forward view cone.
      */
@@ -278,17 +285,17 @@ fun TeslaDrivingCockpitPanel(
         out.sortedByDescending { it.depthNorm }.take(6)
     }
 
-    // 60 FPS continuous road scroll phase synchronized to real speed
+    // 60 FPS road scroll synchronized strictly to real GPS speed (0f = 100% frozen when parked!)
     var roadPhase by remember { mutableFloatStateOf(0f) }
     val speedKmh = speedState.speed.coerceAtLeast(0)
     LaunchedEffect(speedKmh) {
+        val cyclesPerSec = TeslaCockpitMath.roadCyclesPerSecond(speedKmh)
+        if (cyclesPerSec <= 0f) return@LaunchedEffect
         var lastNs = 0L
         while (true) {
             withFrameNanos { frameNs ->
                 if (lastNs != 0L) {
                     val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    // Smooth highway velocity feel: subtle idle pulse at 0 km/h, crisp motion when driving
-                    val cyclesPerSec = if (speedKmh <= 1) 0.14f else (0.55f + speedKmh * 0.038f).coerceAtMost(6.0f)
                     roadPhase = (roadPhase + dt * cyclesPerSec) % 1f
                 }
                 lastNs = frameNs
@@ -319,7 +326,7 @@ fun TeslaDrivingCockpitPanel(
 
     val panelBg = if (isNight) Color(0xFF070C16) else Color(0xFF0E1726)
     val borderCol = if (isNight) Color(0xFF1E293B) else Color(0xFF334155)
-    val gearLabel = if (speedKmh >= 2 || nav.active) "D" else "P"
+    val gearLabel = if (speedKmh >= 2) "D" else "P"
 
     Surface(
         shape = RoundedCornerShape(22.dp),
