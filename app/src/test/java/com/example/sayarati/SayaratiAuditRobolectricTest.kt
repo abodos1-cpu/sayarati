@@ -524,7 +524,119 @@ class SayaratiAuditRobolectricTest {
         assertEquals("ميتين متر", VoiceEngine.formatArabicDistance(200.0))
         assertEquals("كيلو ونص", VoiceEngine.formatArabicDistance(1500.0))
     }
+
+    @Test
+    fun customSaudiVoicePackAndPremiumKeysTest() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Keys.init(app)
+        com.example.sayarati.service.CustomSaudiVoicePack.init(app)
+
+        // 1. ElevenLabs & Lahajati keys persist cleanly and default to empty/safe values
+        Keys.set("elevenlabs", "sk_test_eleven_key")
+        Keys.set("elevenlabs_voice", "custom_saudi_voice_123")
+        Keys.set("lahajati", "lh_test_key")
+        Keys.set("lahajati_voice", "saudi_najdi_v2")
+        assertEquals("sk_test_eleven_key", Keys.elevenLabs)
+        assertEquals("custom_saudi_voice_123", Keys.elevenLabsVoiceId)
+        assertEquals("lh_test_key", Keys.lahajati)
+        assertEquals("saudi_najdi_v2", Keys.lahajatiVoiceId)
+        Keys.set("elevenlabs", "")
+        Keys.set("lahajati", "")
+        assertEquals("", Keys.elevenLabs)
+        assertEquals("", Keys.lahajati)
+
+        // 2. Waze-style Custom Saudi Voice Pack slot matching & 0ms offline lookup
+        val slot = com.example.sayarati.service.VoiceCueSlot.TURN_RIGHT
+        assertEquals(
+            slot,
+            com.example.sayarati.service.VoiceCueSlot.fromCategory(com.example.sayarati.service.SaudiHumorCategory.TURN_RIGHT)
+        )
+        com.example.sayarati.service.CustomSaudiVoicePack.deleteClip(slot)
+        assertNull(com.example.sayarati.service.CustomSaudiVoicePack.findMatchingClip("بعد ميتين متر، خذ يمين"))
+
+        val clipFile = com.example.sayarati.service.CustomSaudiVoicePack.clipFileFor(slot)
+        assertNotNull(clipFile)
+        clipFile!!.writeBytes(ByteArray(1024) { 0x55 })
+        com.example.sayarati.service.CustomSaudiVoicePack.refreshRecordedSlots()
+        assertTrue(com.example.sayarati.service.CustomSaudiVoicePack.recordedIds.value.contains(slot.id))
+
+        val matched = com.example.sayarati.service.CustomSaudiVoicePack.findMatchingClip("بعد ميتين متر، خذ يمين")
+        assertNotNull("Expected custom recorded clip to match turn-right cue", matched)
+        assertEquals(clipFile.absolutePath, matched!!.absolutePath)
+
+        com.example.sayarati.service.CustomSaudiVoicePack.deleteClip(slot)
+        assertFalse(com.example.sayarati.service.CustomSaudiVoicePack.recordedIds.value.contains(slot.id))
+    }
+
+    @Test
+    fun teslaCockpitMathAndControllerStateTest() {
+        // 1. Curve bias: heading North (0 deg), route curving East -> positive bias
+        val rightCurvePts = listOf(
+            24.7136 to 46.6753,
+            24.7141 to 46.6754,
+            24.7146 to 46.6761
+        )
+        val rightBias = com.example.sayarati.ui.components.TeslaCockpitMath.computeRoadCurveBias(
+            lat = 24.7136,
+            lng = 46.6753,
+            headingDeg = 0.0,
+            routePts = rightCurvePts
+        )
+        assertTrue("Expected positive right curve bias, got $rightBias", rightBias > 0.15f)
+
+        // Heading North (0 deg), route curving West -> negative bias
+        val leftCurvePts = listOf(
+            24.7136 to 46.6753,
+            24.7141 to 46.6752,
+            24.7146 to 46.6745
+        )
+        val leftBias = com.example.sayarati.ui.components.TeslaCockpitMath.computeRoadCurveBias(
+            lat = 24.7136,
+            lng = 46.6753,
+            headingDeg = 0.0,
+            routePts = leftCurvePts
+        )
+        assertTrue("Expected negative left curve bias, got $leftBias", leftBias < -0.15f)
+
+        // 2. Turn signals
+        assertEquals(1, com.example.sayarati.ui.components.TeslaCockpitMath.detectTurnSignal("انعطف يميناً", "➡", 150.0))
+        assertEquals(-1, com.example.sayarati.ui.components.TeslaCockpitMath.detectTurnSignal("انعطف يساراً", "⬅", 120.0))
+        assertEquals(0, com.example.sayarati.ui.components.TeslaCockpitMath.detectTurnSignal("انعطف يميناً", "➡", 450.0))
+
+        // 3. Real deceleration braking detector
+        assertTrue(com.example.sayarati.ui.components.TeslaCockpitMath.detectBraking(80, 74))
+        assertTrue(com.example.sayarati.ui.components.TeslaCockpitMath.detectBraking(8, 0))
+        assertFalse(com.example.sayarati.ui.components.TeslaCockpitMath.detectBraking(80, 80))
+        assertFalse(com.example.sayarati.ui.components.TeslaCockpitMath.detectBraking(80, 86))
+
+        // 4. Relative ahead projection for real hazards / convoy teammates
+        val aheadPt = GeoMath.movePoint(24.7136, 46.6753, 0.0, 150.0)
+        val projAhead = com.example.sayarati.ui.components.TeslaCockpitMath.projectRelativeAhead(
+            24.7136, 46.6753, 0.0, aheadPt.first, aheadPt.second, 450.0
+        )
+        assertNotNull("Expected object 150m directly ahead to project cleanly", projAhead)
+        assertTrue(kotlin.math.abs(projAhead!!.first) < 0.1f)
+        assertTrue(projAhead.second in 0.25f..0.42f)
+
+        val behindPt = GeoMath.movePoint(24.7136, 46.6753, 180.0, 100.0)
+        val projBehind = com.example.sayarati.ui.components.TeslaCockpitMath.projectRelativeAhead(
+            24.7136, 46.6753, 0.0, behindPt.first, behindPt.second, 450.0
+        )
+        assertNull("Objects behind the vehicle must not be projected ahead", projBehind)
+
+        // 5. SayMapController Tesla mode state toggling
+        val ctrl = com.example.sayarati.ui.map.SayMapController()
+        assertFalse(ctrl.isTeslaMode.value)
+        assertFalse(ctrl.is3dMode.value)
+        assertTrue(ctrl.toggleTeslaMode())
+        assertTrue(ctrl.isTeslaMode.value)
+        assertTrue(ctrl.is3dMode.value)
+        assertFalse(ctrl.toggleTeslaMode())
+        assertFalse(ctrl.isTeslaMode.value)
+        assertFalse(ctrl.is3dMode.value)
+    }
 }
+
 
 
 

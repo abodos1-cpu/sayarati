@@ -2493,6 +2493,24 @@ class SayaratiViewModel(
         emitToast(if (enabled) "🧭 تم تفعيل وضع 3D ثلاثي الأبعاد" else "🗺️ تم التحويل للوضع العادي 2D")
     }
 
+    fun setTeslaMode(enabled: Boolean) {
+        mapController.setTeslaMode(enabled)
+        if (enabled) {
+            resumeFollowJob?.cancel()
+            mapController.clearManualZoomOverride()
+            lastActiveFollow = FollowMode.HEADING
+            AppPrefs.followModeIndex = FollowMode.HEADING.ordinal
+            _followMode.value = FollowMode.HEADING
+            emitToast("🚘 تم تفعيل وضع تسلا 3D الافتراضي")
+        } else {
+            emitToast("🗺️ تم إغلاق وضع تسلا 3D")
+        }
+    }
+
+    fun toggleTeslaMode() {
+        setTeslaMode(!mapController.isTeslaMode.value)
+    }
+
     fun cycleFollow() {
         resumeFollowJob?.cancel()
         mapController.clearManualZoomOverride()

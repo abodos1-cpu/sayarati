@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -84,7 +85,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -102,6 +105,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -169,6 +173,8 @@ import com.example.sayarati.ui.components.SmartCommuteChip
 import com.example.sayarati.ui.components.SpeedBadge
 import com.example.sayarati.ui.components.StatusChip
 import com.example.sayarati.ui.components.StatusLine
+import com.example.sayarati.ui.components.TeslaCockpitMath
+import com.example.sayarati.ui.components.TeslaDrivingCockpitPanel
 import com.example.sayarati.ui.components.ZoomButtons
 import com.example.sayarati.ui.components.rememberHudColors
 import com.example.sayarati.ui.components.rememberVoiceSearchController
@@ -259,6 +265,22 @@ fun MainMapScreen(
     val longDriveMinutes by vm.longDriveMinutes.collectAsState()
     val smartCommute by vm.smartCommute.collectAsState()
     val is3dMode by vm.mapController.is3dMode.collectAsState()
+    val isTeslaMode by vm.mapController.isTeslaMode.collectAsState()
+
+    var prevSpeedKmh by remember { mutableIntStateOf(0) }
+    var isTeslaBraking by remember { mutableStateOf(false) }
+    LaunchedEffect(speed.speed) {
+        val cur = speed.speed
+        val brakingNow = TeslaCockpitMath.detectBraking(prevSpeedKmh, cur)
+        prevSpeedKmh = cur
+        if (brakingNow) {
+            isTeslaBraking = true
+            kotlinx.coroutines.delay(1400L)
+            isTeslaBraking = false
+        } else if (cur > 2) {
+            isTeslaBraking = false
+        }
+    }
 
     val mapVoiceSearch = rememberVoiceSearchController(
         onResult = { spoken -> vm.searchTextOnMap(spoken) },
@@ -276,6 +298,9 @@ fun MainMapScreen(
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     BackHandler(enabled = searchMap.active && sheet == ActiveSheet.NONE) {
         vm.clearMapSearch()
+    }
+    BackHandler(enabled = isTeslaMode && !searchMap.active && sheet == ActiveSheet.NONE) {
+        vm.setTeslaMode(false)
     }
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
     var desertGuideTarget by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
@@ -804,6 +829,39 @@ fun MainMapScreen(
                         onClick = { if (!hudEditMode) vm.cycleFollow() },
                         tag = "side_follow_btn"
                     )
+                    // 1-Tap Tesla 3D Virtual Driving Split-Screen Mode (100% Free, Zero External Cameras)
+                    Surface(
+                        onClick = { if (!hudEditMode) vm.toggleTeslaMode() },
+                        shape = CircleShape,
+                        color = if (isTeslaMode) Color(0xFF0284C7) else sideHc.surface,
+                        border = BorderStroke(
+                            if (isTeslaMode) 1.8.dp else 1.dp,
+                            if (isTeslaMode) Color(0xFF7DD3FC) else sideHc.border
+                        ),
+                        shadowElevation = if (sideHc.isDark) 6.dp else 5.dp,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("tesla_3d_mode_btn")
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DirectionsCar,
+                                contentDescription = if (isTeslaMode) "إغلاق وضع تسلا 3D" else "تفعيل وضع تسلا 3D",
+                                tint = if (isTeslaMode) Color.White else Color(0xFF38BDF8),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "تسلا 3D",
+                                color = if (isTeslaMode) Color.White else sideHc.textPrimary,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1
+                            )
+                        }
+                    }
                     // 1-Tap Manual Trail Recording Toggle (OFF by default on startup — works in Car & Phone)
                     Surface(
                         onClick = { if (!hudEditMode) vm.toggleTrailRecording() },
@@ -866,8 +924,8 @@ fun MainMapScreen(
             }
             }
 
-            // 3D. Current Location Coordinates Badge — auto-hides during Search, Navigation, or top banner
-            if (hudEditMode || (!showTopContextBanner && !searchFocus && !navFocus)) {
+            // 3D. Current Location Coordinates Badge — auto-hides during Search, Navigation, Tesla 3D, or top banner
+            if (hudEditMode || (!showTopContextBanner && !searchFocus && !navFocus && !isTeslaMode)) {
                 val coordsPos = anchorFor("coords")
                 val badgePos = if (!isPhone) carStatus.pos else userPos
                 DraggableHudSlot(
@@ -893,12 +951,12 @@ fun MainMapScreen(
                 }
             }
 
-            // 3E. Speed Badge — freely movable & resizable
+            // 3E. Speed Badge — freely movable & resizable (hidden when Tesla cockpit already shows oversized telemetry)
             val speedPos = anchorFor("speed")
             val effectiveSpeed = if (hudEditMode && speed.speed < 5 && speed.camDist == null) {
                 speed.copy(speed = 80, limit = speed.limit ?: 120)
             } else speed
-            if (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null) {
+            if (!isTeslaMode && (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null)) {
                 DraggableHudSlot(
                     slotKey = "speed",
                     xFrac = speedPos.xFrac,
@@ -985,8 +1043,8 @@ fun MainMapScreen(
                 }
             }
 
-            // 3F. Bottom Navigation Bar — auto-hides during Search & Navigation so the map and road ahead stay clear!
-            if (hudEditMode || (!searchFocus && !navFocus)) {
+            // 3F. Bottom Navigation Bar — auto-hides during Search, Navigation & Tesla 3D split-screen so the road stays clear!
+            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode)) {
                 val bottomPos = anchorFor("bottom_bar")
                 DraggableHudSlot(
                     slotKey = "bottom_bar",
@@ -1008,8 +1066,8 @@ fun MainMapScreen(
                 }
             }
 
-            // 3G. User-Added Custom Shortcuts — auto-hides during Search & Navigation so icons never clutter the map!
-            if (hudEditMode || (!searchFocus && !navFocus)) {
+            // 3G. User-Added Custom Shortcuts — auto-hides during Search, Navigation & Tesla 3D split-screen!
+            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode)) {
             hudLayout.shortcuts.forEach { pin ->
                 val spec = HudShortcutCatalog.byId(pin.id) ?: return@forEach
                 val key = "sc_${pin.id}"
@@ -1359,6 +1417,55 @@ fun MainMapScreen(
             )
         }
         } // end CompositionLocalProvider(LocalHudDark, LocalMapDark)
+
+        // 4A-2. Tesla 3D Virtual Driving Split-Screen Cockpit (Left split on Haval H9 Landscape, Bottom split on Portrait Phone)
+        val livePt = if (!isPhone) carStatus.pos else userPos
+        val liveHeadingDeg = when {
+            livePt != null && livePt.hdg >= 0 -> livePt.hdg.toDouble()
+            else -> camera.bearing.toDouble()
+        }
+        val isSunsetMood = !isNightUi && (solarHint.contains("غروب") || solarHint.contains("مساء"))
+        val showTeslaCockpit = isTeslaMode && !hudEditMode && !searchMap.active
+        AnimatedVisibility(
+            visible = showTeslaCockpit,
+            enter = if (isLandscapeCar) fadeIn() + slideInHorizontally { -it / 2 } else fadeIn() + slideInVertically { it / 2 },
+            exit = if (isLandscapeCar) fadeOut() + slideOutHorizontally { -it / 2 } else fadeOut() + slideOutVertically { it / 2 },
+            modifier = if (isLandscapeCar) {
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width((screenWidth * 0.41f).coerceIn(260.dp, 400.dp))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
+                    .zIndex(18f)
+            } else {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height((maxHeight * 0.40f).coerceIn(240.dp, 340.dp))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .zIndex(18f)
+            }
+        ) {
+            TeslaDrivingCockpitPanel(
+                speedState = speed,
+                nav = nav,
+                myLat = livePt?.lat ?: camera.lat,
+                myLng = livePt?.lng ?: camera.lng,
+                headingDeg = liveHeadingDeg,
+                isNight = isNightUi,
+                isSunset = isSunsetMood,
+                isBraking = isTeslaBraking,
+                roadHazards = roadHazards,
+                convoyMembers = if (convoyState.active) convoyState.members else emptyList(),
+                myUid = vm.currentUserId(),
+                carLabel = AppPrefs.carName,
+                onExitTeslaMode = { vm.setTeslaMode(false) },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // 4B. Compact Home-Screen App Update Notification Pill (appears only when a newer version is ready to download)
         val activeUpdate = updateNotice

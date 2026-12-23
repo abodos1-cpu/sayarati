@@ -604,10 +604,14 @@ object MapStyleEngine {
     ): JSONObject {
         runCatching {
             val layers = style.optJSONArray("layers") ?: return style
+            var buildingSource: String? = null
+            var buildingSourceLayer: String? = null
+            var has3dBuildings = false
             for (i in 0 until layers.length()) {
                 val l = layers.getJSONObject(i)
                 val id = l.optString("id").lowercase(Locale.US)
                 val type = l.optString("type")
+                if (id == "say-buildings-3d" || type == "fill-extrusion") has3dBuildings = true
                 val paint = l.optJSONObject("paint") ?: JSONObject()
                 val layout = l.optJSONObject("layout") ?: JSONObject()
                 if (hasAny(id, listOf("peak"))) l.put("minzoom", 9)
@@ -616,7 +620,13 @@ object MapStyleEngine {
                     "background" -> paint.put("background-color", p.land)
                     "fill" -> when {
                         hasAny(id, listOf("water")) -> paint.put("fill-color", p.water)
-                        hasAny(id, listOf("building")) -> paint.put("fill-color", p.building)
+                        hasAny(id, listOf("building")) -> {
+                            paint.put("fill-color", p.building)
+                            if (buildingSource == null && l.has("source") && l.has("source-layer")) {
+                                buildingSource = l.optString("source")
+                                buildingSourceLayer = l.optString("source-layer")
+                            }
+                        }
                         hasAny(id, listOf("wood", "forest")) -> paint.put("fill-color", p.wood)
                         hasAny(id, listOf("park", "grass", "scrub", "farm", "garden", "pitch", "wetland")) ->
                             paint.put("fill-color", p.grass)
@@ -662,6 +672,30 @@ object MapStyleEngine {
                 }
                 l.put("paint", paint)
                 l.put("layout", layout)
+            }
+            // Inject real MapLibre 3D extruded buildings (visible at zoom >= 14.5) beneath street/city labels
+            if (!has3dBuildings && !buildingSource.isNullOrBlank() && !buildingSourceLayer.isNullOrBlank()) {
+                val extrudeLayer = JSONObject().apply {
+                    put("id", "say-buildings-3d")
+                    put("type", "fill-extrusion")
+                    put("source", buildingSource)
+                    put("source-layer", buildingSourceLayer)
+                    put("minzoom", 14.5)
+                    put("paint", JSONObject().apply {
+                        put("fill-extrusion-color", p.building)
+                        put(
+                            "fill-extrusion-height",
+                            JSONArray("""["interpolate",["linear"],["zoom"],14.5,0,15.5,["coalesce",["get","render_height"],["get","height"],12]]""")
+                        )
+                        put(
+                            "fill-extrusion-base",
+                            JSONArray("""["coalesce",["get","render_min_height"],["get","min_height"],0]""")
+                        )
+                        put("fill-extrusion-opacity", 0.78)
+                        put("fill-extrusion-vertical-gradient", true)
+                    })
+                }
+                insertLayerBefore(style, layers, extrudeLayer) { it == "symbol" }
             }
         }
         return style

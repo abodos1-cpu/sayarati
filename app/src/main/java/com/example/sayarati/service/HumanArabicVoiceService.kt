@@ -73,7 +73,17 @@ enum class SaudiVoiceSource(
     AUTO(
         id = "auto",
         title = "تلقائي ذكي (الأسرع والأضمن)",
-        subtitle = "يختار تلقائياً أسرع صوت سعودي/خليجي بشري شغال بدون انقطاع"
+        subtitle = "يعطي الأولوية لصوتك المسجّل ثم ElevenLabs/لهجتي ثم السحابة"
+    ),
+    ELEVEN_LABS(
+        id = "elevenlabs",
+        title = "ElevenLabs • صوت بشري فائق الواقعية",
+        subtitle = "باقة مجانية 10,000 حرف شهرياً + حفظ دائم بدون نت"
+    ),
+    LAHAJATI(
+        id = "lahajati",
+        title = "لهجتي (Lahajati) • سعودي نجدي أصيل",
+        subtitle = "منصة عربية متخصصة باللهجة السعودية العامية"
     ),
     GEMINI_SAUDI(
         id = "gemini",
@@ -222,6 +232,7 @@ object HumanArabicVoiceService {
         runCatching {
             val app = context.applicationContext
             appContext = app
+            CustomSaudiVoicePack.init(app)
             val prefs = app.getSharedPreferences("sayarati_voice", Context.MODE_PRIVATE)
             _enabled.value = true
             _colloquialSaudi.value = true
@@ -325,6 +336,17 @@ object HumanArabicVoiceService {
         )
     }
 
+    fun playCustomClip(slot: VoiceCueSlot) {
+        val f = CustomSaudiVoicePack.clipFileFor(slot) ?: return
+        if (!f.exists() || f.length() <= 512L) return
+        activeSpeakJob?.cancel()
+        releasePlayer()
+        activeSpeakJob = scope.launch {
+            _statusNote.value = "🎙️ تشغيل تسجيلك: ${slot.title}"
+            playAudioFile(f)
+        }
+    }
+
     fun stopPlayback() {
         activeSpeakJob?.cancel()
         activeSpeakJob = null
@@ -362,6 +384,15 @@ object HumanArabicVoiceService {
 
         activeSpeakJob = scope.launch {
             try {
+                // Priority #0: User's own recorded or imported Saudi voice clip (0ms, 100% offline, zero robot!)
+                val customClip = CustomSaudiVoicePack.findMatchingClip(spokenText)
+                if (customClip != null) {
+                    _activeEngineBadge.value = "صوتك السعودي المحفوظ"
+                    _statusNote.value = "🎙️ صوتك السعودي المحفوظ (فوري بدون نت)"
+                    playAudioFile(customClip)
+                    return@launch
+                }
+
                 val savedFile = savedFileFor(spokenText)
                 val audioFile = if (savedFile != null && savedFile.exists() && savedFile.length() > 512L) {
                     _statusNote.value = "🎙️ الصوت السعودي (فوري بدون نت)"
@@ -460,14 +491,42 @@ object HumanArabicVoiceService {
         }
 
         val order = when (_selectedSource.value) {
-            SaudiVoiceSource.AUTO -> listOf("gemini", "polly", "soundoftext", "google_mp3", "namaa")
-            SaudiVoiceSource.GEMINI_SAUDI -> listOf("gemini", "polly", "soundoftext", "google_mp3")
+            SaudiVoiceSource.AUTO -> buildList {
+                if (PremiumSaudiVoiceClients.hasElevenLabsKey()) add("elevenlabs")
+                if (PremiumSaudiVoiceClients.hasLahajatiKey()) add("lahajati")
+                addAll(listOf("gemini", "polly", "soundoftext", "google_mp3", "namaa"))
+            }
+            SaudiVoiceSource.ELEVEN_LABS -> listOf("elevenlabs", "lahajati", "gemini", "polly", "soundoftext")
+            SaudiVoiceSource.LAHAJATI -> listOf("lahajati", "elevenlabs", "gemini", "polly", "soundoftext")
+            SaudiVoiceSource.GEMINI_SAUDI -> listOf("gemini", "elevenlabs", "lahajati", "polly", "soundoftext", "google_mp3")
             SaudiVoiceSource.POLLY_GULF -> listOf("polly", "soundoftext", "google_mp3", "gemini")
-            SaudiVoiceSource.NAMAA_SAUDI -> listOf("namaa", "gemini", "polly", "soundoftext", "google_mp3")
+            SaudiVoiceSource.NAMAA_SAUDI -> listOf("namaa", "elevenlabs", "lahajati", "gemini", "polly", "soundoftext", "google_mp3")
         }
 
         for (provider in order) {
             val file: File? = when (provider) {
+                "elevenlabs" -> {
+                    val f = PremiumSaudiVoiceClients.synthesizeViaElevenLabs(
+                        saudiText = spokenText,
+                        targetFile = dest
+                    )
+                    if (f != null) {
+                        _activeEngineBadge.value = "ElevenLabs بشري"
+                        _statusNote.value = "🎙️ صوت ElevenLabs البشري جاهز"
+                    }
+                    f
+                }
+                "lahajati" -> {
+                    val f = PremiumSaudiVoiceClients.synthesizeViaLahajati(
+                        saudiText = spokenText,
+                        targetFile = dest
+                    )
+                    if (f != null) {
+                        _activeEngineBadge.value = "لهجتي • سعودي أصيل"
+                        _statusNote.value = "🎙️ صوت لهجتي السعودي جاهز"
+                    }
+                    f
+                }
                 "gemini" -> {
                     val f = synthesizeViaGeminiSaudi(
                         arabicText = spokenText,
@@ -610,6 +669,8 @@ object HumanArabicVoiceService {
 
     private fun buildDiagnosticReason(): String {
         val parts = listOfNotNull(
+            PremiumSaudiVoiceClients.lastElevenLabsError?.take(22),
+            PremiumSaudiVoiceClients.lastLahajatiError?.take(22),
             lastGeminiError?.take(22),
             FreeArabicHumanVoiceClient.lastPollyError?.take(18),
             FreeArabicHumanVoiceClient.lastSoundOfTextError?.take(20),

@@ -44,6 +44,18 @@ object Keys {
     val googleRoutes: String
         get() = get("google_routes")
 
+    val elevenLabs: String
+        get() = get("elevenlabs")
+
+    val elevenLabsVoiceId: String
+        get() = get("elevenlabs_voice").ifBlank { "pNInz6obpgDQGcFmaJgB" }
+
+    val lahajati: String
+        get() = get("lahajati")
+
+    val lahajatiVoiceId: String
+        get() = get("lahajati_voice")
+
     fun isSet(v: String): Boolean = v.isNotBlank() && !v.startsWith("YOUR")
 
     fun raw(key: String): String = get(key)

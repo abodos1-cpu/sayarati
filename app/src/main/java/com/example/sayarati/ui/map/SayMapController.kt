@@ -135,6 +135,10 @@ class SayMapController {
     private val _is3dMode = MutableStateFlow(false)
     val is3dMode: StateFlow<Boolean> = _is3dMode.asStateFlow()
 
+    private val _isTeslaMode = MutableStateFlow(false)
+    val isTeslaMode: StateFlow<Boolean> = _isTeslaMode.asStateFlow()
+    private var was3dBeforeTesla: Boolean = false
+
     private val _car3DFrame = MutableStateFlow(Car3DFrame())
     val car3DFrame: StateFlow<Car3DFrame> = _car3DFrame.asStateFlow()
 
@@ -1595,7 +1599,7 @@ class SayMapController {
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder(cur)
                     .zoom(nextZoom)
-                    .tilt(if (_is3dMode.value) NAV_3D_TILT else cur.tilt)
+                    .tilt(activeTiltTarget(cur.tilt))
                     .build()
             ),
             260
@@ -1614,7 +1618,7 @@ class SayMapController {
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder(cur)
                     .zoom(nextZoom)
-                    .tilt(if (_is3dMode.value) NAV_3D_TILT else cur.tilt)
+                    .tilt(activeTiltTarget(cur.tilt))
                     .build()
             ),
             260
@@ -1632,11 +1636,22 @@ class SayMapController {
         m.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(cur).bearing(0.0).build()))
     }
 
+    private fun activeTiltTarget(fallbackTilt: Double = 0.0): Double = when {
+        _isTeslaMode.value -> TESLA_3D_TILT
+        _is3dMode.value -> NAV_3D_TILT
+        else -> fallbackTilt
+    }
+
     fun set3dMode(enabled: Boolean) {
         _is3dMode.value = enabled
+        if (!enabled) _isTeslaMode.value = false
         val m = map ?: return
         val cur = m.cameraPosition
-        val nextTilt = if (enabled) NAV_3D_TILT else 0.0
+        val nextTilt = when {
+            _isTeslaMode.value -> TESLA_3D_TILT
+            enabled -> NAV_3D_TILT
+            else -> 0.0
+        }
         m.animateCamera(
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder(cur).tilt(nextTilt).build()
@@ -1648,6 +1663,45 @@ class SayMapController {
     fun toggle3d(): Boolean {
         val next = !_is3dMode.value
         set3dMode(next)
+        return next
+    }
+
+    fun setTeslaMode(enabled: Boolean) {
+        if (enabled == _isTeslaMode.value) return
+        if (enabled) {
+            was3dBeforeTesla = _is3dMode.value
+            _isTeslaMode.value = true
+            _is3dMode.value = true
+            val m = map ?: return
+            val cur = m.cameraPosition
+            val targetZoom = maxOf(cur.zoom, 17.2).coerceAtMost(18.4)
+            m.animateCamera(
+                CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder(cur)
+                        .zoom(targetZoom)
+                        .tilt(TESLA_3D_TILT)
+                        .build()
+                ),
+                480
+            )
+        } else {
+            _isTeslaMode.value = false
+            _is3dMode.value = was3dBeforeTesla
+            val m = map ?: return
+            val cur = m.cameraPosition
+            val nextTilt = if (was3dBeforeTesla) NAV_3D_TILT else 0.0
+            m.animateCamera(
+                CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder(cur).tilt(nextTilt).build()
+                ),
+                420
+            )
+        }
+    }
+
+    fun toggleTeslaMode(): Boolean {
+        val next = !_isTeslaMode.value
+        setTeslaMode(next)
         return next
     }
 
@@ -1673,11 +1727,16 @@ class SayMapController {
                     else -> 14.8
                 }
                 if (navActive && toNext != null && toNext < 300.0) z += 0.7
-                z = z.coerceIn(12.0, 18.2)
+                if (_isTeslaMode.value) z += 0.6
+                z = z.coerceIn(12.0, if (_isTeslaMode.value) 18.4 else 18.2)
                 if (kotlin.math.abs(z - zoom) > 0.3) zoom = z
             }
         }
-        val desiredTilt = if (_is3dMode.value) NAV_3D_TILT else 0.0
+        val desiredTilt = when {
+            _isTeslaMode.value -> TESLA_3D_TILT
+            _is3dMode.value -> NAV_3D_TILT
+            else -> 0.0
+        }
         val prevLat = lastFollowLat
         val prevLng = lastFollowLng
         val movedM = if (prevLat != null && prevLng != null) GeoMath.meters(prevLat, prevLng, lat, lng) else 999.0
@@ -1732,6 +1791,7 @@ class SayMapController {
 
     companion object {
         const val NAV_3D_TILT = 58.0
+        const val TESLA_3D_TILT = 64.0
 
         fun trafficColorHexFor(severity: TrafficSeverity): String = when (severity) {
             TrafficSeverity.FREE -> "#2563EB"
