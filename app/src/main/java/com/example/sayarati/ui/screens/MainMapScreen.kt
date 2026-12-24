@@ -1157,7 +1157,11 @@ fun MainMapScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (advisorVoiceCtrl.isDirectAudio()) {
-                                        "🎤 تكلّم الآن (${recSec} ث) — اضغط إرسال عند الانتهاء"
+                                        if (advisorVoiceCtrl.hasHeardSpeech()) {
+                                            "🎤 جاري سماعك (${recSec} ث) — سيرسل تلقائياً عند السكوت"
+                                        } else {
+                                            "🎤 تكلّم الآن (${recSec} ث) — سيرسل تلقائياً بعد كلامك"
+                                        }
                                     } else {
                                         "🎤 جاري الاستماع لك الآن…"
                                     },
@@ -1245,7 +1249,7 @@ fun MainMapScreen(
                     SmartAdvisorCarCard(
                         reply = aiReply,
                         onExecuteAction = { act, q -> executeAdvisorAction(act, q) },
-                        onReplayVoice = { VoiceEngine.say(aiReply.spokenSummary, urgent = true) },
+                        onReplayVoice = { VoiceEngine.sayAdvisorReply(aiReply.spokenSummary) },
                         onOpenFullAdvisor = {
                             vm.dismissAdvisorCarCard()
                             advisorInitialTab = 0

@@ -229,48 +229,62 @@ object AppPrefs {
 
     const val MAX_TABS = 5
 
+    private fun safeGetString(key: String, def: String?): String? =
+        runCatching { prefs.getString(key, def) }.getOrDefault(def)
+
+    private fun safeGetFloat(key: String, def: Float): Float =
+        runCatching { prefs.getFloat(key, def) }.getOrDefault(def)
+
+    private fun safeGetBoolean(key: String, def: Boolean): Boolean =
+        runCatching { prefs.getBoolean(key, def) }.getOrDefault(def)
+
+    private fun safeGetInt(key: String, def: Int): Int =
+        runCatching { prefs.getInt(key, def) }.getOrDefault(def)
+
+    fun isInitialized(): Boolean = ::prefs.isInitialized
+
     fun init(context: Context) {
         FileStore.init(context)
         prefs = context.applicationContext.getSharedPreferences("sayarati_prefs", Context.MODE_PRIVATE)
-        _mode.value = when (prefs.getString("mode", null)) {
+        _mode.value = when (safeGetString("mode", null)) {
             "car" -> AppMode.CAR
             "phone" -> AppMode.PHONE
             else -> AppMode.PICKER
         }
         _ui.value = UiAppearance(
-            opacity = prefs.getFloat("ui_opacity", 0.94f),
-            tone = prefs.getFloat("ui_tone", 0.0f)
+            opacity = safeGetFloat("ui_opacity", 0.94f).coerceIn(0.4f, 1.0f),
+            tone = safeGetFloat("ui_tone", 0.0f).coerceIn(-1.0f, 1.0f)
         )
         _carIcon.value = CarIconConfig(
-            modelId = prefs.getString("car_icon_model", "sedan") ?: "sedan",
-            colorHex = prefs.getString("car_icon_color", "auto") ?: "auto",
-            size = prefs.getFloat("car_icon_size", 1.0f),
-            rotate = prefs.getBoolean("car_icon_rotate", true),
-            cone = prefs.getBoolean("car_icon_cone", true)
+            modelId = safeGetString("car_icon_model", "sedan") ?: "sedan",
+            colorHex = safeGetString("car_icon_color", "auto") ?: "auto",
+            size = safeGetFloat("car_icon_size", 1.0f).coerceIn(0.6f, 2.0f),
+            rotate = safeGetBoolean("car_icon_rotate", true),
+            cone = safeGetBoolean("car_icon_cone", true)
         )
-        _gpsRaw.value = prefs.getBoolean("gps_raw_v2", false)
-        _awakeAlways.value = prefs.getBoolean("awake_always", false)
-        _pins.value = loadPinsFromPrefs()
-        _meshEnabled.value = prefs.getBoolean("mesh_enabled", true)
-        _meshHelpedCount.value = prefs.getInt("mesh_helped_count", 0)
-        _emergencyPhone.value = prefs.getString("emergency_phone", "") ?: ""
-        _guardEnabled.value = prefs.getBoolean("guard_enabled", false)
-        _autoGuardOnPark.value = prefs.getBoolean("auto_guard_on_park", true)
-        _hudLayoutCar.value = loadHudLayout(phone = false)
-        _hudLayoutPhone.value = loadHudLayout(phone = true)
-        _displayMode.value = when (prefs.getString("display_mode", "auto")) {
+        _gpsRaw.value = safeGetBoolean("gps_raw_v2", false)
+        _awakeAlways.value = safeGetBoolean("awake_always", false)
+        _pins.value = runCatching { loadPinsFromPrefs() }.getOrDefault(emptyList())
+        _meshEnabled.value = safeGetBoolean("mesh_enabled", true)
+        _meshHelpedCount.value = safeGetInt("mesh_helped_count", 0)
+        _emergencyPhone.value = safeGetString("emergency_phone", "") ?: ""
+        _guardEnabled.value = safeGetBoolean("guard_enabled", false)
+        _autoGuardOnPark.value = safeGetBoolean("auto_guard_on_park", true)
+        _hudLayoutCar.value = runCatching { loadHudLayout(phone = false) }.getOrDefault(defaultHudLayout(phone = false))
+        _hudLayoutPhone.value = runCatching { loadHudLayout(phone = true) }.getOrDefault(defaultHudLayout(phone = true))
+        _displayMode.value = when (safeGetString("display_mode", "auto")) {
             "day" -> DisplayMode.DAY
             "night" -> DisplayMode.NIGHT
             else -> DisplayMode.AUTO
         }
-        _recentSearches.value = loadRecentSearchesFromPrefs()
+        _recentSearches.value = runCatching { loadRecentSearchesFromPrefs() }.getOrDefault(emptyList())
         _mapVisual.value = MapVisualConfig(
-            searchPinScale = prefs.getFloat("vis_search_pin_scale", 1.45f).coerceIn(0.9f, 2.0f),
-            searchPinColor = prefs.getString("vis_search_pin_color", "auto") ?: "auto",
-            savedPinScale = prefs.getFloat("vis_saved_pin_scale", 1.45f).coerceIn(0.9f, 2.0f),
-            routeColorHex = prefs.getString("vis_route_color", "#2563EB") ?: "#2563EB",
-            routePassedColorHex = prefs.getString("vis_route_passed_color", "#94A3B8") ?: "#94A3B8",
-            routeWidth = prefs.getFloat("vis_route_width", 8.5f).coerceIn(5.0f, 13.0f)
+            searchPinScale = safeGetFloat("vis_search_pin_scale", 1.45f).coerceIn(0.9f, 2.0f),
+            searchPinColor = safeGetString("vis_search_pin_color", "auto") ?: "auto",
+            savedPinScale = safeGetFloat("vis_saved_pin_scale", 1.45f).coerceIn(0.9f, 2.0f),
+            routeColorHex = safeGetString("vis_route_color", "#2563EB") ?: "#2563EB",
+            routePassedColorHex = safeGetString("vis_route_passed_color", "#94A3B8") ?: "#94A3B8",
+            routeWidth = safeGetFloat("vis_route_width", 8.5f).coerceIn(5.0f, 13.0f)
         )
     }
 

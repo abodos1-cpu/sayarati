@@ -119,8 +119,8 @@ object LiveCellScanner {
                     val mcc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.mccString?.toIntOrNull() else @Suppress("DEPRECATION") id.mcc
                     val mnc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.mncString?.toIntOrNull() else @Suppress("DEPRECATION") id.mnc
                     if (mcc == null || mnc == null || mcc <= 0 || mnc < 0) continue
-                    val tac = id.tac.takeIf { it != CellInfo.UNAVAILABLE && it > 0 && it < 65536 } ?: continue
-                    val cid = id.ci.takeIf { it != CellInfo.UNAVAILABLE && it > 0 }?.toLong() ?: continue
+                    val tac = id.tac.takeIf { it != Int.MAX_VALUE && it > 0 && it < 65536 } ?: continue
+                    val cid = id.ci.takeIf { it != Int.MAX_VALUE && it > 0 }?.toLong() ?: continue
                     val ss = ci.cellSignalStrength
                     out.add(LiveCellObservation(mcc, mnc, tac, cid, "LTE", ss.dbm, ss.level, ci.isRegistered))
                 }
@@ -129,8 +129,8 @@ object LiveCellScanner {
                     val mcc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.mccString?.toIntOrNull() else @Suppress("DEPRECATION") id.mcc
                     val mnc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.mncString?.toIntOrNull() else @Suppress("DEPRECATION") id.mnc
                     if (mcc == null || mnc == null || mcc <= 0 || mnc < 0) continue
-                    val lac = id.lac.takeIf { it != CellInfo.UNAVAILABLE && it > 0 && it < 65536 } ?: continue
-                    val cid = id.cid.takeIf { it != CellInfo.UNAVAILABLE && it > 0 }?.toLong() ?: continue
+                    val lac = id.lac.takeIf { it != Int.MAX_VALUE && it > 0 && it < 65536 } ?: continue
+                    val cid = id.cid.takeIf { it != Int.MAX_VALUE && it > 0 }?.toLong() ?: continue
                     val ss = ci.cellSignalStrength
                     out.add(LiveCellObservation(mcc, mnc, lac, cid, "UMTS", ss.dbm, ss.level, ci.isRegistered))
                 }
@@ -139,8 +139,8 @@ object LiveCellScanner {
                     val mcc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.mccString?.toIntOrNull() else @Suppress("DEPRECATION") id.mcc
                     val mnc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.mncString?.toIntOrNull() else @Suppress("DEPRECATION") id.mnc
                     if (mcc == null || mnc == null || mcc <= 0 || mnc < 0) continue
-                    val lac = id.lac.takeIf { it != CellInfo.UNAVAILABLE && it > 0 && it < 65536 } ?: continue
-                    val cid = id.cid.takeIf { it != CellInfo.UNAVAILABLE && it > 0 }?.toLong() ?: continue
+                    val lac = id.lac.takeIf { it != Int.MAX_VALUE && it > 0 && it < 65536 } ?: continue
+                    val cid = id.cid.takeIf { it != Int.MAX_VALUE && it > 0 }?.toLong() ?: continue
                     val ss = ci.cellSignalStrength
                     out.add(LiveCellObservation(mcc, mnc, lac, cid, "GSM", ss.dbm, ss.level, ci.isRegistered))
                 }

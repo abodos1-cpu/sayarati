@@ -1676,6 +1676,7 @@ class SayMapController {
      * by attaching OpenFreeMap's global vector building footprints underneath our route & car layers.
      */
     private fun sync3dBuildingsOverlay(s: Style) {
+        if (!s.isFullyLoaded) return
         val want3d = _isTeslaMode.value || _is3dMode.value
         runCatching {
             val existing = s.getLayer("say-buildings-3d")
@@ -1694,20 +1695,24 @@ class SayMapController {
             val heightExpr = Expression.interpolate(
                 Expression.linear(),
                 Expression.zoom(),
-                Expression.stop(13.5, 0),
+                Expression.stop(13.5f, 0.0f),
                 Expression.stop(
-                    14.8,
-                    Expression.coalesce(
-                        Expression.get("render_height"),
-                        Expression.get("height"),
-                        Expression.literal(15)
+                    14.8f,
+                    Expression.toNumber(
+                        Expression.coalesce(
+                            Expression.get("render_height"),
+                            Expression.get("height"),
+                            Expression.literal(15.0)
+                        )
                     )
                 )
             )
-            val baseExpr = Expression.coalesce(
-                Expression.get("render_min_height"),
-                Expression.get("min_height"),
-                Expression.literal(0)
+            val baseExpr = Expression.toNumber(
+                Expression.coalesce(
+                    Expression.get("render_min_height"),
+                    Expression.get("min_height"),
+                    Expression.literal(0.0)
+                )
             )
             val layer = FillExtrusionLayer("say-buildings-3d", "say-buildings-vec-src").apply {
                 sourceLayer = "building"
@@ -1856,7 +1861,7 @@ class SayMapController {
 
     companion object {
         const val NAV_3D_TILT = 58.0
-        const val TESLA_3D_TILT = 64.0
+        const val TESLA_3D_TILT = 60.0
 
         fun trafficColorHexFor(severity: TrafficSeverity): String = when (severity) {
             TrafficSeverity.FREE -> "#2563EB"

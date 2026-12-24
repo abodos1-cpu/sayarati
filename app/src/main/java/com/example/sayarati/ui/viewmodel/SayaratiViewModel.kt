@@ -4297,7 +4297,7 @@ class SayaratiViewModel(
             }.onSuccess { briefing ->
                 _advisor.value = _advisor.value.copy(kashtaLoading = false, kashtaBriefing = briefing)
                 if (briefing.spokenSummary.isNotBlank()) {
-                    VoiceEngine.say(briefing.spokenSummary, urgent = true)
+                    VoiceEngine.sayAdvisorReply(briefing.spokenSummary)
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -4326,7 +4326,7 @@ class SayaratiViewModel(
             }.onSuccess { comp ->
                 _advisor.value = _advisor.value.copy(compareLoading = false, placeComparison = comp)
                 if (comp.spokenSummary.isNotBlank()) {
-                    VoiceEngine.say(comp.spokenSummary, urgent = true)
+                    VoiceEngine.sayAdvisorReply(comp.spokenSummary)
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -4352,7 +4352,7 @@ class SayaratiViewModel(
             }.onSuccess { advice ->
                 _advisor.value = _advisor.value.copy(issueLoading = false, carIssueAdvice = advice)
                 if (advice.spokenSummary.isNotBlank()) {
-                    VoiceEngine.say(advice.spokenSummary, urgent = true)
+                    VoiceEngine.sayAdvisorReply(advice.spokenSummary)
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -4390,7 +4390,7 @@ class SayaratiViewModel(
             }.onSuccess { advice ->
                 _advisor.value = _advisor.value.copy(convoyLoading = false, convoyAdvice = advice)
                 if (advice.spokenSummary.isNotBlank()) {
-                    VoiceEngine.say(advice.spokenSummary, urgent = true)
+                    VoiceEngine.sayAdvisorReply(advice.spokenSummary)
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err

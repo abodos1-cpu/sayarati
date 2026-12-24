@@ -125,7 +125,8 @@ class PhoneGuardService : Service() {
         const val GUARD_MOVE_THRESHOLD_METERS = 35.0
 
         fun start(context: Context) {
-            if (FirebaseAuth.getInstance().currentUser == null) return
+            val signedIn = runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
+            if (!signedIn) return
             val intent = Intent(context, PhoneGuardService::class.java)
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
