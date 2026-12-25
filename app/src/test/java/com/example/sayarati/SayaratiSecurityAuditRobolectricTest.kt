@@ -243,4 +243,51 @@ class SayaratiSecurityAuditRobolectricTest {
             speechDecision
         )
     }
+
+    @Test
+    fun `configureAppCheck purges stale unverified debug secret and persists harness intent token`() {
+        val firebaseApp = com.google.firebase.FirebaseApp.getApps(context).firstOrNull()
+            ?: com.google.firebase.FirebaseApp.initializeApp(
+                context,
+                com.google.firebase.FirebaseOptions.Builder()
+                    .setApplicationId("1:1234567890:android:abcdef123456")
+                    .setApiKey("test-api-key-only")
+                    .setProjectId("test-project-id")
+                    .build()
+            )
+        assertNotNull("FirebaseApp must be initialized for App Check test", firebaseApp)
+
+        val persistenceKey = firebaseApp!!.persistenceKey
+        val debugPrefs = context.getSharedPreferences(
+            "com.google.firebase.appcheck.debug.store.$persistenceKey",
+            Context.MODE_PRIVATE
+        )
+        val metaPrefs = context.getSharedPreferences("sayarati_appcheck_meta", Context.MODE_PRIVATE)
+
+        // Case 1: Stale SDK-generated random UUID persisted from an older install, without verified intent flag
+        metaPrefs.edit().clear().commit()
+        debugPrefs.edit()
+            .putString("com.google.firebase.appcheck.debug.DEBUG_SECRET", "stale-random-uuid-0000")
+            .commit()
+
+        configureAppCheck(context, android.content.Intent())
+
+        assertFalse(
+            "Stale unverified DEBUG_SECRET must be purged on real devices with recaptcha_site_key",
+            debugPrefs.contains("com.google.firebase.appcheck.debug.DEBUG_SECRET")
+        )
+        assertFalse(metaPrefs.getBoolean("intent_token_verified", false))
+
+        // Case 2: Harness passes FIREBASE_APPCHECK_DEBUG_TOKEN via launch Intent
+        val harnessToken = "11111111-2222-3333-4444-555555555555"
+        val launchIntent = android.content.Intent().putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", harnessToken)
+
+        configureAppCheck(context, launchIntent)
+
+        assertEquals(
+            harnessToken,
+            debugPrefs.getString("com.google.firebase.appcheck.debug.DEBUG_SECRET", null)
+        )
+        assertTrue(metaPrefs.getBoolean("intent_token_verified", false))
+    }
 }

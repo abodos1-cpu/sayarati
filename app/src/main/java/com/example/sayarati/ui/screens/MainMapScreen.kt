@@ -1134,10 +1134,11 @@ fun MainMapScreen(
             // 3E-3. Draggable Floating Smart AI Advisor Button — stays accessible even in Auto-Hide Driving mode!
             if (!searchFocus && !cockpitActive) {
                 val aiPos = anchorFor("ai_advisor")
+                val effectiveAiY = if (isDesertEnv && !hudEditMode && aiPos.yFrac < 0.30f) 0.32f else aiPos.yFrac
                 DraggableHudSlot(
                     slotKey = "ai_advisor",
                     xFrac = aiPos.xFrac,
-                    yFrac = aiPos.yFrac,
+                    yFrac = effectiveAiY,
                     scale = if (navFocus || hudIdleHidden) aiPos.scale * 0.86f else aiPos.scale,
                     containerWidthPx = containerW,
                     containerHeightPx = containerH,

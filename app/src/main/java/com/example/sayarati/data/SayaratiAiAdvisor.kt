@@ -317,8 +317,14 @@ object SayaratiAiAdvisor {
         return when {
             err is TimeoutCancellationException || "timeout" in low || "deadline" in low ->
                 "استغرق المستشار وقتاً أطول من المعتاد — حاول مرة ثانية"
-            "app check" in low || "403" in low ->
-                "تعذّر التحقق من صلاحية التطبيق (App Check 403) — أعد تشغيل التطبيق أو تحقق من إعداد Firebase"
+            "app check" in low || "403" in low -> {
+                val hint = msg.replace(Regex("\\s+"), " ").trim().take(85)
+                if (hint.isNotBlank()) {
+                    "تعذّر التحقق من صلاحية التطبيق (403): $hint"
+                } else {
+                    "تعذّر التحقق من صلاحية التطبيق (App Check 403) — أعد تشغيل التطبيق"
+                }
+            }
             "429" in low || "quota" in low || "resource_exhausted" in low ->
                 "تم الوصول للحد المؤقت لطلبات المستشار — انتظر لحظات وحاول مرة أخرى"
             "unable to resolve host" in low || "failed to connect" in low || "network" in low || "internet" in low ->

@@ -4279,9 +4279,6 @@ class SayaratiViewModel(
                 error = null,
                 chatMessages = (_advisor.value.chatMessages + userMsg).takeLast(14)
             )
-            if (showFloatingCard) {
-                emitToast("✨ جاري استشارة المستشار الذكي…")
-            }
             runCatching {
                 val snapshot = buildDrivingContextSnapshot()
                 SayaratiAiAdvisor.askDrivingAssistant(clean, snapshot)
@@ -4307,7 +4304,6 @@ class SayaratiViewModel(
                 android.util.Log.e("SayaratiVM", "askSmartAdvisor failed", err)
                 val msg = SayaratiAiAdvisor.formatAdvisorError(err)
                 _advisor.value = _advisor.value.copy(loading = false, error = msg)
-                emitToast("⚠️ $msg")
             }
         }
     }
@@ -4319,13 +4315,12 @@ class SayaratiViewModel(
         showFloatingCard: Boolean = true
     ) {
         if (audioBytes.size < 512) {
-            emitToast("التسجيل الصوتي قصير جداً — حاول مرة ثانية")
+            reportAdvisorError("التسجيل الصوتي قصير جداً — حاول مرة ثانية")
             return
         }
         advisorJob?.cancel()
         advisorJob = viewModelScope.launch {
             _advisor.value = _advisor.value.copy(loading = true, error = null)
-            emitToast("✨ جاري تحليل رسالتك الصوتية بدقة…")
             runCatching {
                 val snapshot = buildDrivingContextSnapshot()
                 SayaratiAiAdvisor.askDrivingAssistantAudio(audioBytes, mimeType, snapshot)
@@ -4353,7 +4348,6 @@ class SayaratiViewModel(
                 android.util.Log.e("SayaratiVM", "askSmartAdvisorAudio failed", err)
                 val msg = SayaratiAiAdvisor.formatAdvisorError(err)
                 _advisor.value = _advisor.value.copy(loading = false, error = msg)
-                emitToast("⚠️ $msg")
             }
         }
     }
