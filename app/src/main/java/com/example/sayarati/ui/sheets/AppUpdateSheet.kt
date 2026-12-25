@@ -73,6 +73,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -426,9 +427,14 @@ fun AppUpdateSheetContent() {
     }
 
     fun openExternalUrl(url: String) {
-        if (!url.startsWith("https://github.com/")) return
+        val parsed = url.trim().toHttpUrlOrNull() ?: return
+        if (!parsed.isHttps || parsed.host != "github.com" || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+            return
+        }
         runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(parsed.toString())).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             context.startActivity(intent)
         }
     }

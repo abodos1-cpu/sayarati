@@ -40,8 +40,7 @@ fun handleFirestoreError(exception: Throwable, operationType: OperationType, pat
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
-    val auth = FirebaseAuth.getInstance()
-    val currentUser = auth.currentUser
+    val currentUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
 
     val providerInfoList = currentUser?.providerData?.map { provider ->
         JSONObject().apply {
@@ -218,11 +217,12 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         )
     )
 
-    private val auth = FirebaseAuth.getInstance()
+    private val auth: FirebaseAuth?
+        get() = runCatching { FirebaseAuth.getInstance() }.getOrNull()
     private val carDocKnownExists = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun requireUserId(): String {
-        return auth.currentUser?.uid
+        return auth?.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
     }
 
@@ -244,7 +244,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                     val toLog = fsErr ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.GET, path)
                     }
                     throw error
@@ -266,7 +266,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                     val toLog = fsErr ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -288,7 +288,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                     val toLog = fsErr ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.GET, path)
                     }
                     throw error
@@ -312,7 +312,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                     val toLog = fsErr ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -334,7 +334,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         motionAlertAt: Long = 0L,
         carId: String = "primary"
     ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/cars/$carId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/cars/$carId"
         return try {
             val uid = requireUserId()
             val safeId = sanitizeId(carId)
@@ -406,7 +406,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         lng: Double,
         recordedAt: Long
     ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
         return try {
             val uid = requireUserId()
             val safeId = sanitizeId(pinId)
@@ -451,7 +451,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun updatePinIcon(pinId: String, icon: String): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
         return try {
             val uid = requireUserId()
             val safeId = sanitizeId(pinId)
@@ -474,7 +474,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun deletePin(pinId: String): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
         return try {
             val uid = requireUserId()
             val safeId = sanitizeId(pinId)
@@ -491,7 +491,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun upsertLookSettings(car: CarIconConfig, ui: UiAppearance): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/settings/look"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/settings/look"
         return try {
             val uid = requireUserId()
             val ref = db.collection("users").document(uid).collection("settings").document("look")
@@ -547,7 +547,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         spd: Int,
         recordedAt: Long
     ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/trail/$pointId"
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/trail/$pointId"
         return try {
             val uid = requireUserId()
             val safeId = sanitizeId(pointId)
@@ -604,7 +604,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                     val toLog = fsErr ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.GET, path)
                     }
                     throw error
@@ -763,7 +763,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                     val toLog = fsErr ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.GET, path)
                     }
                     throw error
@@ -790,7 +790,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                     val toLog = fsErr ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -812,7 +812,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         val norm = normalizeConvoyCode(code)
         if (!isValidConvoyCode(norm)) return Result.failure(IllegalArgumentException("Invalid convoy code"))
         val safeStatus = if (status in setOf("ok", "stop", "stuck", "gather")) status else "ok"
-        var docPath = "convoys/$norm/members/${auth.currentUser?.uid ?: "unauthenticated"}"
+        var docPath = "convoys/$norm/members/${auth?.currentUser?.uid ?: "unauthenticated"}"
         return try {
             val uid = requireUserId()
             val ref = db.collection("convoys").document(norm).collection("members").document(uid)
@@ -860,7 +860,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                     val toLog = fsErr ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -880,7 +880,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         recordedAt: Long
     ): Result<Unit> {
         val safeId = sanitizeId(hazardId)
-        val safeType = if (type in setOf("bump", "pothole", "radar", "sand", "camel", "flood", "police")) type else "bump"
+        val safeType = if (type in setOf("bump", "pothole", "radar", "avg_radar", "sand", "dust", "camel", "flood", "police", "traffic")) type else "bump"
         val normConvoy = normalizeConvoyCode(convoyCode).let { if (isValidConvoyCode(it)) it else "" }
         val docPath = "road_hazards/$safeId"
         return try {
@@ -981,7 +981,7 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
                     val toLog = fsErr ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error

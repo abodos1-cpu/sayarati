@@ -221,5 +221,106 @@ class SayaratiUiSmokeRobolectricTest {
         sp.edit().clear().commit()
         AppPrefs.init(app)
     }
+
+    @Test
+    fun cityDesertPillAndDesertStripAndCleanDockComposeCleanly() {
+        AppPrefs.setDrivingEnvMode(com.example.sayarati.model.DrivingEnvMode.DESERT)
+        composeRule.setContent {
+            SayaratiTheme {
+                androidx.compose.foundation.layout.Column {
+                    com.example.sayarati.ui.components.CityDesertModePill(
+                        mode = com.example.sayarati.model.DrivingEnvMode.DESERT,
+                        onSelect = {}
+                    )
+                    com.example.sayarati.ui.components.DesertTelemetryStrip(
+                        lat = 24.7136,
+                        lng = 46.6753,
+                        solarHint = "الغروب 5:18 م",
+                        backModeActive = false,
+                        onCopyCoords = {},
+                        onOpenDesertGuide = {},
+                        onNearestTower = {},
+                        onToggleBackMode = {},
+                        onOpenOfflineMaps = {}
+                    )
+                    com.example.sayarati.ui.components.CleanBottomDriveDock(
+                        compact = true,
+                        parkingSpot = null,
+                        envMode = com.example.sayarati.model.DrivingEnvMode.CITY,
+                        toolsExpanded = false,
+                        navTabs = emptyList(),
+                        onSearchTap = {},
+                        onVoiceAdvisorTap = {},
+                        onQuickHomeTap = {},
+                        onQuickWorkTap = {},
+                        onParkingOrKashtaTap = {},
+                        onToggleTools = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("city_desert_mode_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("desert_telemetry_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("clean_bottom_drive_dock").assertIsDisplayed()
+        AppPrefs.setDrivingEnvMode(com.example.sayarati.model.DrivingEnvMode.CITY)
+    }
+
+    @Test
+    fun smartParkingSheetAndCarCockpitComposeAndPersistCleanly() {
+        val spot = com.example.sayarati.model.ParkingSpotRecord(
+            lat = 24.7136,
+            lng = 46.6753,
+            floorLabel = "B1",
+            pillarCode = "C-14",
+            autoSaved = true,
+            btDeviceName = "Haval H9"
+        )
+        AppPrefs.saveParkingSpot(spot)
+        assert(AppPrefs.parkingSpot.value?.pillarCode == "C-14")
+        assert(com.example.sayarati.model.RoadHazardType.fromId("dust") == com.example.sayarati.model.RoadHazardType.DUST_STORM)
+        assert(com.example.sayarati.model.RoadHazardType.fromId("avg_radar") == com.example.sayarati.model.RoadHazardType.AVG_SPEED_CAM)
+
+        composeRule.setContent {
+            SayaratiTheme {
+                com.example.sayarati.ui.sheets.SmartParkingSheetContent(
+                    userOrigin = 24.7140 to 46.6755,
+                    onSaveNow = { _, _, _ -> true },
+                    onNavigateToCar = {},
+                    onClearSpot = { AppPrefs.clearParkingSpot() },
+                    onToast = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("smart_parking_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("parking_go_car_btn").assertIsDisplayed()
+        AppPrefs.clearParkingSpot()
+    }
+
+    @Test
+    fun carLandscapeCockpitComposesCleanly() {
+        composeRule.setContent {
+            SayaratiTheme {
+                com.example.sayarati.ui.components.CarLandscapeCockpitOverlay(
+                    speed = SpeedUiState(speed = 112, limit = 120, avgZoneSpeed = 115, inAvgSpeedZone = true),
+                    nav = NavUiState(),
+                    envMode = com.example.sayarati.model.DrivingEnvMode.CITY,
+                    advisorLoading = false,
+                    advisorListening = false,
+                    onVoiceAdvisorTap = {},
+                    onQuickHazardTap = {},
+                    onHomeTap = {},
+                    onParkingTap = {},
+                    onToggleEnvMode = {},
+                    onExitCockpit = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("car_landscape_cockpit").assertIsDisplayed()
+        composeRule.onNodeWithTag("car_cockpit_voice_btn").assertIsDisplayed()
+    }
 }
+
 

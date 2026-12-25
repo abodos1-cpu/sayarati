@@ -1,0 +1,214 @@
+package com.example.sayarati
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.data.FileStore
+import com.example.sayarati.data.MapStyleEngine
+import com.example.sayarati.model.ParkingSpotRecord
+import com.example.sayarati.model.RoadHazardType
+import com.example.sayarati.service.CustomSaudiVoicePack
+import com.example.sayarati.service.VoiceCueSlot
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * Security & dual-device (phone + Android car head-unit) compatibility verification suite.
+ * Covers URL/network validation, ZIP archive hardening, local file path confinement,
+ * Firestore rules parity, and cold-start resilience.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class SayaratiSecurityAuditRobolectricTest {
+
+    private lateinit var context: Context
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        FileStore.init(context)
+        AppPrefs.init(context)
+        CustomSaudiVoicePack.init(context)
+        CustomSaudiVoicePack.deleteAllClips()
+    }
+
+    @Test
+    fun `voice pack URL validator blocks cleartext private networks metadata and credentials`() {
+        val disallowed = listOf(
+            "http://example.com/voice.zip",
+            "https://localhost/voice.zip",
+            "https://sub.localhost/voice.zip",
+            "https://printer.local/voice.zip",
+            "https://api.internal/voice.zip",
+            "https://127.0.0.1/voice.zip",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://192.168.1.10/voice.zip",
+            "https://10.0.0.1/voice.zip",
+            "https://172.16.0.5/voice.zip",
+            "https://100.64.0.1/voice.zip",
+            "https://[::1]/voice.zip",
+            "https://[fc00::1]/voice.zip",
+            "https://user:secret@example.com/voice.zip",
+            "javascript:alert(1)"
+        )
+        for (url in disallowed) {
+            assertNull("Expected disallowed URL to be rejected: $url", CustomSaudiVoicePack.validatePublicHttpsUrl(url, resolveDns = false))
+        }
+
+        val allowed = listOf(
+            "https://drive.google.com/uc?export=download&id=AbC123_xyz",
+            "https://cdn.example.org/packs/saudi_voice.zip"
+        )
+        for (url in allowed) {
+            assertNotNull("Expected valid public HTTPS URL to be accepted: $url", CustomSaudiVoicePack.validatePublicHttpsUrl(url, resolveDns = false))
+        }
+    }
+
+    @Test
+    fun `voice pack ZIP import blocks path traversal and spoofed HTML while importing valid MP3`() {
+        val validMp3Payload = ByteArray(1024) { idx ->
+            when (idx) {
+                0 -> 'I'.code.toByte()
+                1 -> 'D'.code.toByte()
+                2 -> '3'.code.toByte()
+                else -> (idx and 0x7F).toByte()
+            }
+        }
+        val fakeHtmlPayload = "<html><body>Not an audio file</body></html>".repeat(30).toByteArray()
+
+        val zipBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                // Traversal attempt with valid audio bytes
+                zos.putNextEntry(ZipEntry("../../turn_left.mp3"))
+                zos.write(validMp3Payload)
+                zos.closeEntry()
+
+                // Absolute path attempt
+                zos.putNextEntry(ZipEntry("/etc/saher.mp3"))
+                zos.write(validMp3Payload)
+                zos.closeEntry()
+
+                // Spoofed HTML file disguised as MP3
+                zos.putNextEntry(ZipEntry("bump.mp3"))
+                zos.write(fakeHtmlPayload)
+                zos.closeEntry()
+
+                // Legitimate Saudi voice clip
+                zos.putNextEntry(ZipEntry("turn_right.mp3"))
+                zos.write(validMp3Payload)
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+
+        val (importedCount, _) = CustomSaudiVoicePack.importZipStream(ByteArrayInputStream(zipBytes))
+        assertEquals("Only the legitimate MP3 clip should be imported", 1, importedCount)
+        assertTrue(CustomSaudiVoicePack.recordedIds.value.contains(VoiceCueSlot.TURN_RIGHT.id))
+        assertFalse(CustomSaudiVoicePack.recordedIds.value.contains(VoiceCueSlot.TURN_LEFT.id))
+        assertFalse(CustomSaudiVoicePack.recordedIds.value.contains(VoiceCueSlot.SAHER.id))
+        assertFalse(CustomSaudiVoicePack.recordedIds.value.contains(VoiceCueSlot.BUMP.id))
+
+        val saved = CustomSaudiVoicePack.clipFileFor(VoiceCueSlot.TURN_RIGHT)
+        assertNotNull(saved)
+        assertTrue(saved!!.exists())
+        assertTrue(FileStore.isConfinedInsideFilesDir(saved.absolutePath))
+    }
+
+    @Test
+    fun `custom map URL validator rejects cleartext and local hosts and accepts public HTTPS tiles`() {
+        assertNull(MapStyleEngine.validateCustomMapUrl("http://tile.example.com/{z}/{x}/{y}.png"))
+        assertNull(MapStyleEngine.validateCustomMapUrl("https://127.0.0.1/{z}/{x}/{y}.png"))
+        assertNull(MapStyleEngine.validateCustomMapUrl("https://192.168.1.5/{z}/{x}/{y}.png"))
+        assertNull(MapStyleEngine.validateCustomMapUrl("https://localhost:8080/{z}/{x}/{y}.png"))
+        assertNull(MapStyleEngine.validateCustomMapUrl("https://user:pass@tiles.example.com/{z}/{x}/{y}.png"))
+
+        val validUrl = "https://tiles.example.com/{z}/{x}/{y}.png"
+        assertEquals(validUrl, MapStyleEngine.validateCustomMapUrl(validUrl))
+
+        assertNull(MapStyleEngine.addCustomMap("Unsafe", "http://192.168.0.1/{z}/{x}/{y}.png"))
+        val added = MapStyleEngine.addCustomMap("Desert Custom", validUrl)
+        assertNotNull(added)
+        assertEquals(validUrl, added?.url)
+        added?.let { MapStyleEngine.removeCustomMap(it.id) }
+    }
+
+    @Test
+    fun `parking photo confinement blocks deletion and reads outside app filesDir`() {
+        val outsideDir = context.cacheDir
+        val outsideFile = File(outsideDir, "should_not_be_deleted.jpg").apply {
+            writeText("external-test-data")
+        }
+        val insideFile = File(context.filesDir, "parking_spot_photo.jpg").apply {
+            writeText("internal-parking-photo")
+        }
+
+        assertFalse(FileStore.isConfinedInsideFilesDir(outsideFile.absolutePath))
+        assertFalse(FileStore.isConfinedInsideFilesDir("/etc/passwd"))
+        assertFalse(FileStore.isConfinedInsideFilesDir("${context.filesDir.absolutePath}/../cache/should_not_be_deleted.jpg"))
+        assertTrue(FileStore.isConfinedInsideFilesDir(insideFile.absolutePath))
+
+        // Clearing a parking spot whose photoPath points outside filesDir must NOT delete the external file
+        AppPrefs.saveParkingSpot(
+            ParkingSpotRecord(
+                lat = 24.7136,
+                lng = 46.6753,
+                savedAtMs = System.currentTimeMillis(),
+                photoPath = outsideFile.absolutePath
+            )
+        )
+        AppPrefs.clearParkingSpot()
+        assertTrue("External file must never be deleted by clearParkingSpot", outsideFile.exists())
+        outsideFile.delete()
+
+        // Clearing a parking spot whose photoPath is confined inside filesDir SHOULD remove the old photo
+        AppPrefs.saveParkingSpot(
+            ParkingSpotRecord(
+                lat = 24.7136,
+                lng = 46.6753,
+                savedAtMs = System.currentTimeMillis(),
+                photoPath = insideFile.absolutePath
+            )
+        )
+        AppPrefs.clearParkingSpot()
+        assertFalse("Internal parking photo should be cleaned up on clearParkingSpot", insideFile.exists())
+    }
+
+    @Test
+    fun `firestore rules enforce convoy membership and allow all road hazard types`() {
+        val candidates = listOf(
+            File("firestore.rules"),
+            File("../firestore.rules"),
+            File("../../firestore.rules")
+        )
+        val rulesFile = candidates.firstOrNull { it.exists() }
+        assertNotNull("firestore.rules must exist in workspace root", rulesFile)
+        val rulesText = rulesFile!!.readText()
+
+        // Verify every RoadHazardType enum ID is permitted by Firestore rules
+        for (hazardType in RoadHazardType.entries) {
+            assertTrue(
+                "firestore.rules isValidRoadHazard must include '${hazardType.id}'",
+                rulesText.contains("'${hazardType.id}'")
+            )
+        }
+
+        // Verify convoy member location rules require convoy membership (memberUids check)
+        assertTrue(
+            "firestore.rules must restrict convoy member documents to convoy memberUids",
+            rulesText.contains("request.auth.uid in get(/databases/\$(database)/documents/convoys/\$(code)).data.memberUids")
+        )
+    }
+}

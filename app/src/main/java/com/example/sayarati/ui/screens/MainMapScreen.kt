@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.OpenWith
@@ -83,8 +84,10 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -167,6 +170,12 @@ import com.example.sayarati.ui.components.SelectedHazardPopupCard
 import com.example.sayarati.ui.components.ShortcutPickerSheetContent
 import com.example.sayarati.ui.components.SideBtn
 import com.example.sayarati.ui.components.SmartAdvisorCarCard
+import com.example.sayarati.model.DrivingEnvMode
+import com.example.sayarati.service.CarBluetoothParkWatcher
+import com.example.sayarati.ui.components.CarLandscapeCockpitOverlay
+import com.example.sayarati.ui.components.CityDesertModePill
+import com.example.sayarati.ui.components.CleanBottomDriveDock
+import com.example.sayarati.ui.components.DesertTelemetryStrip
 import com.example.sayarati.ui.components.SmartAdvisorFloatingButton
 import com.example.sayarati.ui.components.SmartAdvisorSheetContent
 import com.example.sayarati.ui.components.SmartCommuteChip
@@ -199,6 +208,7 @@ import com.example.sayarati.ui.sheets.PlaceSheetContent
 import com.example.sayarati.ui.sheets.QrPairingDialog
 import com.example.sayarati.ui.sheets.SavePinDialog
 import com.example.sayarati.ui.sheets.SearchSheetContent
+import com.example.sayarati.ui.sheets.SmartParkingSheetContent
 import com.example.sayarati.ui.sheets.SpeedLimitDialog
 import com.example.sayarati.ui.sheets.TabsSheetContent
 import com.example.sayarati.ui.sheets.TripHistorySheetContent
@@ -214,7 +224,7 @@ import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import java.util.Locale
 
 private enum class ActiveSheet {
-    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP, HAZARDS, AI_ADVISOR, TRIP_PLANNER, DESERT_SOS
+    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP, HAZARDS, AI_ADVISOR, TRIP_PLANNER, DESERT_SOS, PARKING
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -266,6 +276,10 @@ fun MainMapScreen(
     val smartCommute by vm.smartCommute.collectAsState()
     val is3dMode by vm.mapController.is3dMode.collectAsState()
     val isTeslaMode by vm.mapController.isTeslaMode.collectAsState()
+    val drivingEnvMode by AppPrefs.drivingEnvMode.collectAsState()
+    val autoHideHud by AppPrefs.autoHideHud.collectAsState()
+    val carCockpitMode by AppPrefs.carCockpitMode.collectAsState()
+    val parkingSpot by AppPrefs.parkingSpot.collectAsState()
 
     var prevSpeedKmh by remember { mutableIntStateOf(0) }
     var isTeslaBraking by remember { mutableStateOf(false) }
@@ -302,6 +316,9 @@ fun MainMapScreen(
     BackHandler(enabled = isTeslaMode && !searchMap.active && sheet == ActiveSheet.NONE) {
         vm.setTeslaMode(false)
     }
+    BackHandler(enabled = carCockpitMode && !isTeslaMode && !searchMap.active && sheet == ActiveSheet.NONE) {
+        AppPrefs.setCarCockpitMode(false)
+    }
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
     var desertGuideTarget by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
     var advisorInitialTab by remember { mutableStateOf(0) }
@@ -310,6 +327,43 @@ fun MainMapScreen(
     var hazardBarOpen by remember { mutableStateOf(false) }
     var hudEditMode by remember { mutableStateOf(false) }
     var selectedHudKey by remember { mutableStateOf<String?>(null) }
+    var dockToolsExpanded by remember { mutableStateOf(false) }
+    var hudWakeNonce by remember { mutableIntStateOf(0) }
+    var hudIdleHidden by remember { mutableStateOf(false) }
+
+    // Auto-Hide Clean Map Mode while driving (hides secondary chrome after 5s at >= 15 km/h; any map tap wakes it!)
+    LaunchedEffect(autoHideHud, speed.speed >= 15, hudEditMode, sheet, searchMap.active, hazardBarOpen, hudWakeNonce) {
+        val shouldAutoHide = autoHideHud &&
+            speed.speed >= 15 &&
+            !hudEditMode &&
+            sheet == ActiveSheet.NONE &&
+            !searchMap.active &&
+            !hazardBarOpen
+        if (!shouldAutoHide) {
+            hudIdleHidden = false
+        } else {
+            hudIdleHidden = false
+            kotlinx.coroutines.delay(5_000L)
+            hudIdleHidden = true
+        }
+    }
+
+    // Zero-Effort Bluetooth Disconnect Smart Parking Watcher (Phone Mode only; car head units are the BT host)
+    DisposableEffect(context, isPhone) {
+        if (!isPhone) {
+            onDispose { }
+        } else {
+            val watcher = CarBluetoothParkWatcher(
+                context = context,
+                latestLocationProvider = { vm.currentUserOrigin() },
+                onAutoParked = {
+                    vm.emitToast("🅿️ تم حفظ موقف سيارتك تلقائياً بعد فصل البلوتوث")
+                }
+            )
+            watcher.register()
+            onDispose { watcher.unregister() }
+        }
+    }
 
     // Dialog states
     var pinDraft by remember { mutableStateOf<Triple<Double, Double, String>?>(null) }
@@ -418,10 +472,10 @@ fun MainMapScreen(
         }
     }
 
-    // Keep screen awake when needed
+    // Keep screen awake when needed (works cleanly on both phones & car head units even in wrapped contexts)
     val keepAwake = awakeAlways || nav.active || nav.loading
     DisposableEffect(keepAwake) {
-        val window = (context as? Activity)?.window
+        val window = context.findActivity()?.window
         if (keepAwake) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
@@ -504,6 +558,7 @@ fun MainMapScreen(
             "layers" -> sheet = ActiveSheet.LAYERS
             "locate" -> vm.locateMe()
             "find_car" -> if (isPhone) vm.findCar() else vm.locateMe()
+            "parking" -> sheet = ActiveSheet.PARKING
             "guard" -> {
                 if (isPhone) {
                     vm.togglePhoneGuard()
@@ -543,13 +598,25 @@ fun MainMapScreen(
             controller = vm.mapController,
             styleContent = styleJson,
             onStyleReady = { vm.redrawOverlays() },
-            onUserMove = { vm.pauseFollow() },
+            onUserMove = {
+                hudWakeNonce++
+                hudIdleHidden = false
+                vm.pauseFollow()
+            },
             onIdle = { vm.onMapIdle() },
             onTap = { lat, lng ->
-                if (hudEditMode) selectedHudKey = null
-                else vm.onMapTap(lat, lng)
+                hudWakeNonce++
+                if (hudIdleHidden) {
+                    hudIdleHidden = false
+                } else if (hudEditMode) {
+                    selectedHudKey = null
+                } else {
+                    vm.onMapTap(lat, lng)
+                }
             },
             onLongPress = { lat, lng ->
+                hudWakeNonce++
+                hudIdleHidden = false
                 if (!hudEditMode) {
                     vm.clearIdentify()
                     vm.mapController.updatePicked(lat, lng)
@@ -744,9 +811,53 @@ fun MainMapScreen(
 
             val searchFocus = searchMap.active && !hudEditMode
             val navFocus = (nav.active || nav.previewMode) && !hudEditMode
+            val cockpitActive = carCockpitMode && !hudEditMode && !searchMap.active && !isTeslaMode
+            val isDesertEnv = drivingEnvMode == DrivingEnvMode.DESERT
+            val normBearing = ((camera.bearing % 360.0) + 360.0) % 360.0
+            val mapRotatedOffNorth = normBearing > 5.0 && normBearing < 355.0
 
-            // 3B. Pro Compass — hides during Search focus, scales down subtly during active Navigation
-            if (!searchFocus) {
+            // 3A-2. Top-Center City vs. Desert 1-Tap Mode Pill & Desert Telemetry Strip
+            if (!hudEditMode && !searchFocus && !showTopContextBanner && !cockpitActive && !hudIdleHidden) {
+                val badgePos = if (!isPhone) carStatus.pos else userPos
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                ) {
+                    CityDesertModePill(
+                        mode = drivingEnvMode,
+                        onSelect = { env ->
+                            hudWakeNonce++
+                            vm.setDrivingEnvMode(env)
+                        }
+                    )
+                    AnimatedVisibility(
+                        visible = isDesertEnv && !navFocus && !isTeslaMode,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        DesertTelemetryStrip(
+                            lat = badgePos?.lat ?: camera.lat,
+                            lng = badgePos?.lng ?: camera.lng,
+                            solarHint = solarHint,
+                            backModeActive = backMode,
+                            onCopyCoords = { copyText(it, "تم نسخ الإحداثية ✅") },
+                            onOpenDesertGuide = { openDesertGuideAtCurrent() },
+                            onNearestTower = { vm.findNearestTower() },
+                            onToggleBackMode = { vm.toggleBackMode() },
+                            onOpenOfflineMaps = { sheet = ActiveSheet.OFFLINE },
+                            modifier = Modifier.widthIn(max = barWidth)
+                        )
+                    }
+                }
+            }
+
+            // 3B. Smart Compass — in City mode appears ONLY when map rotates off North; always visible in Desert mode!
+            val showSmartCompass = hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden && (isDesertEnv || mapRotatedOffNorth))
+            if (showSmartCompass) {
             val compassPos = anchorFor("compass")
             DraggableHudSlot(
                 slotKey = "compass",
@@ -772,8 +883,8 @@ fun MainMapScreen(
             }
             }
 
-            // 3B-2. Zoom In (+) / Zoom Out (-) / 3D Controls — stays visible during active Navigation!
-            if (!searchFocus) {
+            // 3B-2. Zoom Controls — hidden in clean City mode (pinch-to-zoom is native!); shown in Desert mode or HUD Edit Mode
+            if (hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden && isDesertEnv)) {
             val zoomPos = anchorFor("zoom_controls")
             DraggableHudSlot(
                 slotKey = "zoom_controls",
@@ -799,8 +910,8 @@ fun MainMapScreen(
             }
             }
 
-            // 3C. Side Controls — hides during Search, compact & minimal during Navigation
-            if (!searchFocus) {
+            // 3C. Side Controls — hides cleanly during Search, Car Cockpit, or Auto-Hide Driving mode
+            if (hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden)) {
             val sidePos = anchorFor("side_controls")
             val sideHc = rememberHudColors()
             DraggableHudSlot(
@@ -924,8 +1035,8 @@ fun MainMapScreen(
             }
             }
 
-            // 3D. Current Location Coordinates Badge — auto-hides during Search, Navigation, Tesla 3D, or top banner
-            if (hudEditMode || (!showTopContextBanner && !searchFocus && !navFocus && !isTeslaMode)) {
+            // 3D. Coords Badge — hidden in City mode (Desert mode shows it inside DesertTelemetryStrip); editable in HUD Edit Mode
+            if (hudEditMode) {
                 val coordsPos = anchorFor("coords")
                 val badgePos = if (!isPhone) carStatus.pos else userPos
                 DraggableHudSlot(
@@ -951,12 +1062,12 @@ fun MainMapScreen(
                 }
             }
 
-            // 3E. Speed Badge — freely movable & resizable (hidden when Tesla cockpit already shows oversized telemetry)
+            // 3E. Speed Badge — freely movable & resizable (hidden when Tesla or Car Cockpit already shows oversized telemetry)
             val speedPos = anchorFor("speed")
             val effectiveSpeed = if (hudEditMode && speed.speed < 5 && speed.camDist == null) {
                 speed.copy(speed = 80, limit = speed.limit ?: 120)
             } else speed
-            if (!isTeslaMode && (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null)) {
+            if (!isTeslaMode && !cockpitActive && (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null || effectiveSpeed.inAvgSpeedZone)) {
                 DraggableHudSlot(
                     slotKey = "speed",
                     xFrac = speedPos.xFrac,
@@ -979,14 +1090,14 @@ fun MainMapScreen(
                 }
             }
 
-            // 3E-2. 1-Tap Quick Road Hazard Button — hides during Search, slightly more compact during Navigation
-            if (!searchFocus) {
+            // 3E-2. 1-Tap Quick Road Hazard Button — stays accessible even in Auto-Hide Driving mode!
+            if (!searchFocus && !cockpitActive) {
             val hazardBtnPos = anchorFor("hazard_btn")
             DraggableHudSlot(
                 slotKey = "hazard_btn",
                 xFrac = hazardBtnPos.xFrac,
                 yFrac = hazardBtnPos.yFrac,
-                scale = if (navFocus) hazardBtnPos.scale * 0.86f else hazardBtnPos.scale,
+                scale = if (navFocus || hudIdleHidden) hazardBtnPos.scale * 0.86f else hazardBtnPos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
@@ -1001,10 +1112,14 @@ fun MainMapScreen(
                     expanded = hazardBarOpen,
                     lastType = lastHazardType,
                     convoyActive = convoyState.active,
-                    compact = isCompact || navFocus,
+                    compact = isCompact || navFocus || hudIdleHidden,
                     editMode = hudEditMode,
-                    onToggleBar = { hazardBarOpen = !hazardBarOpen },
+                    onToggleBar = {
+                        hudWakeNonce++
+                        hazardBarOpen = !hazardBarOpen
+                    },
                     onInstantDrop = {
+                        hudWakeNonce++
                         hazardBarOpen = false
                         vm.quickDropLastHazard()
                     }
@@ -1012,14 +1127,14 @@ fun MainMapScreen(
             }
             }
 
-            // 3E-3. Draggable Floating Smart AI Advisor Button — tap for instant voice, chip for full hub
-            if (!searchFocus) {
+            // 3E-3. Draggable Floating Smart AI Advisor Button — stays accessible even in Auto-Hide Driving mode!
+            if (!searchFocus && !cockpitActive) {
                 val aiPos = anchorFor("ai_advisor")
                 DraggableHudSlot(
                     slotKey = "ai_advisor",
                     xFrac = aiPos.xFrac,
                     yFrac = aiPos.yFrac,
-                    scale = if (navFocus) aiPos.scale * 0.86f else aiPos.scale,
+                    scale = if (navFocus || hudIdleHidden) aiPos.scale * 0.86f else aiPos.scale,
                     containerWidthPx = containerW,
                     containerHeightPx = containerH,
                     editMode = hudEditMode,
@@ -1032,10 +1147,14 @@ fun MainMapScreen(
                     SmartAdvisorFloatingButton(
                         loading = advisorState.loading,
                         listening = advisorVoiceCtrl.isListening(),
-                        compact = isCompact || navFocus,
+                        compact = isCompact || navFocus || hudIdleHidden,
                         editMode = hudEditMode,
-                        onVoiceTap = { advisorVoiceCtrl.start() },
+                        onVoiceTap = {
+                            hudWakeNonce++
+                            advisorVoiceCtrl.start()
+                        },
                         onOpenFullAdvisor = {
+                            hudWakeNonce++
                             advisorInitialTab = 0
                             sheet = ActiveSheet.AI_ADVISOR
                         }
@@ -1043,13 +1162,13 @@ fun MainMapScreen(
                 }
             }
 
-            // 3F. Bottom Navigation Bar — auto-hides during Search, Navigation & Tesla 3D split-screen so the road stays clear!
-            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode)) {
+            // 3F. Thumb-Friendly Decluttered Bottom Drive Dock — auto-hides during Search, Nav, Tesla 3D, Car Cockpit & Auto-Hide Driving!
+            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode && !cockpitActive && !hudIdleHidden)) {
                 val bottomPos = anchorFor("bottom_bar")
                 DraggableHudSlot(
                     slotKey = "bottom_bar",
                     xFrac = bottomPos.xFrac,
-                    yFrac = bottomPos.yFrac,
+                    yFrac = if (dockToolsExpanded && !hudEditMode) (bottomPos.yFrac - 0.055f).coerceAtLeast(0.78f) else bottomPos.yFrac,
                     scale = bottomPos.scale,
                     containerWidthPx = containerW,
                     containerHeightPx = containerH,
@@ -1061,13 +1180,65 @@ fun MainMapScreen(
                     onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "bottom_bar", s) }
                 ) {
                     Box(modifier = Modifier.width(barWidth)) {
-                        SayNavBar(items = navTabs, compact = isCompact, includeNavPadding = false)
+                        CleanBottomDriveDock(
+                            compact = isCompact,
+                            parkingSpot = parkingSpot,
+                            envMode = drivingEnvMode,
+                            toolsExpanded = dockToolsExpanded,
+                            navTabs = navTabs,
+                            onSearchTap = {
+                                hudWakeNonce++
+                                if (!hudEditMode) sheet = ActiveSheet.SEARCH
+                            },
+                            onVoiceAdvisorTap = {
+                                hudWakeNonce++
+                                if (!hudEditMode) advisorVoiceCtrl.start()
+                            },
+                            onQuickHomeTap = {
+                                hudWakeNonce++
+                                if (!hudEditMode) {
+                                    val home = vm.findSavedQuickDestination(listOf("بيت", "منزل", "home", "البيت"))
+                                    if (home != null) {
+                                        vm.startNavigation(home.lat, home.lng, home.name)
+                                    } else {
+                                        vm.emitToast("احفظ موقع باسم «البيت» للتوجيه بضغطة واحدة — جاري فتح البحث")
+                                        sheet = ActiveSheet.SEARCH
+                                    }
+                                }
+                            },
+                            onQuickWorkTap = {
+                                hudWakeNonce++
+                                if (!hudEditMode) {
+                                    val work = vm.findSavedQuickDestination(listOf("عمل", "دوام", "شغل", "مكتب", "work", "العمل"))
+                                    if (work != null) {
+                                        vm.startNavigation(work.lat, work.lng, work.name)
+                                    } else {
+                                        vm.emitToast("احفظ موقع باسم «العمل» للتوجيه بضغطة واحدة — جاري فتح البحث")
+                                        sheet = ActiveSheet.SEARCH
+                                    }
+                                }
+                            },
+                            onParkingOrKashtaTap = {
+                                hudWakeNonce++
+                                if (!hudEditMode) {
+                                    if (parkingSpot != null || drivingEnvMode == DrivingEnvMode.CITY) {
+                                        sheet = ActiveSheet.PARKING
+                                    } else {
+                                        sheet = ActiveSheet.PINS
+                                    }
+                                }
+                            },
+                            onToggleTools = {
+                                hudWakeNonce++
+                                if (!hudEditMode) dockToolsExpanded = !dockToolsExpanded
+                            }
+                        )
                     }
                 }
             }
 
-            // 3G. User-Added Custom Shortcuts — auto-hides during Search, Navigation & Tesla 3D split-screen!
-            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode)) {
+            // 3G. User-Added Custom Shortcuts — auto-hides during Search, Navigation, Tesla 3D, Cockpit & Auto-Hide!
+            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode && !cockpitActive && !hudIdleHidden)) {
             hudLayout.shortcuts.forEach { pin ->
                 val spec = HudShortcutCatalog.byId(pin.id) ?: return@forEach
                 val key = "sc_${pin.id}"
@@ -1471,6 +1642,54 @@ fun MainMapScreen(
             )
         }
 
+        // 4A-3. Oversized Car Head-Unit Cockpit Mode (Landscape-optimized giant buttons & hands-free voice!)
+        val showCarCockpit = carCockpitMode && !hudEditMode && !searchMap.active && !isTeslaMode
+        AnimatedVisibility(
+            visible = showCarCockpit,
+            enter = if (isLandscapeCar) fadeIn() + slideInHorizontally { -it / 2 } else fadeIn() + slideInVertically { it / 2 },
+            exit = if (isLandscapeCar) fadeOut() + slideOutHorizontally { -it / 2 } else fadeOut() + slideOutVertically { it / 2 },
+            modifier = if (isLandscapeCar) {
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width((screenWidth * 0.36f).coerceIn(260.dp, 360.dp))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
+                    .zIndex(19f)
+            } else {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height((maxHeight * 0.46f).coerceIn(290.dp, 380.dp))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                    .zIndex(19f)
+            }
+        ) {
+            CarLandscapeCockpitOverlay(
+                speed = speed,
+                nav = nav,
+                envMode = drivingEnvMode,
+                advisorLoading = advisorState.loading,
+                advisorListening = advisorVoiceCtrl.isListening(),
+                onVoiceAdvisorTap = { advisorVoiceCtrl.start() },
+                onQuickHazardTap = { hazardBarOpen = !hazardBarOpen },
+                onHomeTap = {
+                    val home = vm.findSavedQuickDestination(listOf("بيت", "منزل", "home", "البيت"))
+                    if (home != null) vm.startNavigation(home.lat, home.lng, home.name)
+                    else sheet = ActiveSheet.SEARCH
+                },
+                onParkingTap = { sheet = ActiveSheet.PARKING },
+                onToggleEnvMode = {
+                    val next = if (drivingEnvMode == DrivingEnvMode.CITY) DrivingEnvMode.DESERT else DrivingEnvMode.CITY
+                    vm.setDrivingEnvMode(next)
+                },
+                onExitCockpit = { AppPrefs.setCarCockpitMode(false) },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         // 4B. Compact Home-Screen App Update Notification Pill (appears only when a newer version is ready to download)
         val activeUpdate = updateNotice
         AnimatedVisibility(
@@ -1625,9 +1844,25 @@ fun MainMapScreen(
                     paired = phoneState.paired,
                     awakeAlways = awakeAlways,
                     autoGuardOnPark = autoGuardOnPark,
+                    autoHideHud = autoHideHud,
+                    carCockpitMode = carCockpitMode,
+                    hasParkingSpot = parkingSpot != null,
                     displayMode = displayMode,
                     isNightUi = isNightUi,
                     solarHint = solarHint,
+                    onOpenSmartParking = { sheet = ActiveSheet.PARKING },
+                    onToggleCarCockpit = {
+                        val next = !carCockpitMode
+                        AppPrefs.setCarCockpitMode(next)
+                        if (next) vm.setTeslaMode(false)
+                        sheet = ActiveSheet.NONE
+                        vm.emitToast(if (next) "🚘 تم تفعيل وضع شاشة السيارة الكبير" else "تم إغلاق وضع شاشة السيارة")
+                    },
+                    onToggleAutoHideHud = {
+                        val next = !autoHideHud
+                        AppPrefs.setAutoHideHud(next)
+                        vm.emitToast(if (next) "✨ الإخفاء التلقائي للأزرار أثناء القيادة مفعّل" else "الأزرار تبقى ظاهرة دائماً")
+                    },
                     onCycleDisplayMode = { vm.cycleDisplayMode() },
                     onEditHudLayout = {
                         sheet = ActiveSheet.SHORTCUT_PICKER
@@ -1881,6 +2116,21 @@ fun MainMapScreen(
                     }
                 )
                 }
+                ActiveSheet.PARKING -> SmartParkingSheetContent(
+                    userOrigin = vm.currentUserOrigin(),
+                    onSaveNow = { floor, pillar, note ->
+                        vm.saveCurrentParkingSpot(floorLabel = floor, pillarCode = pillar, note = note)
+                    },
+                    onNavigateToCar = {
+                        sheet = ActiveSheet.NONE
+                        vm.navigateToSavedParkingSpot()
+                    },
+                    onClearSpot = {
+                        AppPrefs.clearParkingSpot()
+                        vm.emitToast("تم مسح الموقف المحفوظ ✅")
+                    },
+                    onToast = { vm.emitToast(it) }
+                )
                 ActiveSheet.NONE -> Unit
             }
         }
@@ -2415,9 +2665,15 @@ private fun MoreMenuSheet(
     paired: Boolean,
     awakeAlways: Boolean,
     autoGuardOnPark: Boolean,
+    autoHideHud: Boolean,
+    carCockpitMode: Boolean,
+    hasParkingSpot: Boolean,
     displayMode: DisplayMode,
     isNightUi: Boolean,
     solarHint: String,
+    onOpenSmartParking: () -> Unit,
+    onToggleCarCockpit: () -> Unit,
+    onToggleAutoHideHud: () -> Unit,
     onCycleDisplayMode: () -> Unit,
     onEditHudLayout: () -> Unit,
     onToggleAutoGuard: () -> Unit,
@@ -2441,6 +2697,36 @@ private fun MoreMenuSheet(
         DisplayMode.NIGHT -> "ليلي دائماً 🌙"
     }
     val tiles = buildList {
+        add(
+            MenuTileSpec(
+                Icons.Filled.LocalParking,
+                "مواقف سيارتي الذكي 🅿️",
+                if (hasParkingSpot) "موقفك محفوظ — اضغط للتوجيه أو الصورة" else "احفظ الموقف بالصورة والعمود + بلوتوث",
+                active = hasParkingSpot,
+                activeColor = SayBlue,
+                onClick = onOpenSmartParking
+            )
+        )
+        add(
+            MenuTileSpec(
+                Icons.Filled.DirectionsCar,
+                "وضع شاشة السيارة الكبير",
+                if (carCockpitMode) "مفعّل — أزرار ضخمة للقيادة" else "واجهة قيادة أفقية بدون لمس",
+                active = carCockpitMode,
+                activeColor = SayAccent,
+                onClick = onToggleCarCockpit
+            )
+        )
+        add(
+            MenuTileSpec(
+                Icons.Filled.AutoAwesome,
+                "خريطة نظيفة تلقائياً",
+                if (autoHideHud) "إخفاء الأزرار الثانوية أثناء القيادة" else "إظهار جميع الأزرار دائماً",
+                active = autoHideHud,
+                activeColor = SayGreen,
+                onClick = onToggleAutoHideHud
+            )
+        )
         add(
             MenuTileSpec(
                 Icons.Filled.WbSunny,

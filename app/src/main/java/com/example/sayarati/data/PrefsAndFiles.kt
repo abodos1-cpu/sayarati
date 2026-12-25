@@ -23,7 +23,9 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.sayarati.model.AppMode
 import com.example.sayarati.model.DisplayMode
+import com.example.sayarati.model.DrivingEnvMode
 import com.example.sayarati.model.FollowMode
+import com.example.sayarati.model.ParkingSpotRecord
 import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Pt
 import com.example.sayarati.model.RoadHazard
@@ -100,18 +102,31 @@ object FileStore {
         rootDir = app.filesDir
     }
 
+    fun isInitialized(): Boolean = ::rootDir.isInitialized
+
     fun file(name: String): File {
         val safeName = name.substringAfterLast('/').substringAfterLast('\\')
             .replace(Regex("[^a-zA-Z0-9._\\-]"), "_")
             .ifBlank { "data.jsonl" }
-        val candidate = File(rootDir, safeName)
-        val basePath = rootDir.canonicalPath + File.separator
+        val baseDir = if (::rootDir.isInitialized) rootDir else File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+        val candidate = File(baseDir, safeName)
+        val basePath = baseDir.canonicalPath + File.separator
         require(candidate.canonicalPath.startsWith(basePath)) { "Invalid file path" }
         return candidate
     }
 
+    /** Returns true only if [path] points to a file strictly inside the app's private filesDir. */
+    fun isConfinedInsideFilesDir(path: String): Boolean {
+        if (path.isBlank() || !::rootDir.isInitialized) return false
+        return runCatching {
+            val basePath = rootDir.canonicalPath + File.separator
+            File(path).canonicalPath.startsWith(basePath)
+        }.getOrDefault(false)
+    }
+
     @Synchronized
     fun append(name: String, row: JSONObject) {
+        if (!::rootDir.isInitialized) return
         runCatching {
             file(name).appendText("${row}\n")
         }
@@ -119,6 +134,7 @@ object FileStore {
 
     @Synchronized
     fun readAll(name: String): List<JSONObject> {
+        if (!::rootDir.isInitialized) return emptyList()
         val f = file(name)
         if (!f.exists()) return emptyList()
         val out = mutableListOf<JSONObject>()
@@ -135,6 +151,7 @@ object FileStore {
 
     @Synchronized
     fun writeAll(name: String, rows: List<JSONObject>) {
+        if (!::rootDir.isInitialized) return
         runCatching {
             file(name).writeText(rows.joinToString("\n") { it.toString() } + if (rows.isNotEmpty()) "\n" else "")
         }
@@ -195,6 +212,21 @@ object AppPrefs {
     private val _mapVisual = MutableStateFlow(MapVisualConfig())
     val mapVisual: StateFlow<MapVisualConfig> = _mapVisual.asStateFlow()
 
+    private val _drivingEnvMode = MutableStateFlow(DrivingEnvMode.CITY)
+    val drivingEnvMode: StateFlow<DrivingEnvMode> = _drivingEnvMode.asStateFlow()
+
+    private val _autoHideHud = MutableStateFlow(true)
+    val autoHideHud: StateFlow<Boolean> = _autoHideHud.asStateFlow()
+
+    private val _carCockpitMode = MutableStateFlow(false)
+    val carCockpitMode: StateFlow<Boolean> = _carCockpitMode.asStateFlow()
+
+    private val _autoParkOnBtDisconnect = MutableStateFlow(true)
+    val autoParkOnBtDisconnect: StateFlow<Boolean> = _autoParkOnBtDisconnect.asStateFlow()
+
+    private val _parkingSpot = MutableStateFlow<ParkingSpotRecord?>(null)
+    val parkingSpot: StateFlow<ParkingSpotRecord?> = _parkingSpot.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -229,17 +261,26 @@ object AppPrefs {
 
     const val MAX_TABS = 5
 
+    private fun safePrefs(): SharedPreferences? = if (::prefs.isInitialized) prefs else null
+
     private fun safeGetString(key: String, def: String?): String? =
-        runCatching { prefs.getString(key, def) }.getOrDefault(def)
+        runCatching { safePrefs()?.getString(key, def) ?: def }.getOrDefault(def)
 
     private fun safeGetFloat(key: String, def: Float): Float =
-        runCatching { prefs.getFloat(key, def) }.getOrDefault(def)
+        runCatching { safePrefs()?.getFloat(key, def) ?: def }.getOrDefault(def)
 
     private fun safeGetBoolean(key: String, def: Boolean): Boolean =
-        runCatching { prefs.getBoolean(key, def) }.getOrDefault(def)
+        runCatching { safePrefs()?.getBoolean(key, def) ?: def }.getOrDefault(def)
 
     private fun safeGetInt(key: String, def: Int): Int =
-        runCatching { prefs.getInt(key, def) }.getOrDefault(def)
+        runCatching { safePrefs()?.getInt(key, def) ?: def }.getOrDefault(def)
+
+    private fun safeGetLong(key: String, def: Long): Long =
+        runCatching { safePrefs()?.getLong(key, def) ?: def }.getOrDefault(def)
+
+    private inline fun editPrefs(block: SharedPreferences.Editor.() -> Unit) {
+        safePrefs()?.edit()?.apply(block)?.apply()
+    }
 
     fun isInitialized(): Boolean = ::prefs.isInitialized
 
@@ -286,6 +327,69 @@ object AppPrefs {
             routePassedColorHex = safeGetString("vis_route_passed_color", "#94A3B8") ?: "#94A3B8",
             routeWidth = safeGetFloat("vis_route_width", 8.5f).coerceIn(5.0f, 13.0f)
         )
+        _drivingEnvMode.value = DrivingEnvMode.fromId(safeGetString("driving_env_mode", "city"))
+        _autoHideHud.value = safeGetBoolean("auto_hide_hud", true)
+        _carCockpitMode.value = safeGetBoolean("car_cockpit_mode", false)
+        _autoParkOnBtDisconnect.value = safeGetBoolean("auto_park_bt", true)
+        _parkingSpot.value = runCatching {
+            val raw = safeGetString("parking_spot_v1", null)
+            if (!raw.isNullOrBlank()) ParkingSpotRecord.fromJson(JSONObject(raw)) else null
+        }.getOrNull()
+    }
+
+    fun setDrivingEnvMode(env: DrivingEnvMode) {
+        _drivingEnvMode.value = env
+        if (::prefs.isInitialized) {
+            prefs.edit().putString("driving_env_mode", env.id).apply()
+        }
+    }
+
+    fun setAutoHideHud(enabled: Boolean) {
+        _autoHideHud.value = enabled
+        if (::prefs.isInitialized) {
+            prefs.edit().putBoolean("auto_hide_hud", enabled).apply()
+        }
+    }
+
+    fun setCarCockpitMode(enabled: Boolean) {
+        _carCockpitMode.value = enabled
+        if (::prefs.isInitialized) {
+            prefs.edit().putBoolean("car_cockpit_mode", enabled).apply()
+        }
+    }
+
+    fun setAutoParkOnBtDisconnect(enabled: Boolean) {
+        _autoParkOnBtDisconnect.value = enabled
+        if (::prefs.isInitialized) {
+            prefs.edit().putBoolean("auto_park_bt", enabled).apply()
+        }
+    }
+
+    fun saveParkingSpot(record: ParkingSpotRecord) {
+        _parkingSpot.value = record
+        if (::prefs.isInitialized) {
+            prefs.edit().putString("parking_spot_v1", record.toJson().toString()).apply()
+        }
+    }
+
+    fun updateParkingDetails(floorLabel: String, pillarCode: String, note: String, photoPath: String? = null) {
+        val cur = _parkingSpot.value ?: return
+        val next = cur.copy(
+            floorLabel = floorLabel.trim().take(24),
+            pillarCode = pillarCode.trim().take(24),
+            note = note.trim().take(120),
+            photoPath = photoPath ?: cur.photoPath
+        )
+        saveParkingSpot(next)
+    }
+
+    fun clearParkingSpot() {
+        val oldPhoto = _parkingSpot.value?.photoPath.orEmpty()
+        if (oldPhoto.isNotBlank() && FileStore.isConfinedInsideFilesDir(oldPhoto)) {
+            runCatching { File(oldPhoto).delete() }
+        }
+        _parkingSpot.value = null
+        editPrefs { remove("parking_spot_v1") }
     }
 
     fun setMode(m: AppMode) {
@@ -295,117 +399,117 @@ object AppPrefs {
             AppMode.PHONE -> "phone"
             AppMode.PICKER -> null
         }
-        prefs.edit().putString("mode", str).apply()
+        editPrefs { putString("mode", str) }
     }
 
     fun ensureCarId(): String {
-        val existing = prefs.getString("car_id", null)
+        val existing = safeGetString("car_id", null)
         if (!existing.isNullOrBlank()) return existing
         val rnd = SecureRandom()
         val hex = "0123456789abcdef"
         val id = buildString(40) {
             repeat(40) { append(hex[rnd.nextInt(16)]) }
         }
-        prefs.edit().putString("car_id", id).apply()
+        editPrefs { putString("car_id", id) }
         return id
     }
 
     var carId: String
-        get() = prefs.getString("car_id", "") ?: ""
-        set(value) = prefs.edit().putString("car_id", value).apply()
+        get() = safeGetString("car_id", "") ?: ""
+        set(value) = editPrefs { putString("car_id", value) }
 
     var carName: String
-        get() = prefs.getString("car_name", "سيارتي") ?: "سيارتي"
-        set(value) = prefs.edit().putString("car_name", value.ifBlank { "سيارتي" }).apply()
+        get() = safeGetString("car_name", "سيارتي") ?: "سيارتي"
+        set(value) = editPrefs { putString("car_name", value.ifBlank { "سيارتي" }) }
 
     var pairJson: String?
-        get() = prefs.getString("pair", null)
-        set(value) = prefs.edit().putString("pair", value).apply()
+        get() = safeGetString("pair", null)
+        set(value) = editPrefs { putString("pair", value) }
 
     var activeConvoyCode: String?
-        get() = prefs.getString("active_convoy_code", null)
-        set(value) = prefs.edit().putString("active_convoy_code", value).apply()
+        get() = safeGetString("active_convoy_code", null)
+        set(value) = editPrefs { putString("active_convoy_code", value) }
 
     var convoyDisplayName: String
-        get() = prefs.getString("convoy_display_name", "") ?: ""
-        set(value) = prefs.edit().putString("convoy_display_name", value.take(40)).apply()
+        get() = safeGetString("convoy_display_name", "") ?: ""
+        set(value) = editPrefs { putString("convoy_display_name", value.take(40)) }
 
     var updateRepo: String
         get() {
-            val saved = prefs.getString("update_repo", null)?.trim().orEmpty()
+            val saved = safeGetString("update_repo", null)?.trim().orEmpty()
             return if (saved.isNotEmpty()) saved else com.example.sayarati.BuildConfig.UPDATE_REPO
         }
-        set(value) = prefs.edit().putString("update_repo", value.trim().take(120)).apply()
+        set(value) = editPrefs { putString("update_repo", value.trim().take(120)) }
 
     fun armGuard(lat: Double, lng: Double, armedAtMs: Long = System.currentTimeMillis()) {
         _guardEnabled.value = true
-        prefs.edit()
-            .putBoolean("guard_enabled", true)
-            .putString("guard_lat", lat.toString())
-            .putString("guard_lng", lng.toString())
-            .putLong("guard_armed_at", armedAtMs)
-            .apply()
+        editPrefs {
+            putBoolean("guard_enabled", true)
+            putString("guard_lat", lat.toString())
+            putString("guard_lng", lng.toString())
+            putLong("guard_armed_at", armedAtMs)
+        }
     }
 
     fun disarmGuard() {
         _guardEnabled.value = false
-        prefs.edit()
-            .putBoolean("guard_enabled", false)
-            .remove("guard_lat")
-            .remove("guard_lng")
-            .putLong("guard_armed_at", 0L)
-            .apply()
+        editPrefs {
+            putBoolean("guard_enabled", false)
+            remove("guard_lat")
+            remove("guard_lng")
+            putLong("guard_armed_at", 0L)
+        }
     }
 
     fun setAutoGuardOnPark(on: Boolean) {
         _autoGuardOnPark.value = on
-        prefs.edit().putBoolean("auto_guard_on_park", on).apply()
+        editPrefs { putBoolean("auto_guard_on_park", on) }
     }
 
     val guardAnchor: Pt?
         get() {
             if (!_guardEnabled.value) return null
-            val la = prefs.getString("guard_lat", null)?.toDoubleOrNull() ?: return null
-            val lo = prefs.getString("guard_lng", null)?.toDoubleOrNull() ?: return null
-            val t = prefs.getLong("guard_armed_at", 0L)
+            val la = safeGetString("guard_lat", null)?.toDoubleOrNull() ?: return null
+            val lo = safeGetString("guard_lng", null)?.toDoubleOrNull() ?: return null
+            val t = safeGetLong("guard_armed_at", 0L)
             return Pt(la, lo, t)
         }
 
     val guardArmedAt: Long
-        get() = prefs.getLong("guard_armed_at", 0L)
+        get() = safeGetLong("guard_armed_at", 0L)
 
     var lastHandledIgnitionAt: Long
-        get() = prefs.getLong("last_handled_ignition_at", 0L)
-        set(value) = prefs.edit().putLong("last_handled_ignition_at", value).apply()
+        get() = safeGetLong("last_handled_ignition_at", 0L)
+        set(value) = editPrefs { putLong("last_handled_ignition_at", value) }
 
     var lastHandledMotionAt: Long
-        get() = prefs.getLong("last_handled_motion_at", 0L)
-        set(value) = prefs.edit().putLong("last_handled_motion_at", value).apply()
+        get() = safeGetLong("last_handled_motion_at", 0L)
+        set(value) = editPrefs { putLong("last_handled_motion_at", value) }
 
     var tripStartMs: Long
         get() {
-            val saved = prefs.getLong("trip_start", -1L)
+            val saved = safeGetLong("trip_start", -1L)
             return if (saved > 0) saved else System.currentTimeMillis() - 12L * 3600L * 1000L
         }
-        set(value) = prefs.edit().putLong("trip_start", value).apply()
+        set(value) = editPrefs { putLong("trip_start", value) }
 
     var followModeIndex: Int
-        get() = prefs.getInt("follow_mode", FollowMode.FIXED.ordinal).coerceIn(1, 3)
-        set(value) = prefs.edit().putInt("follow_mode", value.coerceIn(1, 3)).apply()
+        get() = safeGetInt("follow_mode", FollowMode.FIXED.ordinal).coerceIn(1, 3)
+        set(value) = editPrefs { putInt("follow_mode", value.coerceIn(1, 3)) }
 
     var speedFallback: Int
-        get() = prefs.getInt("speed_fallback", 140).coerceIn(40, 220)
-        set(value) = prefs.edit().putInt("speed_fallback", value.coerceIn(40, 220)).apply()
+        get() = safeGetInt("speed_fallback", 140).coerceIn(40, 220)
+        set(value) = editPrefs { putInt("speed_fallback", value.coerceIn(40, 220)) }
 
     var mapTheme: String
-        get() = prefs.getString("map_theme", "sahara") ?: "sahara"
-        set(value) = prefs.edit().putString("map_theme", value).apply()
+        get() = safeGetString("map_theme", "sahara") ?: "sahara"
+        set(value) = editPrefs { putString("map_theme", value) }
 
     var dayMapTheme: String
-        get() = prefs.getString("day_map_theme", null)?.takeIf { it != "night" }
+        get() = safeGetString("day_map_theme", null)?.takeIf { it != "night" }
             ?: mapTheme.takeIf { it != "night" } ?: "sahara"
         set(value) {
-            if (value != "night") prefs.edit().putString("day_map_theme", value).apply()
+            if (value != "night") editPrefs { putString("day_map_theme", value) }
         }
 
     fun setDisplayMode(mode: DisplayMode) {
@@ -415,31 +519,31 @@ object AppPrefs {
             DisplayMode.DAY -> "day"
             DisplayMode.NIGHT -> "night"
         }
-        prefs.edit().putString("display_mode", str).apply()
+        editPrefs { putString("display_mode", str) }
     }
 
     var mapBase: String
-        get() = prefs.getString("map_base", null) ?: "google_hybrid"
-        set(value) = prefs.edit().putString("map_base", value).apply()
+        get() = safeGetString("map_base", null) ?: "google_hybrid"
+        set(value) = editPrefs { putString("map_base", value) }
 
     var mapOverlays: Set<String>
         get() {
-            val saved = prefs.getStringSet("map_overlays_v2", null)
+            val saved = safePrefs()?.getStringSet("map_overlays_v2", null)
                 ?: return setOf("trail", "pins", "names", "tracks", "hazards")
-            return if (!prefs.getBoolean("hazards_overlay_migrated", false)) {
+            return if (!safeGetBoolean("hazards_overlay_migrated", false)) {
                 saved + "hazards"
             } else saved
         }
         set(value) {
-            prefs.edit()
-                .putStringSet("map_overlays_v2", value)
-                .putBoolean("hazards_overlay_migrated", true)
-                .apply()
+            editPrefs {
+                putStringSet("map_overlays_v2", value)
+                putBoolean("hazards_overlay_migrated", true)
+            }
         }
 
     var lastHazardType: String
-        get() = prefs.getString("last_hazard_type", "bump") ?: "bump"
-        set(value) = prefs.edit().putString("last_hazard_type", value).apply()
+        get() = safeGetString("last_hazard_type", "bump") ?: "bump"
+        set(value) = editPrefs { putString("last_hazard_type", value) }
 
     fun loadCachedHazards(): List<RoadHazard> {
         val out = mutableListOf<RoadHazard>()
@@ -454,7 +558,7 @@ object AppPrefs {
     }
 
     private fun loadRecentSearchesFromPrefs(): List<String> {
-        val raw = prefs.getString("recent_searches_v1", "[]") ?: "[]"
+        val raw = safeGetString("recent_searches_v1", "[]") ?: "[]"
         return runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
@@ -470,33 +574,33 @@ object AppPrefs {
         _recentSearches.value = next
         val arr = JSONArray()
         next.forEach { arr.put(it) }
-        prefs.edit().putString("recent_searches_v1", arr.toString()).apply()
+        editPrefs { putString("recent_searches_v1", arr.toString()) }
     }
 
     fun clearRecentSearches() {
         _recentSearches.value = emptyList()
-        prefs.edit().remove("recent_searches_v1").apply()
+        editPrefs { remove("recent_searches_v1") }
     }
 
     var customMapsJson: String
-        get() = prefs.getString("custom_maps", "[]") ?: "[]"
-        set(value) = prefs.edit().putString("custom_maps", value).apply()
+        get() = safeGetString("custom_maps", "[]") ?: "[]"
+        set(value) = editPrefs { putString("custom_maps", value) }
 
     var namesCells: Set<String>
-        get() = prefs.getStringSet("names_cells4", emptySet()) ?: emptySet()
-        set(value) = prefs.edit().putStringSet("names_cells4", value).apply()
+        get() = safePrefs()?.getStringSet("names_cells4", emptySet()) ?: emptySet()
+        set(value) = editPrefs { putStringSet("names_cells4", value) }
 
     var majorPoiCells: Set<String>
-        get() = prefs.getStringSet("poi_cells1", emptySet()) ?: emptySet()
-        set(value) = prefs.edit().putStringSet("poi_cells1", value).apply()
+        get() = safePrefs()?.getStringSet("poi_cells1", emptySet()) ?: emptySet()
+        set(value) = editPrefs { putStringSet("poi_cells1", value) }
 
     fun updateUi(opacity: Float = _ui.value.opacity, tone: Float = _ui.value.tone) {
         val next = UiAppearance(opacity.coerceIn(0.15f, 1f), tone.coerceIn(0f, 1f))
         _ui.value = next
-        prefs.edit()
-            .putFloat("ui_opacity", next.opacity)
-            .putFloat("ui_tone", next.tone)
-            .apply()
+        editPrefs {
+            putFloat("ui_opacity", next.opacity)
+            putFloat("ui_tone", next.tone)
+        }
     }
 
     fun updateCarIcon(
@@ -508,13 +612,13 @@ object AppPrefs {
     ) {
         val next = CarIconConfig(modelId, colorHex, size.coerceIn(0.5f, 2.5f), rotate, cone)
         _carIcon.value = next
-        prefs.edit()
-            .putString("car_icon_model", next.modelId)
-            .putString("car_icon_color", next.colorHex)
-            .putFloat("car_icon_size", next.size)
-            .putBoolean("car_icon_rotate", next.rotate)
-            .putBoolean("car_icon_cone", next.cone)
-            .apply()
+        editPrefs {
+            putString("car_icon_model", next.modelId)
+            putString("car_icon_color", next.colorHex)
+            putFloat("car_icon_size", next.size)
+            putBoolean("car_icon_rotate", next.rotate)
+            putBoolean("car_icon_cone", next.cone)
+        }
     }
 
     fun updateMapVisual(
@@ -534,41 +638,41 @@ object AppPrefs {
             routeWidth = routeWidth.coerceIn(5.0f, 13.0f)
         )
         _mapVisual.value = next
-        prefs.edit()
-            .putFloat("vis_search_pin_scale", next.searchPinScale)
-            .putString("vis_search_pin_color", next.searchPinColor)
-            .putFloat("vis_saved_pin_scale", next.savedPinScale)
-            .putString("vis_route_color", next.routeColorHex)
-            .putString("vis_route_passed_color", next.routePassedColorHex)
-            .putFloat("vis_route_width", next.routeWidth)
-            .apply()
+        editPrefs {
+            putFloat("vis_search_pin_scale", next.searchPinScale)
+            putString("vis_search_pin_color", next.searchPinColor)
+            putFloat("vis_saved_pin_scale", next.savedPinScale)
+            putString("vis_route_color", next.routeColorHex)
+            putString("vis_route_passed_color", next.routePassedColorHex)
+            putFloat("vis_route_width", next.routeWidth)
+        }
     }
 
     fun setGpsRaw(raw: Boolean) {
         _gpsRaw.value = raw
-        prefs.edit().putBoolean("gps_raw_v2", raw).apply()
+        editPrefs { putBoolean("gps_raw_v2", raw) }
     }
 
     fun setAwakeAlways(always: Boolean) {
         _awakeAlways.value = always
-        prefs.edit().putBoolean("awake_always", always).apply()
+        editPrefs { putBoolean("awake_always", always) }
     }
 
     fun setMeshEnabled(enabled: Boolean) {
         _meshEnabled.value = enabled
-        prefs.edit().putBoolean("mesh_enabled", enabled).apply()
+        editPrefs { putBoolean("mesh_enabled", enabled) }
     }
 
     fun incrementMeshHelped() {
         val next = _meshHelpedCount.value + 1
         _meshHelpedCount.value = next
-        prefs.edit().putInt("mesh_helped_count", next).apply()
+        editPrefs { putInt("mesh_helped_count", next) }
     }
 
     fun setEmergencyPhone(phone: String) {
         val clean = phone.trim().take(24)
         _emergencyPhone.value = clean
-        prefs.edit().putString("emergency_phone", clean).apply()
+        editPrefs { putString("emergency_phone", clean) }
     }
 
     // ---- Customizable Bottom Tabs ----
@@ -581,7 +685,7 @@ object AppPrefs {
     fun tabOrder(phone: Boolean): List<String> {
         val all = allTabs(phone)
         val key = if (phone) "tabs_order_phone" else "tabs_order_car"
-        val raw = prefs.getString(key, null)
+        val raw = safeGetString(key, null)
         if (raw.isNullOrBlank()) return all.map { it.id }
         val known = raw.split(",").filter { id -> all.any { it.id == id } }.toMutableList()
         for (t in all) if (t.id !in known) known.add(t.id)
@@ -591,7 +695,7 @@ object AppPrefs {
     fun tabEnabled(phone: Boolean): Set<String> {
         val all = allTabs(phone)
         val key = if (phone) "tabs_on_phone_v2" else "tabs_on_car"
-        val set = prefs.getStringSet(key, null)
+        val set = safePrefs()?.getStringSet(key, null)
         val out = (set?.filter { id -> all.any { it.id == id } }?.toMutableSet())
             ?: defaultOnTabs(phone).toMutableSet()
         out.add("more")
@@ -610,7 +714,7 @@ object AppPrefs {
         if (value && enabled.size >= MAX_TABS) return false
         if (value) enabled.add(id) else enabled.remove(id)
         val key = if (phone) "tabs_on_phone_v2" else "tabs_on_car"
-        prefs.edit().putStringSet(key, enabled).apply()
+        editPrefs { putStringSet(key, enabled) }
         _tabsRev.value++
         return true
     }
@@ -621,14 +725,14 @@ object AppPrefs {
         val item = order.removeAt(from)
         order.add(to, item)
         val key = if (phone) "tabs_order_phone" else "tabs_order_car"
-        prefs.edit().putString(key, order.joinToString(",")).apply()
+        editPrefs { putString(key, order.joinToString(",")) }
         _tabsRev.value++
     }
 
     fun resetTabs(phone: Boolean) {
         val orderKey = if (phone) "tabs_order_phone" else "tabs_order_car"
         val onKey = if (phone) "tabs_on_phone_v2" else "tabs_on_car"
-        prefs.edit().remove(orderKey).remove(onKey).apply()
+        editPrefs { remove(orderKey); remove(onKey) }
         _tabsRev.value++
     }
 
@@ -659,10 +763,10 @@ object AppPrefs {
 
     private fun loadHudLayout(phone: Boolean): HudLayoutState {
         val defaults = defaultHudLayout(phone)
-        val raw = prefs.getString(hudPrefKey(phone), null)
+        val raw = safeGetString(hudPrefKey(phone), null)
         if (raw == null) {
             // Migrate any user-pinned shortcuts from v2 cleanly while applying new top-center coords defaults
-            val legacyRaw = prefs.getString(hudLegacyPrefKey(phone), null) ?: return defaults
+            val legacyRaw = safeGetString(hudLegacyPrefKey(phone), null) ?: return defaults
             return runCatching {
                 val root = JSONObject(legacyRaw)
                 val sList = mutableListOf<CustomShortcutPin>()
@@ -748,7 +852,7 @@ object AppPrefs {
             )
         }
         root.put("widgets", wObj).put("shortcuts", sArr)
-        prefs.edit().putString(hudPrefKey(phone), root.toString()).apply()
+        editPrefs { putString(hudPrefKey(phone), root.toString()) }
         if (phone) _hudLayoutPhone.value = state else _hudLayoutCar.value = state
     }
 
@@ -822,7 +926,7 @@ object AppPrefs {
     private fun loadPinsFromPrefs(): List<Pin> {
         val out = mutableListOf<Pin>()
         runCatching {
-            val arr = JSONArray(prefs.getString("pins", "[]") ?: "[]")
+            val arr = JSONArray(safeGetString("pins", "[]") ?: "[]")
             for (i in 0 until arr.length()) {
                 out.add(Pin.fromJson(arr.getJSONObject(i)))
             }
@@ -833,14 +937,14 @@ object AppPrefs {
     private fun savePinsToPrefs(list: List<Pin>) {
         val arr = JSONArray()
         list.forEach { arr.put(it.toJson()) }
-        prefs.edit().putString("pins", arr.toString()).apply()
+        editPrefs { putString("pins", arr.toString()) }
         _pins.value = list
     }
 
     private fun loadTombs(): MutableMap<String, Long> {
         val out = mutableMapOf<String, Long>()
         runCatching {
-            val obj = JSONObject(prefs.getString("pins_del", "{}") ?: "{}")
+            val obj = JSONObject(safeGetString("pins_del", "{}") ?: "{}")
             val it = obj.keys()
             while (it.hasNext()) {
                 val k = it.next()
@@ -853,7 +957,7 @@ object AppPrefs {
     private fun saveTombs(tombs: Map<String, Long>) {
         val obj = JSONObject()
         tombs.forEach { (k, v) -> obj.put(k, v) }
-        prefs.edit().putString("pins_del", obj.toString()).apply()
+        editPrefs { putString("pins_del", obj.toString()) }
     }
 
     fun addPin(name: String, lat: Double, lng: Double, icon: String): Pin {
@@ -937,7 +1041,7 @@ object AppPrefs {
                 val remoteLook = cloud.getMap("look")
                 if (remoteLook != null && remoteLook.length() > 0) {
                     val ru = remoteLook.optLong("u", 0L)
-                    val localU = prefs.getLong("look_u", 0L)
+                    val localU = safeGetLong("look_u", 0L)
                     if (ru > localU) {
                         updateCarIcon(
                             modelId = remoteLook.optString("model", _carIcon.value.modelId),
@@ -950,7 +1054,7 @@ object AppPrefs {
                             opacity = remoteLook.optDouble("opacity", _ui.value.opacity.toDouble()).toFloat(),
                             tone = remoteLook.optDouble("tone", _ui.value.tone.toDouble()).toFloat()
                         )
-                        prefs.edit().putLong("look_u", ru).apply()
+                        editPrefs { putLong("look_u", ru) }
                         changed = true
                     }
                 }
@@ -977,21 +1081,21 @@ object AppPrefs {
                     put("u", u)
                 }
                 if (cloud.putMap("look", body)) {
-                    prefs.edit().putLong("look_u", u).apply()
+                    editPrefs { putLong("look_u", u) }
                 }
             }
         }
     }
 
     var towersLastSyncMs: Long
-        get() = prefs.getLong("towers_last_sync_ms", 0L)
-        set(v) = prefs.edit().putLong("towers_last_sync_ms", v).apply()
+        get() = safeGetLong("towers_last_sync_ms", 0L)
+        set(v) = editPrefs { putLong("towers_last_sync_ms", v) }
 
     var towersOcidSyncMs: Long
-        get() = prefs.getLong("towers_ocid_sync_ms", 0L)
-        set(v) = prefs.edit().putLong("towers_ocid_sync_ms", v).apply()
+        get() = safeGetLong("towers_ocid_sync_ms", 0L)
+        set(v) = editPrefs { putLong("towers_ocid_sync_ms", v) }
 
     var towersTileTimestampsJson: String
-        get() = prefs.getString("towers_tile_ts_v2", "") ?: ""
-        set(v) = prefs.edit().putString("towers_tile_ts_v2", v).apply()
+        get() = safeGetString("towers_tile_ts_v2", "") ?: ""
+        set(v) = editPrefs { putString("towers_tile_ts_v2", v) }
 }

@@ -165,7 +165,14 @@ fun onGoogleSignInClicked(
         .build()
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
+            val response = withTimeoutOrNull(45_000L) {
+                credentialManager.getCredential(activity, request)
+            }
+            if (response == null) {
+                onAuthError("انتهت مهلة الاتصال بخدمات Google Play — تأكد من الإنترنت أو تحديث خدمات Google على الجهاز")
+                return@launch
+            }
+            val cred = response.credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 FirebaseAuth.getInstance().signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Remove
@@ -123,6 +124,7 @@ object HudShortcutCatalog {
         HudShortcutSpec("layers", "طبقات الخريطة", "الطبقات", Icons.Filled.Layers, Color(0xFF94A3B8)),
         HudShortcutSpec("locate", "تحديد موقعي", "موقعي", Icons.Filled.MyLocation, SayGreen),
         HudShortcutSpec("find_car", "وين سيارتي", "سيارتي", Icons.Filled.DirectionsCar, SayBlue),
+        HudShortcutSpec("parking", "موقف سيارتي بالصورة", "موقفي", Icons.Filled.LocalParking, SayBlue),
         HudShortcutSpec("guard", "حارس السيارة", "الحارس", Icons.Outlined.Shield, SayRed),
         HudShortcutSpec("offline", "خرائط بدون نت", "بدون نت", Icons.Filled.CloudDownload, Color(0xFF14B8A6)),
         HudShortcutSpec("tower", "أقرب برج شبكة", "البرج", Icons.Filled.CellTower, Color(0xFF8B5CF6)),

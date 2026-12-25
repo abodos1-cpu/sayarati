@@ -24,6 +24,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.AvTimer
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Directions
@@ -84,7 +86,9 @@ fun hazardColor(type: RoadHazardType): Color = when (type) {
     RoadHazardType.BUMP -> Color(0xFFF59E0B)
     RoadHazardType.POTHOLE -> Color(0xFFEA580C)
     RoadHazardType.RADAR -> Color(0xFFEF4444)
+    RoadHazardType.AVG_SPEED_CAM -> Color(0xFFB91C1C)
     RoadHazardType.SAND -> Color(0xFFCA8A04)
+    RoadHazardType.DUST_STORM -> Color(0xFFD97706)
     RoadHazardType.CAMEL -> Color(0xFF9333EA)
     RoadHazardType.FLOOD -> Color(0xFF0284C7)
     RoadHazardType.POLICE -> Color(0xFF2563EB)
@@ -95,7 +99,9 @@ fun hazardIcon(type: RoadHazardType): ImageVector = when (type) {
     RoadHazardType.BUMP -> Icons.Filled.Warning
     RoadHazardType.POTHOLE -> Icons.Filled.ReportProblem
     RoadHazardType.RADAR -> Icons.Filled.Speed
+    RoadHazardType.AVG_SPEED_CAM -> Icons.Filled.AvTimer
     RoadHazardType.SAND -> Icons.Filled.Terrain
+    RoadHazardType.DUST_STORM -> Icons.Filled.Air
     RoadHazardType.CAMEL -> Icons.Filled.Pets
     RoadHazardType.FLOOD -> Icons.Filled.Water
     RoadHazardType.POLICE -> Icons.Filled.LocalPolice

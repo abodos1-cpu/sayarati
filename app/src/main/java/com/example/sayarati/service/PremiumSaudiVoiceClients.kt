@@ -93,7 +93,8 @@ object PremiumSaudiVoiceClients {
         voiceId: String = Keys.elevenLabsVoiceId
     ): File? = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
-        val cleanVoice = voiceId.trim().ifBlank { "pNInz6obpgDQGcFmaJgB" }
+        val rawVoice = voiceId.trim()
+        val cleanVoice = if (Regex("^[A-Za-z0-9_-]{8,64}$").matches(rawVoice)) rawVoice else "pNInz6obpgDQGcFmaJgB"
         val cleanText = saudiText.trim()
         if (cleanKey.isBlank() || cleanText.isBlank()) return@withContext null
 

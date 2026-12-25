@@ -980,6 +980,27 @@ object MapBitmaps {
                 c.drawArc(RectF(cx - 12f, cy - 14f, cx + 12f, cy + 6f), 215f, 110f, false, iconStroke)
                 c.drawArc(RectF(cx - 19f, cy - 22f, cx + 19f, cy + 12f), 220f, 100f, false, Paint(iconStroke).apply { strokeWidth = 3.8f })
             }
+            "avg_radar" -> {
+                // Twin speed gates / stopwatch dial for Saher average-speed zone
+                c.drawCircle(cx, cy + 6f, 14f, iconStroke)
+                c.drawLine(cx, cy + 6f, cx + 7f, cy - 2f, iconStroke)
+                c.drawLine(cx - 5f, cy - 12f, cx + 5f, cy - 12f, iconStroke)
+            }
+            "dust" -> {
+                // Swirling wind / sandstorm streaks
+                val wind1 = Path().apply {
+                    moveTo(cx - 19f, cy + 2f)
+                    quadTo(cx - 2f, cy - 8f, cx + 16f, cy + 2f)
+                }
+                val wind2 = Path().apply {
+                    moveTo(cx - 16f, cy + 14f)
+                    quadTo(cx + 2f, cy + 6f, cx + 18f, cy + 15f)
+                }
+                c.drawPath(wind1, iconStroke)
+                c.drawPath(wind2, iconStroke)
+                c.drawCircle(cx - 8f, cy - 10f, 2.8f, iconFill)
+                c.drawCircle(cx + 9f, cy - 9f, 2.5f, iconFill)
+            }
             "sand" -> {
                 // Soft sand dune waves
                 val dune1 = Path().apply {

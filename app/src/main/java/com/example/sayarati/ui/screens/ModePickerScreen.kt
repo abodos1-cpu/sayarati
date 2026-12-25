@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -101,7 +102,7 @@ fun ModePickerScreen(
         pendingMode = null
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(
@@ -112,72 +113,105 @@ fun ModePickerScreen(
             .safeDrawingPadding(),
         contentAlignment = Alignment.Center
     ) {
+        val isWideCarScreen = maxWidth >= 600.dp
+        val isCompactHeight = maxHeight < 520.dp
         Column(
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = if (isWideCarScreen) 860.dp else 520.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
+                .padding(horizontal = 24.dp, vertical = if (isCompactHeight) 12.dp else 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(84.dp)
+                    .size(if (isCompactHeight) 58.dp else 84.dp)
                     .background(SayAccent.copy(alpha = 0.16f), CircleShape)
             ) {
                 Icon(
                     Icons.Filled.DirectionsCar,
                     contentDescription = "شعار سيارتي",
                     tint = SayAccent,
-                    modifier = Modifier.size(46.dp)
+                    modifier = Modifier.size(if (isCompactHeight) 32.dp else 46.dp)
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(if (isCompactHeight) 8.dp else 16.dp))
             Text(
                 "سيارتي",
                 color = Color.White,
-                fontSize = 36.sp,
+                fontSize = if (isCompactHeight) 26.sp else 36.sp,
                 fontWeight = FontWeight.Black,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 "تتبع سيارتك وخرائط البر والكشتات والملاحة بالعربي",
                 color = SayTextSecondary,
-                fontSize = 15.sp,
+                fontSize = if (isCompactHeight) 13.sp else 15.sp,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(if (isCompactHeight) 12.dp else 24.dp))
             Text(
                 "يعمل مستقل على جوالك أو شاشة السيارة — والربط بينهما اختياري",
                 color = SayTextSecondary,
-                fontSize = 13.sp,
+                fontSize = 12.5.sp,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(if (isCompactHeight) 10.dp else 16.dp))
 
-            RoleCard(
-                icon = Icons.Filled.DirectionsCar,
-                accent = SayAccent,
-                title = "وضع السيارة (شاشة أو جوال مستقل)",
-                subtitle = "يسجّل مسار الرحلات ويبث إشارة شبكة سيارتي المجانية (مثل AirTag) + إرسال تلقائي عبر الإنترنت أو البلوتوث أو طوارئ SMS، مع خرائط البر وعداد السرعة",
-                tag = "pick_car_mode_btn",
-                onClick = { showCarNameDialog = true }
-            )
-            Spacer(Modifier.height(14.dp))
-            RoleCard(
-                icon = Icons.Filled.PhoneAndroid,
-                accent = SayBlue,
-                title = "وضع الجوال (مستقل + متابعة السيارة)",
-                subtitle = "يعمل كامل بخرائط البر وتسجيل المسار وعداد السرعة، ويستقبل موقع سيارتك تلقائياً عبر النت أو البلوتوث أو شبكة مستخدمي سيارتي + طوارئ SMS",
-                tag = "pick_phone_mode_btn",
-                onClick = {
-                    pendingMode = AppMode.PHONE
-                    permLauncher.launch(permissions)
+            if (isWideCarScreen) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        RoleCard(
+                            icon = Icons.Filled.DirectionsCar,
+                            accent = SayAccent,
+                            title = "وضع السيارة (شاشة السيارة)",
+                            subtitle = "يسجّل مسار الرحلات ويبث إشارة شبكة سيارتي + إرسال تلقائي عبر الإنترنت أو البلوتوث مع خرائط البر وعداد السرعة",
+                            tag = "pick_car_mode_btn",
+                            onClick = { showCarNameDialog = true }
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        RoleCard(
+                            icon = Icons.Filled.PhoneAndroid,
+                            accent = SayBlue,
+                            title = "وضع الجوال (مستقل + متابعة)",
+                            subtitle = "يعمل كامل بخرائط البر وعداد السرعة، ويستقبل موقع سيارتك تلقائياً عبر النت أو البلوتوث أو شبكة سيارتي + طوارئ SMS",
+                            tag = "pick_phone_mode_btn",
+                            onClick = {
+                                pendingMode = AppMode.PHONE
+                                permLauncher.launch(permissions)
+                            }
+                        )
+                    }
                 }
-            )
-            Spacer(Modifier.height(24.dp))
+            } else {
+                RoleCard(
+                    icon = Icons.Filled.DirectionsCar,
+                    accent = SayAccent,
+                    title = "وضع السيارة (شاشة أو جوال مستقل)",
+                    subtitle = "يسجّل مسار الرحلات ويبث إشارة شبكة سيارتي المجانية (مثل AirTag) + إرسال تلقائي عبر الإنترنت أو البلوتوث أو طوارئ SMS، مع خرائط البر وعداد السرعة",
+                    tag = "pick_car_mode_btn",
+                    onClick = { showCarNameDialog = true }
+                )
+                Spacer(Modifier.height(14.dp))
+                RoleCard(
+                    icon = Icons.Filled.PhoneAndroid,
+                    accent = SayBlue,
+                    title = "وضع الجوال (مستقل + متابعة السيارة)",
+                    subtitle = "يعمل كامل بخرائط البر وتسجيل المسار وعداد السرعة، ويستقبل موقع سيارتك تلقائياً عبر النت أو البلوتوث أو شبكة مستخدمي سيارتي + طوارئ SMS",
+                    tag = "pick_phone_mode_btn",
+                    onClick = {
+                        pendingMode = AppMode.PHONE
+                        permLauncher.launch(permissions)
+                    }
+                )
+            }
+            Spacer(Modifier.height(if (isCompactHeight) 14.dp else 24.dp))
             OutlinedButton(
                 onClick = onOpenSettings,
                 modifier = Modifier.testTag("picker_settings_btn"),

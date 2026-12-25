@@ -212,8 +212,12 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidConvoyCode(code) && existing().creatorUid == request.auth.uid;
 
       match /members/{memberUid} {
-        allow get, list: if isSignedIn() && isValidConvoyCode(code);
+        allow get, list: if isSignedIn() && isValidConvoyCode(code) &&
+          exists(/databases/$(database)/documents/convoys/$(code)) &&
+          request.auth.uid in get(/databases/$(database)/documents/convoys/$(code)).data.memberUids;
         allow create, update: if isOwner(memberUid) && isValidConvoyCode(code) &&
+          exists(/databases/$(database)/documents/convoys/$(code)) &&
+          request.auth.uid in get(/databases/$(database)/documents/convoys/$(code)).data.memberUids &&
           incoming().keys().hasAll(['uid', 'convoyCode', 'displayName', 'lat', 'lng', 'spd', 'hdg', 'status', 'statusNote', 'recordedAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['uid', 'convoyCode', 'displayName', 'lat', 'lng', 'spd', 'hdg', 'status', 'statusNote', 'recordedAt', 'updatedAt']) &&
           isValidConvoyMember(incoming(), code, memberUid);
@@ -224,7 +228,7 @@ service cloud.firestore {
     function isValidRoadHazard(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 40 &&
-        data.type is string && data.type in ['bump', 'pothole', 'radar', 'sand', 'camel', 'flood', 'police'] &&
+        data.type is string && data.type in ['bump', 'pothole', 'radar', 'avg_radar', 'sand', 'dust', 'camel', 'flood', 'police', 'traffic'] &&
         data.note is string && data.note.size() <= 80 &&
         data.lat is number && data.lat >= -90 && data.lat <= 90 &&
         data.lng is number && data.lng >= -180 && data.lng <= 180 &&

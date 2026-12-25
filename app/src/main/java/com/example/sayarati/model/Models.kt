@@ -502,15 +502,70 @@ enum class RoadHazardType(
     BUMP("bump", "مطب قوي", "مطب", "مطب قوي", "#F59E0B"),
     POTHOLE("pothole", "حفرة / طريق وعر", "حفرة", "حفرة في الطريق", "#EA580C"),
     RADAR("radar", "رادار / ساهر", "رادار", "رادار ساهر", "#EF4444"),
+    AVG_SPEED_CAM("avg_radar", "ساهر متوسط السرعة", "متوسط سرعة", "منطقة ساهر قياس متوسط السرعة أمامك", "#B91C1C"),
     SAND("sand", "تغريز / رمل ناعم", "تغريز", "منطقة تغريز ورمل ناعم", "#CA8A04"),
+    DUST_STORM("dust", "عجاج / سافي", "عجاج", "انتبه، عجاج أو سافي وانعدام رؤية أمامك", "#D97706", isTransient = true),
     CAMEL("camel", "إبل / حيوانات", "إبل", "انتبه، إبل أو حيوانات على الطريق", "#9333EA", isTransient = true),
-    FLOOD("flood", "سيل / قطع طريق", "سيل", "سيل أو قطع طريق أمامك", "#0284C7", isTransient = true),
+    FLOOD("flood", "سيل / تجمّع مياه", "سيل", "سيل أو تجمّع مياه أمامك", "#0284C7", isTransient = true),
     POLICE("police", "نقطة تفتيش", "تفتيش", "نقطة تفتيش أمامك", "#2563EB", isTransient = true),
     TRAFFIC("traffic", "زحام / حادث مروري", "زحام", "انتبه، زحام مروري أو حادث أمامك", "#DC2626", isTransient = true);
 
     companion object {
         fun fromId(id: String): RoadHazardType =
             entries.firstOrNull { it.id == id } ?: BUMP
+    }
+}
+
+enum class DrivingEnvMode(val id: String, val label: String) {
+    CITY("city", "المدينة"),
+    DESERT("desert", "البر");
+
+    companion object {
+        fun fromId(id: String?): DrivingEnvMode =
+            entries.firstOrNull { it.id == id } ?: CITY
+    }
+}
+
+data class ParkingSpotRecord(
+    val lat: Double,
+    val lng: Double,
+    val savedAtMs: Long = System.currentTimeMillis(),
+    val floorLabel: String = "",
+    val pillarCode: String = "",
+    val note: String = "",
+    val photoPath: String = "",
+    val btDeviceName: String = "",
+    val autoSaved: Boolean = false
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("lat", lat)
+        put("lng", lng)
+        put("t", savedAtMs)
+        put("fl", floorLabel)
+        put("pl", pillarCode)
+        put("nt", note)
+        put("ph", photoPath)
+        put("bt", btDeviceName)
+        put("au", autoSaved)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): ParkingSpotRecord? {
+            val la = o.optDouble("lat", Double.NaN)
+            val lo = o.optDouble("lng", Double.NaN)
+            if (la.isNaN() || lo.isNaN()) return null
+            return ParkingSpotRecord(
+                lat = la,
+                lng = lo,
+                savedAtMs = o.optLong("t", System.currentTimeMillis()),
+                floorLabel = o.optString("fl", ""),
+                pillarCode = o.optString("pl", ""),
+                note = o.optString("nt", ""),
+                photoPath = o.optString("ph", ""),
+                btDeviceName = o.optString("bt", ""),
+                autoSaved = o.optBoolean("au", false)
+            )
+        }
     }
 }
 

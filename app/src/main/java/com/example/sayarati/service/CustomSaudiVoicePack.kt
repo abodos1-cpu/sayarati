@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
@@ -18,6 +20,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.net.InetAddress
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
@@ -26,6 +29,9 @@ import java.util.zip.ZipOutputStream
 
 private const val CUSTOM_PACK_TAG = "CustomSaudiVoicePack"
 private const val MAX_ZIP_ENTRY_BYTES = 12 * 1024 * 1024 // 12 MB safety cap per clip
+private const val MAX_ZIP_TOTAL_BYTES = 40 * 1024 * 1024 // 40 MB total decompressed cap
+private const val MAX_ZIP_ENTRIES = 256
+private const val MAX_URL_REDIRECT_HOPS = 4
 
 /**
  * Curated Waze-style Saudi colloquial voice cue slots.
@@ -115,8 +121,8 @@ object CustomSaudiVoicePack {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
@@ -249,28 +255,41 @@ object CustomSaudiVoicePack {
 
     internal fun importZipStream(input: InputStream): Pair<Int, String> {
         var imported = 0
+        var entriesProcessed = 0
+        var totalDecompressedBytes = 0L
+        val dir = packDir()
+        val canonicalRoot = dir?.let { runCatching { it.canonicalPath + File.separator }.getOrNull() }
         val matchedNames = mutableListOf<String>()
         ZipInputStream(input).use { zis ->
             var entry: ZipEntry? = zis.nextEntry
-            while (entry != null) {
+            while (entry != null && entriesProcessed < MAX_ZIP_ENTRIES) {
+                entriesProcessed++
                 val name = entry.name
-                if (!entry.isDirectory && !name.contains("..")) {
+                if (!entry.isDirectory && !name.contains("..") && !name.startsWith("/") && !name.startsWith("\\")) {
                     val lower = name.lowercase(Locale.ROOT)
                     val isAudioExt = lower.endsWith(".mp3") || lower.endsWith(".m4a") ||
                         lower.endsWith(".ogg") || lower.endsWith(".wav") || lower.endsWith(".aac") ||
                         lower.endsWith(".flac")
                     val slot = if (isAudioExt) VoiceCueSlot.matchFilename(name) else null
                     if (slot != null) {
-                        val bytes = readBoundedBytes(zis, MAX_ZIP_ENTRY_BYTES)
-                        if (bytes != null && bytes.size >= 512 && PremiumSaudiVoiceClients.isValidAudioBytes(bytes)) {
-                            val dest = clipFileFor(slot)
-                            if (dest != null) {
-                                val tmp = File(dest.parentFile, "${slot.id}.zip.tmp")
-                                FileOutputStream(tmp).use { it.write(bytes) }
-                                if (dest.exists()) dest.delete()
-                                tmp.renameTo(dest)
-                                imported++
-                                matchedNames.add(slot.title)
+                        val remainingBudget = (MAX_ZIP_TOTAL_BYTES - totalDecompressedBytes).coerceAtMost(MAX_ZIP_ENTRY_BYTES.toLong()).toInt()
+                        if (remainingBudget > 512) {
+                            val bytes = readBoundedBytes(zis, remainingBudget)
+                            if (bytes != null && bytes.size >= 512 && PremiumSaudiVoiceClients.isValidAudioBytes(bytes)) {
+                                totalDecompressedBytes += bytes.size
+                                val dest = clipFileFor(slot)
+                                val destCanonical = dest?.let { runCatching { it.canonicalPath }.getOrNull() }
+                                if (dest != null && canonicalRoot != null && destCanonical != null && destCanonical.startsWith(canonicalRoot)) {
+                                    val tmp = File(dest.parentFile, "${slot.id}.zip.tmp")
+                                    val tmpCanonical = runCatching { tmp.canonicalPath }.getOrNull()
+                                    if (tmpCanonical != null && tmpCanonical.startsWith(canonicalRoot)) {
+                                        FileOutputStream(tmp).use { it.write(bytes) }
+                                        if (dest.exists()) dest.delete()
+                                        tmp.renameTo(dest)
+                                        imported++
+                                        matchedNames.add(slot.title)
+                                    }
+                                }
                             }
                         }
                     }
@@ -332,27 +351,88 @@ object CustomSaudiVoicePack {
         return trimmed
     }
 
+    internal fun isPrivateOrDisallowedHost(host: String, resolveDns: Boolean = false): Boolean {
+        val h = host.trim().lowercase(Locale.ROOT).trimEnd('.')
+        if (h.isBlank() || h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) {
+            return true
+        }
+        val cleanIp = h.removePrefix("[").removeSuffix("]")
+        val looksLikeIp = cleanIp.all { it in '0'..'9' || it == '.' } || cleanIp.contains(':')
+        if (looksLikeIp) {
+            val addr = runCatching { InetAddress.getByName(cleanIp) }.getOrNull() ?: return true
+            return isNonPublicAddress(addr)
+        }
+        if (resolveDns) {
+            val addrs = runCatching { InetAddress.getAllByName(h) }.getOrNull() ?: return true
+            if (addrs.isEmpty() || addrs.any { isNonPublicAddress(it) }) return true
+        }
+        return false
+    }
+
+    private fun isNonPublicAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val raw = addr.address
+        // Block carrier-grade NAT 100.64.0.0/10 and IPv6 unique-local fc00::/7
+        if (raw.size == 4) {
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            if (b0 == 0 || (b0 == 100 && b1 in 64..127)) return true
+        } else if (raw.size == 16) {
+            val b0 = raw[0].toInt() and 0xFF
+            if ((b0 and 0xFE) == 0xFC) return true
+        }
+        return false
+    }
+
+    internal fun validatePublicHttpsUrl(rawUrl: String, resolveDns: Boolean = false): HttpUrl? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.length > 1000) return null
+        val parsed = trimmed.toHttpUrlOrNull() ?: return null
+        if (!parsed.isHttps) return null
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+        if (isPrivateOrDisallowedHost(parsed.host, resolveDns = resolveDns)) return null
+        return parsed
+    }
+
     /**
      * Downloads a `.zip` voice pack over HTTPS from a user-provided direct link and installs all valid clips offline.
+     * Enforces public-HTTPS-only validation on the initial URL and on every redirect hop to prevent SSRF/downgrades.
      */
     suspend fun downloadVoicePackFromUrl(context: Context, rawUrl: String): Pair<Int, String> = withContext(Dispatchers.IO) {
         appContext = context.applicationContext
-        val url = normalizeDirectZipUrl(rawUrl)
-        if (!url.startsWith("https://")) {
-            return@withContext 0 to "⚠️ يرجى إدخال رابط HTTPS مباشر لملف ZIP"
-        }
+        val normalized = normalizeDirectZipUrl(rawUrl)
+        var currentUrl = validatePublicHttpsUrl(normalized, resolveDns = true)
+            ?: return@withContext 0 to "⚠️ يرجى إدخال رابط HTTPS عام وآمن لملف ZIP"
         try {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Sayarati-Android/1.0")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@withContext 0 to "⚠️ تعذّر التحميل من الرابط (HTTP ${resp.code})"
+            var hops = 0
+            while (hops <= MAX_URL_REDIRECT_HOPS) {
+                val req = Request.Builder()
+                    .url(currentUrl)
+                    .header("User-Agent", "Sayarati-Android/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code in listOf(301, 302, 303, 307, 308)) {
+                        val loc = resp.header("Location")
+                            ?: return@withContext 0 to "⚠️ تعذّر متابعة رابط التحميل"
+                        val resolved = currentUrl.resolve(loc)
+                            ?: return@withContext 0 to "⚠️ رابط التحويل غير صالح"
+                        currentUrl = validatePublicHttpsUrl(resolved.toString(), resolveDns = true)
+                            ?: return@withContext 0 to "⚠️ تم حظر تحويل الرابط لمصدر غير آمن"
+                        hops++
+                        return@use
+                    }
+                    if (!resp.isSuccessful) {
+                        return@withContext 0 to "⚠️ تعذّر التحميل من الرابط (HTTP ${resp.code})"
+                    }
+                    val stream = resp.body?.byteStream() ?: return@withContext 0 to "⚠️ الرابط فارغ"
+                    return@withContext importZipStream(stream)
                 }
-                val stream = resp.body?.byteStream() ?: return@withContext 0 to "⚠️ الرابط فارغ"
-                importZipStream(stream)
             }
+            0 to "⚠️ تجاوز الرابط الحد الأقصى للتحويلات"
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

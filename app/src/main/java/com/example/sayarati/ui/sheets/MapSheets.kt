@@ -599,9 +599,13 @@ fun LayersSheetContent(
         AddCustomMapDialog(
             onDismiss = { showAddCustom = false },
             onAdd = { name, url ->
-                MapStyleEngine.addCustomMap(name, url)
-                showAddCustom = false
-                vm.emitToast("تمت إضافة الخريطة ✅")
+                val added = MapStyleEngine.addCustomMap(name, url)
+                if (added != null) {
+                    showAddCustom = false
+                    vm.emitToast("تمت إضافة الخريطة ✅")
+                } else {
+                    vm.emitToast("⚠️ يرجى إدخال رابط HTTPS عام وصالح للخريطة")
+                }
             }
         )
     }
@@ -679,6 +683,7 @@ private fun ThemePreviewCard(theme: SayTheme, selected: Boolean, badge: String? 
 private fun AddCustomMapDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit) {
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
+    val urlValid = remember(url) { MapStyleEngine.validateCustomMapUrl(url) != null }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF162130),
@@ -687,7 +692,7 @@ private fun AddCustomMapDialog(onDismiss: () -> Unit, onAdd: (String, String) ->
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { name = it.take(48) },
                     label = { Text("اسم الخريطة") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -695,17 +700,26 @@ private fun AddCustomMapDialog(onDismiss: () -> Unit, onAdd: (String, String) ->
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     OutlinedTextField(
                         value = url,
-                        onValueChange = { url = it },
-                        label = { Text("رابط XYZ {z}/{x}/{y} أو Style JSON") },
+                        onValueChange = { url = it.take(500) },
+                        label = { Text("رابط HTTPS لـ XYZ {z}/{x}/{y} أو Style JSON") },
                         singleLine = true,
+                        isError = url.isNotBlank() && !urlValid,
                         modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (url.isNotBlank() && !urlValid) {
+                    Text(
+                        "يجب أن يكون الرابط بصيغة https:// عام وآمن",
+                        color = Color(0xFFF87171),
+                        fontSize = 11.5.sp
                     )
                 }
             }
         },
         confirmButton = {
             Button(
-                onClick = { if (url.trim().startsWith("http")) onAdd(name.trim(), url.trim()) },
+                onClick = { if (urlValid) onAdd(name.trim(), url.trim()) },
+                enabled = urlValid,
                 colors = ButtonDefaults.buttonColors(containerColor = SayAccent)
             ) { Text("إضافة", color = Color.White) }
         },

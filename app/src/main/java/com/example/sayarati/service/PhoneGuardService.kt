@@ -1,5 +1,6 @@
 package com.example.sayarati.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.RingtoneManager
@@ -101,9 +103,13 @@ object CarSecurityNotifier {
             .setContentIntent(openPi)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "أنا عند السيارة (إيقاف)", disarmPi)
             .build()
-        runCatching {
-            val nm = context.getSystemService(NotificationManager::class.java)
-            nm?.notify(notifId, notif)
+        val canPostNotif = Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (canPostNotif) {
+            runCatching {
+                val nm = context.getSystemService(NotificationManager::class.java)
+                nm?.notify(notifId, notif)
+            }
         }
         runCatching {
             VoiceEngine.init(context.applicationContext)
@@ -207,7 +213,8 @@ class PhoneGuardService : Service() {
 
     private fun startObserving() {
         observeJob?.cancel()
-        if (FirebaseAuth.getInstance().currentUser == null) {
+        val signedIn = runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
+        if (!signedIn) {
             stopSelf()
             return
         }

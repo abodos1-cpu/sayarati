@@ -179,19 +179,38 @@ object MapStyleEngine {
         _config.value = loadInitial()
     }
 
+    private val SAFE_SENTINEL_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,80}$")
+
+    /** Validates user-supplied custom tile/style URLs: public HTTPS only, no credentials, no private/local hosts. */
+    fun validateCustomMapUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > 500) return null
+        // Temporarily replace XYZ placeholders so HttpUrl parser validates scheme & host strictly
+        val probe = trimmed
+            .replace("{z}", "0")
+            .replace("{x}", "0")
+            .replace("{y}", "0")
+            .replace("{s}", "a")
+        val validated = com.example.sayarati.service.CustomSaudiVoicePack.validatePublicHttpsUrl(probe, resolveDns = false)
+            ?: return null
+        if (!validated.isHttps) return null
+        return trimmed
+    }
+
     private fun loadCustomMaps(): List<BaseMapDef> {
         val out = mutableListOf<BaseMapDef>()
         runCatching {
             val arr = JSONArray(AppPrefs.customMapsJson)
             for (i in 0 until arr.length()) {
                 val m = arr.getJSONObject(i)
+                val safeUrl = validateCustomMapUrl(m.optString("url", "")) ?: continue
                 out.add(
                     BaseMapDef(
                         id = m.getString("id"),
                         name = m.getString("name"),
                         hint = "خريطة أضفتها",
-                        url = m.getString("url"),
-                        maxzoom = m.optInt("maxzoom", 19)
+                        url = safeUrl,
+                        maxzoom = m.optInt("maxzoom", 19).coerceIn(1, 22)
                     )
                 )
             }
@@ -263,8 +282,16 @@ object MapStyleEngine {
         _config.value = cur.copy(overlays = next)
     }
 
-    fun addCustomMap(name: String, url: String, maxzoom: Int = 19): BaseMapDef {
-        val b = BaseMapDef("c${System.currentTimeMillis()}", name.ifBlank { "خريطتي" }, "خريطة أضفتها", null, url, maxzoom)
+    fun addCustomMap(name: String, url: String, maxzoom: Int = 19): BaseMapDef? {
+        val safeUrl = validateCustomMapUrl(url) ?: return null
+        val b = BaseMapDef(
+            id = "c${System.currentTimeMillis()}",
+            name = name.trim().take(48).ifBlank { "خريطتي" },
+            hint = "خريطة أضفتها",
+            keyName = null,
+            url = safeUrl,
+            maxzoom = maxzoom.coerceIn(1, 22)
+        )
         val nextCustom = _config.value.customMaps + b
         saveCustomMaps(nextCustom)
         AppPrefs.mapBase = b.id
@@ -792,7 +819,9 @@ object MapStyleEngine {
     }
 
     private fun sentinelLayer(): String {
-        val xml = httpGetString("https://sh.dataspace.copernicus.eu/ogc/wmts/${Keys.sentinel}?REQUEST=GetCapabilities&SERVICE=WMTS")
+        val sid = Keys.sentinel.trim()
+        if (!SAFE_SENTINEL_ID_REGEX.matches(sid)) return "TRUE_COLOR"
+        val xml = httpGetString("https://sh.dataspace.copernicus.eu/ogc/wmts/$sid?REQUEST=GetCapabilities&SERVICE=WMTS")
             ?: return "TRUE_COLOR"
         val layerRegex = Regex("<Layer>[\\s\\S]*?</Layer>")
         val idRegex = Regex("<ows:Identifier>([^<]+)</ows:Identifier>")
@@ -889,11 +918,12 @@ object MapStyleEngine {
             } else {
                 rasterStyle("google_hybrid", "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}", "Satellite Hybrid", 20, nightDim)
             }
-            "sentinel" -> if (Keys.isSet(Keys.sentinel)) {
+            "sentinel" -> if (Keys.isSet(Keys.sentinel) && SAFE_SENTINEL_ID_REGEX.matches(Keys.sentinel.trim())) {
+                val sid = Keys.sentinel.trim()
                 val layerName = sentinelLayer()
                 val from = utcDateDaysAgo(30)
                 val to = utcDateDaysAgo(0)
-                val tiles = "https://sh.dataspace.copernicus.eu/ogc/wmts/${Keys.sentinel}" +
+                val tiles = "https://sh.dataspace.copernicus.eu/ogc/wmts/$sid" +
                     "?REQUEST=GetTile&SERVICE=WMTS&VERSION=1.0.0&LAYER=$layerName&STYLE=default" +
                     "&FORMAT=image/jpeg&TILEMATRIXSET=PopularWebMercator256" +
                     "&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&MAXCC=20&TIME=$from/$to"

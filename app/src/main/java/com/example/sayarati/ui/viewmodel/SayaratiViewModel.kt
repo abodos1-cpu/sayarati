@@ -148,7 +148,9 @@ data class SpeedUiState(
     val limit: Int? = null,
     val fallback: Int = 140,
     val over: Boolean = false,
-    val camDist: Double? = null
+    val camDist: Double? = null,
+    val avgZoneSpeed: Int? = null,
+    val inAvgSpeedZone: Boolean = false
 )
 
 data class PhoneUiState(
@@ -3873,7 +3875,101 @@ class SayaratiViewModel(
                 urgent = true
             )
         }
-        _speed.value = cur.copy(speed = kmh, over = over, camDist = nearestCam)
+        // Check if inside a Saher average-speed zone (within 3.5 km of an AVG_SPEED_CAM marker)
+        val inAvgZone = _roadHazards.value.any { h ->
+            h.type == com.example.sayarati.model.RoadHazardType.AVG_SPEED_CAM &&
+                h.isActive(now) &&
+                GeoMath.meters(lat, lng, h.lat, h.lng) <= 3500.0
+        }
+        val avgSpd: Int? = if (inAvgZone && kmh >= 10) {
+            if (avgSpeedZoneSum == 0L || now - avgSpeedZoneLastAt > 90_000L) {
+                avgSpeedZoneSum = kmh.toLong()
+                avgSpeedZoneSamples = 1
+            } else {
+                avgSpeedZoneSum += kmh.toLong()
+                avgSpeedZoneSamples++
+            }
+            avgSpeedZoneLastAt = now
+            (avgSpeedZoneSum / avgSpeedZoneSamples.coerceAtLeast(1)).toInt()
+        } else {
+            if (!inAvgZone) {
+                avgSpeedZoneSum = 0L
+                avgSpeedZoneSamples = 0
+            }
+            null
+        }
+        _speed.value = cur.copy(
+            speed = kmh,
+            over = over,
+            camDist = nearestCam,
+            avgZoneSpeed = avgSpd,
+            inAvgSpeedZone = inAvgZone
+        )
+    }
+
+    private var avgSpeedZoneSum: Long = 0L
+    private var avgSpeedZoneSamples: Int = 0
+    private var avgSpeedZoneLastAt: Long = 0L
+
+    fun setDrivingEnvMode(env: com.example.sayarati.model.DrivingEnvMode) {
+        AppPrefs.setDrivingEnvMode(env)
+        if (env == com.example.sayarati.model.DrivingEnvMode.DESERT) {
+            emitToast("🏜️ وضع البر والكشتات — الإحداثيات والأبراج والقبلة جاهزة")
+        } else {
+            emitToast("🏙️ وضع المدينة — واجهة نظيفة ومركّزة للطرق")
+        }
+    }
+
+    fun saveCurrentParkingSpot(
+        floorLabel: String = "",
+        pillarCode: String = "",
+        note: String = "",
+        autoSaved: Boolean = false,
+        btDeviceName: String = ""
+    ): Boolean {
+        val origin = currentUserOrigin() ?: run {
+            val c = mapController.camera.value
+            if (c.lat != 0.0 || c.lng != 0.0) c.lat to c.lng else null
+        } ?: run {
+            emitToast("لم يتم تحديد موقعك بعد — فعّل الموقع وحاول مجدداً")
+            return false
+        }
+        val existingPhoto = AppPrefs.parkingSpot.value?.photoPath.orEmpty()
+        val rec = com.example.sayarati.model.ParkingSpotRecord(
+            lat = origin.first,
+            lng = origin.second,
+            savedAtMs = System.currentTimeMillis(),
+            floorLabel = floorLabel.trim().take(24),
+            pillarCode = pillarCode.trim().take(24),
+            note = note.trim().take(120),
+            photoPath = if (autoSaved) "" else existingPhoto,
+            btDeviceName = btDeviceName,
+            autoSaved = autoSaved
+        )
+        AppPrefs.saveParkingSpot(rec)
+        emitToast(if (autoSaved) "🅿️ تم حفظ موقف سيارتك تلقائياً بعد فصل البلوتوث" else "🅿️ تم حفظ موقف سيارتك بنجاح ✅")
+        return true
+    }
+
+    fun navigateToSavedParkingSpot() {
+        val spot = AppPrefs.parkingSpot.value ?: run {
+            emitToast("لا يوجد موقف محفوظ حالياً")
+            return
+        }
+        val label = buildString {
+            append("موقف سيارتي")
+            if (spot.floorLabel.isNotBlank()) append(" (${spot.floorLabel})")
+            if (spot.pillarCode.isNotBlank()) append(" • ${spot.pillarCode}")
+        }
+        startNavigation(spot.lat, spot.lng, label)
+    }
+
+    fun findSavedQuickDestination(keywords: List<String>): Pin? {
+        val pins = AppPrefs.pins.value
+        return pins.firstOrNull { pin ->
+            val n = pin.name.lowercase()
+            keywords.any { kw -> n.contains(kw) }
+        }
     }
 
     // ---- Community & Convoy Road Hazard Engine (300–400m Voice & Visual Alerts) ----

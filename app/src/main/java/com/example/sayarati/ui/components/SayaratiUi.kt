@@ -730,67 +730,93 @@ fun SpeedBadge(
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    if (state.speed < 5 && state.camDist == null) return
+    if (state.speed < 5 && state.camDist == null && !state.inAvgSpeedZone) return
     val hc = rememberHudColors()
     val over = state.over
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .testTag("speed_badge")
     ) {
-        if (state.limit != null) {
-            val ringSize = if (compact) 42.dp else 48.dp
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(onClick = onClick)
+                .testTag("speed_badge")
+        ) {
+            if (state.limit != null) {
+                val ringSize = if (compact) 46.dp else 52.dp
+                Surface(
+                    shape = CircleShape,
+                    color = Color.White,
+                    border = BorderStroke(if (compact) 4.5.dp else 5.dp, SayRed),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.size(ringSize)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            "${state.limit}",
+                            color = Color.Black,
+                            fontSize = if (compact) 15.sp else 17.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+            }
             Surface(
-                shape = CircleShape,
-                color = Color.White,
-                border = BorderStroke(if (compact) 4.dp else 5.dp, SayRed),
-                shadowElevation = 4.dp,
-                modifier = Modifier.size(ringSize)
+                color = if (over) SayRed else hc.surface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(if (over) 1.5.dp else 1.dp, if (over) Color.White.copy(alpha = 0.7f) else hc.border),
+                shadowElevation = if (hc.isDark) 7.dp else 5.dp
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(
+                        horizontal = if (compact) 13.dp else 16.dp,
+                        vertical = if (compact) 6.dp else 8.dp
+                    )
+                ) {
                     Text(
-                        "${state.limit}",
-                        color = Color.Black,
-                        fontSize = if (compact) 14.sp else 16.sp,
+                        "${state.speed}",
+                        color = if (over) Color.White else hc.textPrimary,
+                        fontSize = if (compact) 22.sp else 26.sp,
                         fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        if (state.camDist != null) "📷 ساهر ${state.camDist.roundToInt()} م" else "كم/س",
+                        color = if (over) Color.White.copy(alpha = 0.9f) else if (state.camDist != null) SayRed else hc.textSecondary,
+                        fontSize = if (compact) 10.sp else 11.5.sp,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
             }
-            Spacer(Modifier.width(6.dp))
         }
-        Surface(
-            color = if (over) SayRed else hc.surface,
-            shape = RoundedCornerShape(18.dp),
-            border = BorderStroke(1.dp, if (over) SayRed else hc.border),
-            shadowElevation = if (hc.isDark) 6.dp else 5.dp
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(
-                    horizontal = if (compact) 12.dp else 14.dp,
-                    vertical = if (compact) 6.dp else 8.dp
-                )
+        if (state.inAvgSpeedZone && state.avgZoneSpeed != null) {
+            val lim = state.limit ?: state.fallback
+            val avgOver = state.avgZoneSpeed > lim
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (avgOver) Color(0xEB991B1B) else hc.surface,
+                border = BorderStroke(1.dp, if (avgOver) Color(0xFFFCA5A5) else SayAccent.copy(alpha = 0.6f)),
+                shadowElevation = 4.dp,
+                modifier = Modifier.testTag("speed_avg_zone_pill")
             ) {
                 Text(
-                    "${state.speed}",
-                    color = if (over) Color.White else hc.textPrimary,
-                    fontSize = if (compact) 19.sp else 22.sp,
-                    fontWeight = FontWeight.Black,
+                    text = "⏱️ متوسط السرعة: ${state.avgZoneSpeed} كم/س",
+                    color = if (avgOver) Color.White else hc.textPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
-                    softWrap = false
-                )
-                Text(
-                    if (state.camDist != null) "📷 ${state.camDist.roundToInt()} م" else "كم/س",
-                    color = if (over) Color.White.copy(alpha = 0.85f) else hc.textSecondary,
-                    fontSize = if (compact) 10.5.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
         }
