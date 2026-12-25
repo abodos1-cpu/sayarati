@@ -70,12 +70,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         runCatching { com.example.sayarati.data.Keys.init(applicationContext) }
         if (!AppPrefs.isInitialized()) {
             runCatching { AppPrefs.init(applicationContext) }
         }
         runCatching { com.example.sayarati.service.VoiceEngine.init(applicationContext) }
-        configureAppCheck(this, intent)
         com.example.sayarati.service.HumanArabicVoiceService.startAutoDownloadAfterAppCheck()
         runCatching {
             enableEdgeToEdge(

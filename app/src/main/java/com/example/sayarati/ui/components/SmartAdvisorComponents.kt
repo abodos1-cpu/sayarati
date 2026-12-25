@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -74,6 +76,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -284,6 +287,94 @@ fun SmartAdvisorCarCard(
 }
 
 /**
+ * Visible, dismissible main-screen error card when a hands-free Smart Advisor request fails,
+ * with 1-tap access to open the full text/voice Advisor sheet so the user is never stuck.
+ */
+@Composable
+fun SmartAdvisorErrorCard(
+    errorMessage: String,
+    onRetryVoice: () -> Unit,
+    onOpenFullAdvisor: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xF52A1215),
+        border = BorderStroke(1.4.dp, SayRed.copy(alpha = 0.78f)),
+        shadowElevation = 10.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .testTag("smart_advisor_error_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(19.dp))
+                Text(
+                    text = "تنبيه مستشار سيارتي",
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("advisor_error_dismiss_btn")
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = "إغلاق تنبيه المستشار", tint = Color(0xFFFCA5A5), modifier = Modifier.size(20.dp))
+                }
+            }
+            Text(
+                text = errorMessage,
+                color = Color.White,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onOpenFullAdvisor,
+                    colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("advisor_error_open_sheet_btn")
+                ) {
+                    Text("فتح المستشار والكتابة", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = onRetryVoice,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("advisor_error_retry_btn")
+                ) {
+                    Icon(Icons.Filled.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("حاول صوتياً", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+/**
  * Proactive gentle long-drive rest reminder banner (after 2 hours of continuous driving).
  */
 @Composable
@@ -373,7 +464,10 @@ fun SmartAdvisorSheetContent(
                 vm.askSmartAdvisor(spoken, speakReply = true, showFloatingCard = false)
             }
         },
-        onError = { msg -> vm.emitToast(msg) },
+        onError = { msg ->
+            vm.reportAdvisorError(msg)
+            vm.emitToast(msg)
+        },
         onAudioResult = { bytes, mime ->
             activeTab = 0
             vm.askSmartAdvisorAudio(bytes, mime, speakReply = true, showFloatingCard = false)
@@ -546,9 +640,26 @@ fun SmartAdvisorSheetContent(
                 shape = RoundedCornerShape(12.dp),
                 color = SayRed.copy(alpha = 0.16f),
                 border = BorderStroke(1.dp, SayRed.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("advisor_sheet_error_banner")
             ) {
-                Text(advisor.error!!, color = Color(0xFFFCA5A5), fontSize = 12.5.sp, modifier = Modifier.padding(10.dp))
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = advisor.error!!,
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { vm.clearAdvisorError() }) {
+                        Icon(Icons.Filled.Close, contentDescription = "إخفاء الخطأ", tint = Color(0xFFFCA5A5), modifier = Modifier.size(18.dp))
+                    }
+                }
             }
         }
 
@@ -716,6 +827,14 @@ private fun AdvisorChatTab(
             onValueChange = { if (it.length <= 240) onInputChange(it) },
             placeholder = { Text("اكتب سؤالك للمستشار…", fontSize = 13.sp) },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(
+                onSend = {
+                    if (input.isNotBlank() && !advisor.loading) {
+                        onSend(input)
+                    }
+                }
+            ),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = Color.White,
                 unfocusedTextColor = Color.White,

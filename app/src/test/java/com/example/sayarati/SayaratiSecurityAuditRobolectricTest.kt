@@ -211,4 +211,36 @@ class SayaratiSecurityAuditRobolectricTest {
             rulesText.contains("request.auth.uid in get(/databases/\$(database)/documents/convoys/\$(code)).data.memberUids")
         )
     }
+
+    @Test
+    fun `voice silence detector auto-sends on car head-unit zero-amplitude HAL and noisy cabin speech`() {
+        // 1. Aftermarket car head-unit returning maxAmplitude == 0 should auto-send rather than discard audio
+        val zeroAmpDetector = com.example.sayarati.ui.components.VoiceSilenceDetector()
+        var zeroDecision = com.example.sayarati.ui.components.VoiceSilenceDetector.Decision.CONTINUE
+        for (i in 1..60) {
+            zeroDecision = zeroAmpDetector.onAmplitude(0, 100L)
+            if (zeroDecision != com.example.sayarati.ui.components.VoiceSilenceDetector.Decision.CONTINUE) break
+        }
+        assertEquals(
+            "Zero-amplitude head-unit HAL should auto-send instead of timing out",
+            com.example.sayarati.ui.components.VoiceSilenceDetector.Decision.AUTO_SEND,
+            zeroDecision
+        )
+
+        // 2. Normal speech above cabin noise followed by ~1.3s silence should auto-send promptly
+        val cabinDetector = com.example.sayarati.ui.components.VoiceSilenceDetector()
+        repeat(4) { cabinDetector.onAmplitude(900, 100L) } // Cabin AC calibration
+        repeat(10) { cabinDetector.onAmplitude(2900, 100L) } // User speaks
+        assertTrue("Detector should recognize speech above cabin noise", cabinDetector.hasHeardSpeech)
+        var speechDecision = com.example.sayarati.ui.components.VoiceSilenceDetector.Decision.CONTINUE
+        for (i in 1..20) {
+            speechDecision = cabinDetector.onAmplitude(300, 100L)
+            if (speechDecision != com.example.sayarati.ui.components.VoiceSilenceDetector.Decision.CONTINUE) break
+        }
+        assertEquals(
+            "Detector should auto-send after user finishes speaking",
+            com.example.sayarati.ui.components.VoiceSilenceDetector.Decision.AUTO_SEND,
+            speechDecision
+        )
+    }
 }

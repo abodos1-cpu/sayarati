@@ -37,21 +37,26 @@ private const val MAX_DIRECT_AUDIO_SEC = 14
 private const val SILENCE_POLL_MS = 100L
 private const val CALIBRATION_MS = 350L
 private const val AUTO_SEND_SILENCE_MS = 1_250L
-private const val NO_SPEECH_TIMEOUT_MS = 4_800L
+private const val NO_SPEECH_TIMEOUT_MS = 5_500L
+private const val ZERO_AMPLITUDE_AUTOSEND_MS = 5_200L
 private const val MIN_AUDIO_BEFORE_AUTOSEND_MS = 900L
 
 /**
  * Pure adaptive silence / voice-activity detector for hands-free driving auto-send.
  * Learns cabin background noise during the first 350ms, triggers speech onset when voice
  * rises clearly above noise, and auto-sends once the driver pauses for ~1.25s.
+ * Also handles Android car head-units whose audio HAL records valid audio while reporting
+ * `maxAmplitude == 0` so valid recordings are auto-sent instead of discarded.
  */
 class VoiceSilenceDetector {
     private var elapsedMs: Long = 0L
     private var calibrationSamples: Int = 0
     private var calibrationSum: Long = 0L
-    private var baselineAmp: Int = 350
+    private var baselineAmp: Int = 320
     private var speechDetected: Boolean = false
     private var consecutiveSilenceMs: Long = 0L
+    private var maxPeakAmp: Int = 0
+    private var sawNonZeroAmp: Boolean = false
 
     enum class Decision { CONTINUE, AUTO_SEND, NO_SPEECH_TIMEOUT }
 
@@ -59,30 +64,39 @@ class VoiceSilenceDetector {
 
     fun onAmplitude(rawAmplitude: Int, deltaMs: Long = SILENCE_POLL_MS): Decision {
         val amp = rawAmplitude.coerceAtLeast(0)
+        if (amp > 0) sawNonZeroAmp = true
+        if (amp > maxPeakAmp) maxPeakAmp = amp
         elapsedMs += deltaMs
 
-        // Calibrate cabin ambient noise floor over the initial window
+        // Calibrate cabin ambient noise floor over the initial window (capped so AC/road noise cannot lock out voice)
         if (elapsedMs <= CALIBRATION_MS) {
             calibrationSamples++
             calibrationSum += amp
-            baselineAmp = (calibrationSum / calibrationSamples.coerceAtLeast(1)).toInt().coerceIn(150, 3_500)
-            // If user starts speaking immediately and loudly during calibration, recognize it!
-            if (amp >= 1_600) {
+            baselineAmp = (calibrationSum / calibrationSamples.coerceAtLeast(1)).toInt().coerceIn(120, 1_400)
+            // If user starts speaking immediately during calibration, recognize it!
+            if (amp >= 1_250) {
                 speechDetected = true
                 consecutiveSilenceMs = 0L
             }
             return Decision.CONTINUE
         }
 
-        val onsetThreshold = maxOf(780, (baselineAmp * 2.15f).toInt() + 420)
-        val silenceThreshold = maxOf(460, (baselineAmp * 1.45f).toInt() + 220)
+        // Some aftermarket car head-units record valid AAC audio while always returning maxAmplitude == 0.
+        // Auto-send cleanly after 5.2s instead of discarding the user's voice.
+        if (!sawNonZeroAmp) {
+            return if (elapsedMs >= ZERO_AMPLITUDE_AUTOSEND_MS) Decision.AUTO_SEND else Decision.CONTINUE
+        }
+
+        val onsetThreshold = minOf(2_800, maxOf(480, (baselineAmp * 1.65f).toInt() + 240))
+        val silenceThreshold = minOf(1_700, maxOf(340, (baselineAmp * 1.30f).toInt() + 160))
 
         if (!speechDetected) {
             if (amp >= onsetThreshold) {
                 speechDetected = true
                 consecutiveSilenceMs = 0L
             } else if (elapsedMs >= NO_SPEECH_TIMEOUT_MS) {
-                return Decision.NO_SPEECH_TIMEOUT
+                // If there was meaningful audio energy (e.g. quiet voice in steady cabin noise), send it instead of deleting!
+                return if (maxPeakAmp >= 180) Decision.AUTO_SEND else Decision.NO_SPEECH_TIMEOUT
             }
             return Decision.CONTINUE
         }
@@ -104,6 +118,7 @@ class VoiceSilenceDetector {
 class VoiceSearchController(
     private val launchFn: () -> Unit,
     private val stopFn: () -> Unit,
+    private val cancelFn: () -> Unit = {},
     val isListening: () -> Boolean,
     val partialText: () -> String,
     val isDirectAudio: () -> Boolean = { false },
@@ -112,6 +127,7 @@ class VoiceSearchController(
 ) {
     fun start() = launchFn()
     fun stop() = stopFn()
+    fun cancel() = cancelFn()
 }
 
 /**
@@ -312,6 +328,15 @@ fun rememberVoiceSearchController(
         }
     }
 
+    fun cancelInternal() {
+        releaseRecorderSilently()
+        partial = ""
+        listening = false
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+    }
+
     fun stopInternal() {
         if (directAudioActive) {
             stopAndDeliverDirectAudio()
@@ -470,6 +495,7 @@ fun rememberVoiceSearchController(
                 }
             },
             stopFn = { stopInternal() },
+            cancelFn = { cancelInternal() },
             isListening = { listening },
             partialText = { partial },
             isDirectAudio = { directAudioActive },

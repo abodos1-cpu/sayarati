@@ -4362,6 +4362,17 @@ class SayaratiViewModel(
         _advisor.value = _advisor.value.copy(floatingCard = null)
     }
 
+    fun clearAdvisorError() {
+        _advisor.value = _advisor.value.copy(error = null)
+    }
+
+    fun reportAdvisorError(message: String) {
+        val clean = message.trim()
+        if (clean.isNotEmpty()) {
+            _advisor.value = _advisor.value.copy(loading = false, error = clean)
+        }
+    }
+
     fun runKashtaAdvisorBriefing() {
         viewModelScope.launch {
             val origin = currentUserOrigin()

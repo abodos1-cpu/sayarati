@@ -8,6 +8,7 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
@@ -27,7 +28,7 @@ private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 
-private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|500|502|503|504)\\b")
 private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
 private val TRANSIENT_PHRASES = listOf(
     "unavailable",
@@ -38,7 +39,8 @@ private val TRANSIENT_PHRASES = listOf(
     "quota",
     "rate limit",
     "too many requests",
-    "deadline exceeded"
+    "deadline exceeded",
+    "internal error"
 )
 
 enum class AdvisorActionType {
@@ -231,7 +233,7 @@ object SayaratiAiAdvisor {
     private val fallbackConvoyModel by lazy { buildJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, convoySchema) }
 
     private fun isTransientFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is RequestTimeoutException || e is QuotaExceededException || e is ResponseStoppedException) return true
         if (e is ServerException) {
             val msg = e.message.orEmpty().lowercase()
             if ("app check" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return false
@@ -253,8 +255,11 @@ object SayaratiAiAdvisor {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientFailure(e)) throw e
-            Log.w(AI_TAG, "Primary model transient error; failing over to $FALLBACK_MODEL", e)
+            if (!isTransientFailure(e)) {
+                Log.e(AI_TAG, "Primary model non-transient error (${e::class.simpleName}): ${e.message}", e)
+                throw e
+            }
+            Log.w(AI_TAG, "Primary model transient error (${e::class.simpleName}); failing over to $FALLBACK_MODEL", e)
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }

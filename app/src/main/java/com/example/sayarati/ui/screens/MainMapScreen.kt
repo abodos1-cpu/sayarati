@@ -170,6 +170,7 @@ import com.example.sayarati.ui.components.SelectedHazardPopupCard
 import com.example.sayarati.ui.components.ShortcutPickerSheetContent
 import com.example.sayarati.ui.components.SideBtn
 import com.example.sayarati.ui.components.SmartAdvisorCarCard
+import com.example.sayarati.ui.components.SmartAdvisorErrorCard
 import com.example.sayarati.model.DrivingEnvMode
 import com.example.sayarati.service.CarBluetoothParkWatcher
 import com.example.sayarati.ui.components.CarLandscapeCockpitOverlay
@@ -302,7 +303,10 @@ fun MainMapScreen(
     )
     val advisorVoiceCtrl = rememberVoiceSearchController(
         onResult = { spoken -> vm.askSmartAdvisor(spoken, speakReply = true, showFloatingCard = true) },
-        onError = { msg -> vm.emitToast(msg) },
+        onError = { msg ->
+            vm.reportAdvisorError(msg)
+            vm.emitToast(msg)
+        },
         onAudioResult = { bytes, mime ->
             vm.askSmartAdvisorAudio(bytes, mime, speakReply = true, showFloatingCard = true)
         },
@@ -1139,6 +1143,7 @@ fun MainMapScreen(
                     containerHeightPx = containerH,
                     editMode = hudEditMode,
                     selected = selectedHudKey == "ai_advisor",
+                    allowLongPressSelect = false,
                     onSelect = { selectSlot("ai_advisor") },
                     onDirectCustomize = { directCustomizeSlot("ai_advisor") },
                     onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "ai_advisor", x, y) },
@@ -1151,6 +1156,7 @@ fun MainMapScreen(
                         editMode = hudEditMode,
                         onVoiceTap = {
                             hudWakeNonce++
+                            vm.clearAdvisorError()
                             advisorVoiceCtrl.start()
                         },
                         onOpenFullAdvisor = {
@@ -1192,7 +1198,10 @@ fun MainMapScreen(
                             },
                             onVoiceAdvisorTap = {
                                 hudWakeNonce++
-                                if (!hudEditMode) advisorVoiceCtrl.start()
+                                if (!hudEditMode) {
+                                    vm.clearAdvisorError()
+                                    advisorVoiceCtrl.start()
+                                }
                             },
                             onQuickHomeTap = {
                                 hudWakeNonce++
@@ -1271,11 +1280,15 @@ fun MainMapScreen(
             }
         }
 
-        // 4. Contextual Floating Cards (Faster Route Alert / Smart Commute / AI Voice Status / AI Car Card / Long-Drive Rest Reminder / Hazard Alert / Drop Bar / Selected Hazard / Route Preview / Smart Identify)
+        // 4. Contextual Floating Cards (Faster Route Alert / Smart Commute / Long-Drive Rest Reminder / Hazard Alert / Drop Bar / Selected Hazard / Route Preview / Smart Identify)
         val advisorVoiceListening = advisorVoiceCtrl.isListening()
-        val hasPrimaryContextualCard = advisorVoiceListening ||
+        val showAdvisorErrorCard = !advisorVoiceListening && !advisorState.loading &&
+            advisorState.floatingCard == null && advisorState.error != null && sheet == ActiveSheet.NONE
+        val hasAdvisorOverlay = advisorVoiceListening ||
             advisorState.loading ||
             advisorState.floatingCard != null ||
+            showAdvisorErrorCard
+        val hasPrimaryContextualCard = hasAdvisorOverlay ||
             longDriveMinutes != null ||
             activeHazardWarning != null ||
             hazardBarOpen ||
@@ -1285,20 +1298,38 @@ fun MainMapScreen(
         val showFasterRouteBanner = nav.active && nav.fasterRoute != null
         val showSmartCommute = !nav.active && !nav.previewMode && !searchMap.active &&
             !hasPrimaryContextualCard && smartCommute != null
-        val hasContextualCard = hasPrimaryContextualCard || showFasterRouteBanner || showSmartCommute
-        if (!hudEditMode && hasContextualCard) {
+        val hasContextualCard = longDriveMinutes != null ||
+            activeHazardWarning != null ||
+            hazardBarOpen ||
+            selectedHazard != null ||
+            (nav.previewMode && nav.route != null) ||
+            identify.visible ||
+            showFasterRouteBanner ||
+            showSmartCommute
+        if (!hudEditMode && hasAdvisorOverlay) {
+            val cockpitAtBottom = !isLandscapeCar && ((carCockpitMode && !searchMap.active && !isTeslaMode) || (isTeslaMode && !searchMap.active))
             Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .widthIn(max = if (isLandscapeCar) 430.dp else 560.dp)
-                    .navigationBarsPadding()
-                    .padding(
-                        start = if (isCompact) 10.dp else 12.dp,
-                        end = if (isCompact) 10.dp else 12.dp,
-                        bottom = if (isLandscapeCar) 76.dp else if (isCompact) 88.dp else 100.dp
-                    )
-                    .zIndex(15f),
+                modifier = if (cockpitAtBottom) {
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .statusBarsPadding()
+                        .padding(top = 56.dp, start = 12.dp, end = 12.dp)
+                        .zIndex(25f)
+                } else {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .widthIn(max = if (isLandscapeCar) 460.dp else 560.dp)
+                        .navigationBarsPadding()
+                        .padding(
+                            start = if (isCompact) 10.dp else 12.dp,
+                            end = if (isCompact) 10.dp else 12.dp,
+                            bottom = if (isLandscapeCar) 80.dp else if (isCompact) 92.dp else 104.dp
+                        )
+                        .zIndex(25f)
+                },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp)
             ) {
@@ -1315,9 +1346,9 @@ fun MainMapScreen(
                             .testTag("advisor_voice_listening_pill")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.FiberManualRecord,
@@ -1329,9 +1360,9 @@ fun MainMapScreen(
                                 Text(
                                     text = if (advisorVoiceCtrl.isDirectAudio()) {
                                         if (advisorVoiceCtrl.hasHeardSpeech()) {
-                                            "🎤 جاري سماعك (${recSec} ث) — سيرسل تلقائياً عند السكوت"
+                                            "🎤 أسمعك (${recSec} ث) — يُرسل تلقائياً"
                                         } else {
-                                            "🎤 تكلّم الآن (${recSec} ث) — سيرسل تلقائياً بعد كلامك"
+                                            "🎤 تكلّم الآن (${recSec} ث)…"
                                         }
                                     } else {
                                         "🎤 جاري الاستماع لك الآن…"
@@ -1351,6 +1382,21 @@ fun MainMapScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    advisorVoiceCtrl.cancel()
+                                    advisorInitialTab = 0
+                                    sheet = ActiveSheet.AI_ADVISOR
+                                },
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.65f)),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("advisor_voice_open_sheet_btn")
+                            ) {
+                                Text("كتابة", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                             Button(
                                 onClick = { advisorVoiceCtrl.stop() },
@@ -1396,6 +1442,52 @@ fun MainMapScreen(
                         }
                     }
                 }
+                advisorState.floatingCard?.let { aiReply ->
+                    SmartAdvisorCarCard(
+                        reply = aiReply,
+                        onExecuteAction = { act, q -> executeAdvisorAction(act, q) },
+                        onReplayVoice = { VoiceEngine.sayAdvisorReply(aiReply.spokenSummary) },
+                        onOpenFullAdvisor = {
+                            vm.dismissAdvisorCarCard()
+                            advisorInitialTab = 0
+                            sheet = ActiveSheet.AI_ADVISOR
+                        },
+                        onDismiss = { vm.dismissAdvisorCarCard() }
+                    )
+                }
+                if (showAdvisorErrorCard) {
+                    SmartAdvisorErrorCard(
+                        errorMessage = advisorState.error.orEmpty(),
+                        onRetryVoice = {
+                            vm.clearAdvisorError()
+                            advisorVoiceCtrl.start()
+                        },
+                        onOpenFullAdvisor = {
+                            vm.clearAdvisorError()
+                            advisorInitialTab = 0
+                            sheet = ActiveSheet.AI_ADVISOR
+                        },
+                        onDismiss = { vm.clearAdvisorError() }
+                    )
+                }
+            }
+        }
+        if (!hudEditMode && hasContextualCard) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .widthIn(max = if (isLandscapeCar) 430.dp else 560.dp)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = if (isCompact) 10.dp else 12.dp,
+                        end = if (isCompact) 10.dp else 12.dp,
+                        bottom = if (isLandscapeCar) 76.dp else if (isCompact) 88.dp else 100.dp
+                    )
+                    .zIndex(15f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp)
+            ) {
                 if (showFasterRouteBanner) {
                     nav.fasterRoute?.let { suggestion ->
                         FasterRouteAlertBanner(
@@ -1415,19 +1507,6 @@ fun MainMapScreen(
                             onDismiss = { vm.dismissSmartCommute() }
                         )
                     }
-                }
-                advisorState.floatingCard?.let { aiReply ->
-                    SmartAdvisorCarCard(
-                        reply = aiReply,
-                        onExecuteAction = { act, q -> executeAdvisorAction(act, q) },
-                        onReplayVoice = { VoiceEngine.sayAdvisorReply(aiReply.spokenSummary) },
-                        onOpenFullAdvisor = {
-                            vm.dismissAdvisorCarCard()
-                            advisorInitialTab = 0
-                            sheet = ActiveSheet.AI_ADVISOR
-                        },
-                        onDismiss = { vm.dismissAdvisorCarCard() }
-                    )
                 }
                 longDriveMinutes?.let { mins ->
                     LongDriveRestBanner(
@@ -1673,7 +1752,10 @@ fun MainMapScreen(
                 envMode = drivingEnvMode,
                 advisorLoading = advisorState.loading,
                 advisorListening = advisorVoiceCtrl.isListening(),
-                onVoiceAdvisorTap = { advisorVoiceCtrl.start() },
+                onVoiceAdvisorTap = {
+                    vm.clearAdvisorError()
+                    advisorVoiceCtrl.start()
+                },
                 onQuickHazardTap = { hazardBarOpen = !hazardBarOpen },
                 onHomeTap = {
                     val home = vm.findSavedQuickDestination(listOf("بيت", "منزل", "home", "البيت"))
