@@ -8,6 +8,9 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "AppCheckInit"
 
@@ -18,15 +21,32 @@ private const val APPCHECK_META_PREFS = "sayarati_appcheck_meta"
 private const val KEY_INTENT_TOKEN_VERIFIED = "intent_token_verified"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+@Volatile
+var activeAppCheckMode: String = "uninitialized"
+    private set
+
+@Volatile
+var lastAppCheckInitError: String? = null
+    private set
+
+data class AppCheckProbeResult(
+    val tokenValid: Boolean,
+    val diagnostic: String
+)
+
 @SuppressLint("ApplySharedPref", "DiscouragedApi")
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
+        lastAppCheckInitError = null
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
 
         val siteKey = runCatching {
-            val resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", context.packageName)
+            var resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", context.packageName)
+            if (resId == 0) {
+                resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", BuildConfig.APPLICATION_ID)
+            }
             if (resId != 0) context.getString(resId).trim() else ""
         }.getOrDefault("")
 
@@ -50,6 +70,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
+                activeAppCheckMode = "debug-intent"
                 Log.d(TAG, "DebugAppCheckProviderFactory installed.")
             } else if (metaPrefs.getBoolean(KEY_INTENT_TOKEN_VERIFIED, false) &&
                 !prefs.getString(DEBUG_SECRET_KEY, null).isNullOrEmpty()
@@ -58,6 +79,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
+                activeAppCheckMode = "debug-persisted"
                 Log.d(TAG, "DebugAppCheckProviderFactory installed.")
             } else if (siteKey.isNotBlank()) {
                 // Physical phone / car head-unit running an exported debug APK without harness token:
@@ -69,24 +91,65 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                 )
+                activeAppCheckMode = "recaptcha-debug"
                 Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for real device.")
             } else {
                 Log.w(TAG, "No debug token or recaptcha_site_key found; installing DebugAppCheckProviderFactory.")
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
+                activeAppCheckMode = "debug-fallback"
             }
         } else {
             if (siteKey.isNotBlank()) {
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                 )
+                activeAppCheckMode = "recaptcha-release"
                 Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
             } else {
+                activeAppCheckMode = "missing-site-key"
+                lastAppCheckInitError = "recaptcha_site_key missing"
                 Log.e(TAG, "recaptcha_site_key string resource not found or blank in package.")
             }
         }
     } catch (t: Throwable) {
+        activeAppCheckMode = "init-error"
+        lastAppCheckInitError = "${t.javaClass.simpleName}: ${t.message}"
         Log.e(TAG, "Failed to initialize Firebase App Check", t)
+    }
+}
+
+/**
+ * Forces an App Check token refresh to either recover from a cold-start reCAPTCHA warmup race
+ * or capture the exact underlying provider exception (which Firebase AI Logic otherwise masks as
+ * a generic "Firebase App Check token is invalid." 403 error).
+ */
+suspend fun verifyOrDiagnoseAppCheckToken(forceRefresh: Boolean = true): AppCheckProbeResult {
+    return try {
+        val result = withTimeoutOrNull(8_000L) {
+            FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh).await()
+        }
+        when {
+            result == null -> AppCheckProbeResult(
+                tokenValid = false,
+                diagnostic = "AppCheck token refresh timed out [$activeAppCheckMode]"
+            )
+            result.token.isNotBlank() -> AppCheckProbeResult(
+                tokenValid = true,
+                diagnostic = "mode=$activeAppCheckMode"
+            )
+            else -> AppCheckProbeResult(
+                tokenValid = false,
+                diagnostic = "Empty AppCheck token [$activeAppCheckMode]"
+            )
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        val initHint = lastAppCheckInitError?.let { " | init=$it" }.orEmpty()
+        val detail = "${t.javaClass.simpleName}: ${t.message ?: "unknown"} [$activeAppCheckMode]$initHint"
+        Log.e(TAG, "App Check token probe failed: $detail", t)
+        AppCheckProbeResult(tokenValid = false, diagnostic = detail)
     }
 }

@@ -256,6 +256,27 @@ object SayaratiAiAdvisor {
             throw e
         } catch (e: Exception) {
             if (!isTransientFailure(e)) {
+                val low = e.message.orEmpty().lowercase()
+                if ("app check" in low || "403" in low) {
+                    val probe = com.example.sayarati.verifyOrDiagnoseAppCheckToken(forceRefresh = true)
+                    if (probe.tokenValid) {
+                        Log.i(AI_TAG, "App Check token refreshed cleanly (${probe.diagnostic}); retrying primary model once")
+                        return try {
+                            withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+                        } catch (retryErr: CancellationException) {
+                            throw retryErr
+                        } catch (retryErr: Exception) {
+                            Log.e(AI_TAG, "Retry after App Check refresh still failed: ${retryErr.message}", retryErr)
+                            throw IllegalStateException(
+                                "${retryErr.message ?: e.message ?: "403"} (${probe.diagnostic})",
+                                retryErr
+                            )
+                        }
+                    } else {
+                        Log.e(AI_TAG, "App Check probe failed: ${probe.diagnostic}", e)
+                        throw IllegalStateException("App Check 403: ${probe.diagnostic}", e)
+                    }
+                }
                 Log.e(AI_TAG, "Primary model non-transient error (${e::class.simpleName}): ${e.message}", e)
                 throw e
             }
@@ -318,7 +339,7 @@ object SayaratiAiAdvisor {
             err is TimeoutCancellationException || "timeout" in low || "deadline" in low ->
                 "استغرق المستشار وقتاً أطول من المعتاد — حاول مرة ثانية"
             "app check" in low || "403" in low -> {
-                val hint = msg.replace(Regex("\\s+"), " ").trim().take(85)
+                val hint = msg.replace(Regex("\\s+"), " ").trim().take(140)
                 if (hint.isNotBlank()) {
                     "تعذّر التحقق من صلاحية التطبيق (403): $hint"
                 } else {
