@@ -252,6 +252,33 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    suspend fun fetchCarStateOnce(carId: String = "primary", serverFirst: Boolean = true): Result<CarStateDoc?> {
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/cars/$carId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeId(carId)
+            val ref = db.collection("users").document(uid).collection("cars").document(safeId)
+            docPath = ref.path
+            val snap = if (serverFirst) {
+                runCatching { ref.get(com.google.firebase.firestore.Source.SERVER).await() }
+                    .getOrElse { ref.get().await() }
+            } else {
+                ref.get().await()
+            }
+            val doc = if (snap.exists()) {
+                snap.toObject(CarStateDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else {
+                null
+            }
+            Result.success(doc)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
     fun observePins(): Flow<List<SavedPinDoc>> = flow {
         val uid = requireUserId()
         val path = "users/$uid/pins"

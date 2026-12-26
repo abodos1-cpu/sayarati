@@ -94,6 +94,11 @@ class BleBeaconHelper(private val context: Context) {
     private var scanCallback: ScanCallback? = null
     @Volatile var isScanning: Boolean = false
         private set
+    @Volatile var isAdvertising: Boolean = false
+        private set
+    @Volatile private var lastAdvPayload: ByteArray? = null
+    @Volatile private var lastAdvHighRate: Boolean = false
+    @Volatile private var lastAdvStartedAtMs: Long = 0L
 
     private fun adapter() =
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
@@ -103,42 +108,97 @@ class BleBeaconHelper(private val context: Context) {
         return runCatching { bt.isEnabled }.getOrDefault(false)
     }
 
+    /**
+     * Broadcasts the car's live encrypted v2 mesh beacon at maximum TX power (`ADVERTISE_TX_POWER_HIGH`).
+     * Uses `ADVERTISE_MODE_LOW_LATENCY` (100ms) while driving/active and `ADVERTISE_MODE_BALANCED` (250ms)
+     * when parked, avoiding unnecessary stop/start thrashing when coordinates haven't changed.
+     */
     @SuppressLint("MissingPermission")
-    fun broadcast(key: String, lat: Double, lng: Double, speedKmh: Int = 0): String {
+    fun broadcast(
+        key: String,
+        lat: Double,
+        lng: Double,
+        speedKmh: Int = 0,
+        highRate: Boolean = true
+    ): String {
         val bt = adapter() ?: return "الجهاز ما يدعم البث"
         if (!runCatching { bt.isEnabled }.getOrDefault(false)) {
+            isAdvertising = false
             return "البلوتوث مقفل — شغّله لبث شبكة سيارتي"
         }
         val advertiser = runCatching { bt.bluetoothLeAdvertiser }.getOrNull()
             ?: return "الشاشة ما تدعم البث"
+
+        val payload = BeaconCodec.encode(key, lat, lng, speedKmh)
+        val now = android.os.SystemClock.elapsedRealtime()
+        // Avoid thrashing the Bluetooth HAL if actively advertising the exact same payload & rate
+        if (isAdvertising &&
+            lastAdvHighRate == highRate &&
+            lastAdvPayload?.contentEquals(payload) == true &&
+            (now - lastAdvStartedAtMs) < 35_000L
+        ) {
+            return "يبث"
+        }
+
         return runCatching {
             advCallback?.let { runCatching { advertiser.stopAdvertising(it) } }
+            val advMode = if (highRate) {
+                AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
+            } else {
+                AdvertiseSettings.ADVERTISE_MODE_BALANCED
+            }
             val settings = AdvertiseSettings.Builder()
-                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
+                .setAdvertiseMode(advMode)
                 .setConnectable(false)
+                .setTimeout(0)
                 .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
                 .build()
             val data = AdvertiseData.Builder()
                 .setIncludeDeviceName(false)
-                .addManufacturerData(Keys.BLE_MANUFACTURER_ID, BeaconCodec.encode(key, lat, lng, speedKmh))
+                .setIncludeTxPowerLevel(false)
+                .addManufacturerData(Keys.BLE_MANUFACTURER_ID, payload)
                 .build()
-            val cb = object : AdvertiseCallback() {}
+            val cb = object : AdvertiseCallback() {
+                override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+                    isAdvertising = true
+                    lastAdvPayload = payload
+                    lastAdvHighRate = highRate
+                    lastAdvStartedAtMs = android.os.SystemClock.elapsedRealtime()
+                }
+
+                override fun onStartFailure(errorCode: Int) {
+                    isAdvertising = false
+                    lastAdvPayload = null
+                    android.util.Log.w("BleBeaconHelper", "BLE advertise failed (code=$errorCode)")
+                }
+            }
             advCallback = cb
             advertiser.startAdvertising(settings, data, cb)
+            isAdvertising = true
+            lastAdvPayload = payload
+            lastAdvHighRate = highRate
+            lastAdvStartedAtMs = now
             "يبث"
-        }.getOrElse { "فعّل البلوتوث وصلاحية الأجهزة القريبة" }
+        }.getOrElse {
+            isAdvertising = false
+            "فعّل البلوتوث وصلاحية الأجهزة القريبة"
+        }
     }
 
     @SuppressLint("MissingPermission")
     fun stopBroadcast() {
+        isAdvertising = false
+        lastAdvPayload = null
         val advertiser = runCatching { adapter()?.bluetoothLeAdvertiser }.getOrNull() ?: return
         advCallback?.let { runCatching { advertiser.stopAdvertising(it) } }
         advCallback = null
     }
 
     /**
-     * Scans for BOTH the user's own car beacons AND anonymous Sayarati community mesh beacons
-     * (AirTag / Moto Tag style crowd-finding).
+     * Scans for BOTH the user's own car beacons AND anonymous Sayarati community mesh beacons.
+     * Uses `SCAN_MODE_BALANCED` (responsive continuous foreground scan) by default and
+     * `SCAN_MODE_LOW_LATENCY` (100% duty cycle) when actively searching for the car, paired with
+     * `MATCH_MODE_AGGRESSIVE` and a hardware `ScanFilter` so Samsung/Android never throttle detection.
      */
     @SuppressLint("MissingPermission")
     fun startMeshScan(
@@ -151,21 +211,53 @@ class BleBeaconHelper(private val context: Context) {
         val scanner = runCatching { bt.bluetoothLeScanner }.getOrNull() ?: return "البلوتوث غير جاهز"
         stopScan()
         val cleanKeys = ownKeys.filter { it.isNotBlank() }.distinct()
+
+        fun dispatchResult(result: ScanResult) {
+            val bytes = result.scanRecord?.getManufacturerSpecificData(Keys.BLE_MANUFACTURER_ID) ?: return
+            val hit = BeaconCodec.decodeAnyMesh(bytes, result.rssi)
+                ?: BeaconCodec.decodeLegacy(bytes, cleanKeys, result.rssi)
+                ?: return
+            onHit(hit)
+        }
+
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val bytes = result.scanRecord?.getManufacturerSpecificData(Keys.BLE_MANUFACTURER_ID) ?: return
-                val hit = BeaconCodec.decodeAnyMesh(bytes, result.rssi)
-                    ?: BeaconCodec.decodeLegacy(bytes, cleanKeys, result.rssi)
-                    ?: return
-                onHit(hit)
+                dispatchResult(result)
+            }
+
+            override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                results.forEach { dispatchResult(it) }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                isScanning = false
+                android.util.Log.w("BleBeaconHelper", "BLE scan failed (code=$errorCode)")
             }
         }
         scanCallback = cb
-        val settings = ScanSettings.Builder()
-            .setScanMode(if (lowLatency) ScanSettings.SCAN_MODE_LOW_LATENCY else ScanSettings.SCAN_MODE_LOW_POWER)
+
+        val settingsBuilder = ScanSettings.Builder()
+            .setScanMode(if (lowLatency) ScanSettings.SCAN_MODE_LOW_LATENCY else ScanSettings.SCAN_MODE_BALANCED)
+            .setReportDelay(0L)
+        if (android.os.Build.VERSION.SDK_INT >= 23) {
+            settingsBuilder
+                .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+                .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+                .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
+        }
+        val settings = settingsBuilder.build()
+
+        // Hardware manufacturer-ID filter bypasses Samsung One UI background/screen-on unfiltered throttling
+        val mfgFilter = android.bluetooth.le.ScanFilter.Builder()
+            .setManufacturerData(Keys.BLE_MANUFACTURER_ID, byteArrayOf(), byteArrayOf())
             .build()
+
         return runCatching {
-            scanner.startScan(null, settings, cb)
+            try {
+                scanner.startScan(listOf(mfgFilter), settings, cb)
+            } catch (_: Throwable) {
+                scanner.startScan(null, settings, cb)
+            }
             isScanning = true
             null
         }.getOrElse {
@@ -181,5 +273,14 @@ class BleBeaconHelper(private val context: Context) {
         val scanner = runCatching { adapter()?.bluetoothLeScanner }.getOrNull() ?: return
         scanCallback?.let { runCatching { scanner.stopScan(it) } }
         scanCallback = null
+    }
+
+    companion object {
+        fun rssiQualityArabic(rssi: Int): String = when {
+            rssi >= -62 -> "قوية جداً"
+            rssi >= -76 -> "قوية"
+            rssi >= -88 -> "متوسطة"
+            else -> "ضعيفة"
+        }
     }
 }

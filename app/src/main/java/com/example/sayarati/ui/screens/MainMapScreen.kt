@@ -116,6 +116,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -177,6 +182,7 @@ import com.example.sayarati.ui.components.CarLandscapeCockpitOverlay
 import com.example.sayarati.ui.components.CityDesertModePill
 import com.example.sayarati.ui.components.CleanBottomDriveDock
 import com.example.sayarati.ui.components.DesertTelemetryStrip
+import com.example.sayarati.ui.components.LiveLinkStatusPill
 import com.example.sayarati.ui.components.SmartAdvisorFloatingButton
 import com.example.sayarati.ui.components.SmartAdvisorSheetContent
 import com.example.sayarati.ui.components.SmartCommuteChip
@@ -247,6 +253,7 @@ fun MainMapScreen(
     val tripStart by vm.tripStart.collectAsState()
     val carStatus by CarTrackingService.status.collectAsState()
     val phoneState by vm.phone.collectAsState()
+    val followCarActive by vm.followCarActive.collectAsState()
     val userPos by vm.userPos.collectAsState()
     val convoyState by vm.convoy.collectAsState()
     val incomingPlace by vm.incomingPlace.collectAsState()
@@ -586,7 +593,28 @@ fun MainMapScreen(
 
     var isCompactScreen by remember { mutableStateOf(true) }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(SayBg)) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SayBg)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && sheet == ActiveSheet.NONE) {
+                    when (ev.key) {
+                        Key.ZoomIn, Key.Plus, Key.NumPadAdd, Key.Equals -> {
+                            hudWakeNonce++
+                            vm.mapController.zoomIn()
+                            true
+                        }
+                        Key.ZoomOut, Key.Minus, Key.NumPadSubtract -> {
+                            hudWakeNonce++
+                            vm.mapController.zoomOut()
+                            true
+                        }
+                        else -> false
+                    }
+                } else false
+            }
+    ) {
         val isCompact = maxWidth < 600.dp
         androidx.compose.runtime.SideEffect {
             if (isCompactScreen != isCompact) isCompactScreen = isCompact
@@ -820,9 +848,45 @@ fun MainMapScreen(
             val normBearing = ((camera.bearing % 360.0) + 360.0) % 360.0
             val mapRotatedOffNorth = normBearing > 5.0 && normBearing < 355.0
 
-            // 3A-2. Top-Center City vs. Desert 1-Tap Mode Pill & Desert Telemetry Strip
+            // 3A-2. Top-Center Clean Professional Header: City/Desert Switcher + Live GPS/Car Link Pill
             if (!hudEditMode && !searchFocus && !showTopContextBanner && !cockpitActive && !hudIdleHidden) {
                 val badgePos = if (!isPhone) carStatus.pos else userPos
+                val nowMs = System.currentTimeMillis()
+                val phoneBtFresh = (nowMs - phoneState.lastBtAt) < 25_000L
+                val phoneNetFresh = (nowMs - phoneState.lastNetAt) < 60_000L
+                val linkDotColor = if (isPhone) {
+                    when {
+                        phoneState.source == "both" || (phoneNetFresh && phoneBtFresh) -> SayGreen
+                        phoneState.source == "bt" || phoneBtFresh -> SayBlue
+                        phoneState.car != null && (phoneState.source == "net" || phoneNetFresh) -> SayAccent
+                        else -> Color(0xFF94A3B8)
+                    }
+                } else {
+                    val hasGps = carStatus.pos != null
+                    when {
+                        hasGps && (carStatus.netOk || carStatus.btOk) -> SayGreen
+                        hasGps -> SayAccent
+                        else -> SayRed
+                    }
+                }
+                val linkLabel = if (isPhone) {
+                    val carObj = phoneState.car
+                    when {
+                        carObj != null && (phoneState.source == "both" || phoneState.source == "bt" || phoneBtFresh) ->
+                            "السيارة • بلوتوث"
+                        carObj != null && carObj.spd >= 3 ->
+                            "السيارة • ${carObj.spd} كم/س"
+                        carObj != null -> "وين سيارتي؟"
+                        else -> "بحث عن سيارتي"
+                    }
+                } else {
+                    val hasGps = carStatus.pos != null
+                    when {
+                        hasGps && carStatus.btOk -> "بث GPS + بلوتوث"
+                        hasGps -> "بث GPS مباشر"
+                        else -> "جاري قفل GPS..."
+                    }
+                }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -831,13 +895,26 @@ fun MainMapScreen(
                         .statusBarsPadding()
                         .padding(top = 8.dp, start = 12.dp, end = 12.dp)
                 ) {
-                    CityDesertModePill(
-                        mode = drivingEnvMode,
-                        onSelect = { env ->
-                            hudWakeNonce++
-                            vm.setDrivingEnvMode(env)
-                        }
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CityDesertModePill(
+                            mode = drivingEnvMode,
+                            onSelect = { env ->
+                                hudWakeNonce++
+                                vm.setDrivingEnvMode(env)
+                            }
+                        )
+                        LiveLinkStatusPill(
+                            label = linkLabel,
+                            dotColor = linkDotColor,
+                            onClick = {
+                                hudWakeNonce++
+                                if (isPhone) vm.findCar() else vm.locateMe()
+                            }
+                        )
+                    }
                     AnimatedVisibility(
                         visible = isDesertEnv && !navFocus && !isTeslaMode,
                         enter = fadeIn() + expandVertically(),
@@ -859,14 +936,15 @@ fun MainMapScreen(
                 }
             }
 
-            // 3B. Smart Compass — in City mode appears ONLY when map rotates off North; always visible in Desert mode!
+            // 3B. Smart Compass — in City mode appears when map rotates off North; always visible in Desert mode (clamped below telemetry strip!)
             val showSmartCompass = hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden && (isDesertEnv || mapRotatedOffNorth))
             if (showSmartCompass) {
             val compassPos = anchorFor("compass")
+            val effectiveCompassY = if (isDesertEnv && !hudEditMode && compassPos.yFrac < 0.22f) 0.23f else compassPos.yFrac
             DraggableHudSlot(
                 slotKey = "compass",
                 xFrac = compassPos.xFrac,
-                yFrac = compassPos.yFrac,
+                yFrac = effectiveCompassY,
                 scale = if (navFocus) compassPos.scale * 0.80f else compassPos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
@@ -887,14 +965,19 @@ fun MainMapScreen(
             }
             }
 
-            // 3B-2. Zoom Controls — hidden in clean City mode (pinch-to-zoom is native!); shown in Desert mode or HUD Edit Mode
-            if (hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden && isDesertEnv)) {
-            val zoomPos = anchorFor("zoom_controls")
+            // 3B-2. ALWAYS-VISIBLE Zoom Controls (+ / - / 3D) — essential for non-touch car screens, D-pad & rotary knobs!
+            val sidePos = anchorFor("side_controls")
+            val rawZoomPos = anchorFor("zoom_controls")
+            val zoomXResolved = if (!hudEditMode && kotlin.math.abs(rawZoomPos.xFrac - sidePos.xFrac) < 0.16f) {
+                if (sidePos.xFrac < 0.5f) 0.90f else 0.10f
+            } else rawZoomPos.xFrac
+            val zoomYResolved = if (!hudEditMode && rawZoomPos.yFrac < 0.44f) 0.50f else rawZoomPos.yFrac
+            if (hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden)) {
             DraggableHudSlot(
                 slotKey = "zoom_controls",
-                xFrac = zoomPos.xFrac,
-                yFrac = zoomPos.yFrac,
-                scale = if (navFocus) zoomPos.scale * 0.88f else zoomPos.scale,
+                xFrac = zoomXResolved,
+                yFrac = zoomYResolved,
+                scale = if (navFocus) rawZoomPos.scale * 0.90f else rawZoomPos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
@@ -906,24 +989,32 @@ fun MainMapScreen(
             ) {
                 ZoomButtons(
                     is3d = is3dMode || camera.tilt > 5.0,
-                    compact = isCompact || navFocus,
-                    onZoomIn = { if (!hudEditMode) vm.mapController.zoomIn() },
-                    onZoomOut = { if (!hudEditMode) vm.mapController.zoomOut() },
-                    onToggle3d = { if (!hudEditMode) vm.toggleNavigation3d() }
+                    compact = isCompact && !isLandscapeCar,
+                    onZoomIn = {
+                        hudWakeNonce++
+                        if (!hudEditMode) vm.mapController.zoomIn()
+                    },
+                    onZoomOut = {
+                        hudWakeNonce++
+                        if (!hudEditMode) vm.mapController.zoomOut()
+                    },
+                    onToggle3d = {
+                        hudWakeNonce++
+                        if (!hudEditMode) vm.toggleNavigation3d()
+                    }
                 )
             }
             }
 
-            // 3C. Side Controls — hides cleanly during Search, Car Cockpit, or Auto-Hide Driving mode
+            // 3C. Decluttered Side Controls Rail — essential quick actions only (Tesla 3D & Trail Record live neatly in Bottom Dock Tools unless active!)
             if (hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden)) {
-            val sidePos = anchorFor("side_controls")
-            val effectiveSideY = if (isDesertEnv && !hudEditMode && sidePos.yFrac < 0.58f) 0.59f else sidePos.yFrac
+            val effectiveSideY = if (!hudEditMode && sidePos.yFrac < 0.46f) 0.52f else sidePos.yFrac
             val sideHc = rememberHudColors()
             DraggableHudSlot(
                 slotKey = "side_controls",
                 xFrac = sidePos.xFrac,
                 yFrac = effectiveSideY,
-                scale = if (navFocus) sidePos.scale * 0.82f else sidePos.scale,
+                scale = if (navFocus) sidePos.scale * 0.86f else sidePos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
@@ -942,83 +1033,95 @@ fun MainMapScreen(
                         contentDescription = if (follow == FollowMode.FREE) "موقعي" else follow.label,
                         active = follow != FollowMode.FREE,
                         compact = isCompact,
-                        onClick = { if (!hudEditMode) vm.cycleFollow() },
+                        onClick = {
+                            hudWakeNonce++
+                            if (!hudEditMode) vm.cycleFollow()
+                        },
                         tag = "side_follow_btn"
                     )
-                    // 1-Tap Tesla 3D Virtual Driving Split-Screen Mode (100% Free, Zero External Cameras)
-                    Surface(
-                        onClick = { if (!hudEditMode) vm.toggleTeslaMode() },
-                        shape = CircleShape,
-                        color = if (isTeslaMode) Color(0xFF0284C7) else sideHc.surface,
-                        border = BorderStroke(
-                            if (isTeslaMode) 1.8.dp else 1.dp,
-                            if (isTeslaMode) Color(0xFF7DD3FC) else sideHc.border
-                        ),
-                        shadowElevation = if (sideHc.isDark) 6.dp else 5.dp,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("tesla_3d_mode_btn")
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.DirectionsCar,
-                                contentDescription = if (isTeslaMode) "إغلاق وضع تسلا 3D" else "تفعيل وضع تسلا 3D",
-                                tint = if (isTeslaMode) Color.White else Color(0xFF38BDF8),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "تسلا 3D",
-                                color = if (isTeslaMode) Color.White else sideHc.textPrimary,
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Black,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                    // 1-Tap Manual Trail Recording Toggle (OFF by default on startup — works in Car & Phone)
-                    Surface(
-                        onClick = { if (!hudEditMode) vm.toggleTrailRecording() },
-                        shape = CircleShape,
-                        color = if (phoneRecording) SayRed else sideHc.surface,
-                        border = BorderStroke(
-                            if (phoneRecording) 1.8.dp else 1.dp,
-                            if (phoneRecording) Color.White.copy(alpha = 0.9f) else sideHc.border
-                        ),
-                        shadowElevation = if (sideHc.isDark) 6.dp else 5.dp,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("side_record_trail_btn")
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = if (phoneRecording) Icons.Filled.StopCircle else Icons.Filled.FiberManualRecord,
-                                contentDescription = if (phoneRecording) "إيقاف تسجيل المسار" else "بدء تسجيل المسار",
-                                tint = if (phoneRecording) Color.White else SayRed,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Text(
-                                text = if (phoneRecording) "إيقاف" else "تسجيل",
-                                color = if (phoneRecording) Color.White else sideHc.textPrimary,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Black,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                    if (!navFocus && isPhone && phoneState.car != null) {
+                    // Always 1-tap Find My Car in Phone Mode (works even while riding inside the car!)
+                    if (!navFocus && isPhone) {
                         SideBtn(
                             icon = Icons.Filled.DirectionsCar,
                             contentDescription = "وين سيارتي",
+                            active = followCarActive,
                             compact = isCompact,
-                            onClick = { if (!hudEditMode) vm.findCar() },
+                            onClick = {
+                                hudWakeNonce++
+                                if (!hudEditMode) vm.findCar()
+                            },
                             tag = "side_find_car_btn"
                         )
+                    }
+                    // Show active live pill only when Trail Recording is running (otherwise accessible cleanly in Bottom Dock Tools)
+                    if (phoneRecording) {
+                        Surface(
+                            onClick = {
+                                hudWakeNonce++
+                                if (!hudEditMode) vm.toggleTrailRecording()
+                            },
+                            shape = CircleShape,
+                            color = SayRed,
+                            border = BorderStroke(1.8.dp, Color.White.copy(alpha = 0.9f)),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("side_record_trail_active_btn")
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.StopCircle,
+                                    contentDescription = "إيقاف تسجيل المسار",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Text(
+                                    text = "إيقاف",
+                                    color = Color.White,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    // Show active live pill only when Tesla 3D is active (otherwise accessible cleanly in Bottom Dock Tools)
+                    if (isTeslaMode) {
+                        Surface(
+                            onClick = {
+                                hudWakeNonce++
+                                if (!hudEditMode) vm.toggleTeslaMode()
+                            },
+                            shape = CircleShape,
+                            color = Color(0xFF0284C7),
+                            border = BorderStroke(1.8.dp, Color(0xFF7DD3FC)),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("side_tesla_3d_active_btn")
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DirectionsCar,
+                                    contentDescription = "إغلاق وضع تسلا 3D",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "تسلا 3D",
+                                    color = Color.White,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                     if (!navFocus && convoyState.active) {
                         SideBtn(
@@ -1135,7 +1238,7 @@ fun MainMapScreen(
             // 3E-3. Draggable Floating Smart AI Advisor Button — stays accessible even in Auto-Hide Driving mode!
             if (!searchFocus && !cockpitActive) {
                 val aiPos = anchorFor("ai_advisor")
-                val effectiveAiY = if (isDesertEnv && !hudEditMode && aiPos.yFrac in 0.20f..0.34f) 0.27f else aiPos.yFrac
+                val effectiveAiY = if (isDesertEnv && !hudEditMode && aiPos.yFrac < 0.26f) 0.27f else aiPos.yFrac
                 DraggableHudSlot(
                     slotKey = "ai_advisor",
                     xFrac = aiPos.xFrac,
@@ -1242,6 +1345,16 @@ fun MainMapScreen(
                             onToggleTools = {
                                 hudWakeNonce++
                                 if (!hudEditMode) dockToolsExpanded = !dockToolsExpanded
+                            },
+                            isTeslaMode = isTeslaMode,
+                            isRecordingTrail = phoneRecording,
+                            onToggleTesla = {
+                                hudWakeNonce++
+                                if (!hudEditMode) vm.toggleTeslaMode()
+                            },
+                            onToggleRecordTrail = {
+                                hudWakeNonce++
+                                if (!hudEditMode) vm.toggleTrailRecording()
                             }
                         )
                     }
@@ -1769,6 +1882,8 @@ fun MainMapScreen(
                     val next = if (drivingEnvMode == DrivingEnvMode.CITY) DrivingEnvMode.DESERT else DrivingEnvMode.CITY
                     vm.setDrivingEnvMode(next)
                 },
+                onZoomIn = { vm.mapController.zoomIn() },
+                onZoomOut = { vm.mapController.zoomOut() },
                 onExitCockpit = { AppPrefs.setCarCockpitMode(false) },
                 modifier = Modifier.fillMaxSize()
             )

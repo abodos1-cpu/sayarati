@@ -175,7 +175,7 @@ class CarTrackingService : Service() {
     @Volatile private var btState = "—"
     @Volatile private var gpsState = "ينتظر إشارة القمر الصناعي…"
     @Volatile private var lastBleAt = 0L
-    private val gpsStabilizer = GpsStabilizer(coldStartMaxAccM = 120f, lockedMaxAccM = 40f)
+    private val gpsStabilizer = GpsStabilizer(coldStartMaxAccM = 180f, lockedMaxAccM = 75f)
 
     // Ignition & Parking Security Telemetry
     @Volatile private var ignitionState: String = "on"
@@ -228,7 +228,7 @@ class CarTrackingService : Service() {
         parkedAnchor = latest
         latestSent = false
         latest?.let { cur ->
-            btState = ble?.broadcast(ownBeaconKey(), cur.lat, cur.lng, 0) ?: btState
+            btState = ble?.broadcast(ownBeaconKey(), cur.lat, cur.lng, 0, highRate = false) ?: btState
         }
         emitStatus()
         scope.launch { pushLiveStateNow(force = true) }
@@ -486,14 +486,19 @@ class CarTrackingService : Service() {
             val hasNet = LocationManager.NETWORK_PROVIDER in allProviders && lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
 
             if (hasGps) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, locListener, Looper.getMainLooper())
+                runCatching {
+                    lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_xtra_injection", null)
+                    lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_time_injection", null)
+                }
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 450L, 0f, locListener, Looper.getMainLooper())
             }
             if (!raw) {
                 if (hasFused && Build.VERSION.SDK_INT >= 31) {
                     CarLocationApi31.requestFusedUpdates(this, lm, locListener)
-                } else if (!hasGps && hasNet) {
-                    // Only fall back to coarse network provider when neither GPS nor Fused is enabled
-                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, locListener, Looper.getMainLooper())
+                }
+                if (hasNet) {
+                    // Concurrent fallback arbitrated by GpsStabilizer: seamlessly bridges tunnels & garages
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 0f, locListener, Looper.getMainLooper())
                 }
             }
             if (!hasGps && !hasFused && !hasNet) {
@@ -602,9 +607,15 @@ class CarTrackingService : Service() {
                 }
             }
         }
-        if (firstFix || now - lastBleAt >= 3000L) {
+        if (firstFix || now - lastBleAt >= 1800L || ble?.isAdvertising != true) {
             lastBleAt = now
-            btState = ble?.broadcast(ownBeaconKey(), p.lat, p.lng, p.spd) ?: "—"
+            btState = ble?.broadcast(
+                key = ownBeaconKey(),
+                lat = p.lat,
+                lng = p.lng,
+                speedKmh = p.spd,
+                highRate = (ignitionState == "on" || p.spd >= 3)
+            ) ?: "—"
         }
         emitStatus()
     }
@@ -612,20 +623,34 @@ class CarTrackingService : Service() {
     private fun startWatchdog() {
         watchdogJob = scope.launch {
             while (isActive) {
-                delay(12_000L)
-                // Only restart LocationManager if hardware actually stopped delivering callbacks (never on filtered/parked ticks!)
-                if (System.currentTimeMillis() - lastRawCallbackAt > 25_000L) {
+                delay(8_000L)
+                // Only restart LocationManager if hardware actually stopped delivering callbacks
+                if (System.currentTimeMillis() - lastRawCallbackAt > 14_000L) {
                     lastRawCallbackAt = System.currentTimeMillis()
-                    gpsState = "انقطع الاستقبال — نعيد تشغيل الـ GPS…"
+                    gpsState = "انقطع الاستقبال — نعيد تقوية الـ GPS…"
                     emitStatus()
                     launch(Dispatchers.Main) { startListening() }
+                }
+                // Keep BLE beacon alive even if upload loop encounters transient network stalls
+                val cur = latest
+                val now = System.currentTimeMillis()
+                if (ble?.isAdvertising != true || now - lastBleAt >= 8_000L) {
+                    lastBleAt = now
+                    btState = ble?.broadcast(
+                        key = ownBeaconKey(),
+                        lat = cur?.lat ?: 0.0,
+                        lng = cur?.lng ?: 0.0,
+                        speedKmh = cur?.spd ?: 0,
+                        highRate = (ignitionState == "on" || (cur?.spd ?: 0) >= 3)
+                    ) ?: "—"
+                    emitStatus()
                 }
             }
         }
     }
 
     /**
-     * Dedicated 1-second live position upload loop — never blocked by historical trail uploads!
+     * Dedicated 1-second live position upload loop — timeout-guarded so cellular stalls never freeze updates!
      */
     private fun startLiveUploadLoop() {
         liveUploadJob = scope.launch {
@@ -640,9 +665,15 @@ class CarTrackingService : Service() {
         val now = System.currentTimeMillis()
         val cur = latest
         // Keep BLE beacon refreshed even when parked
-        if (now - lastBleAt >= 8_000L || btState != "يبث") {
+        if (now - lastBleAt >= 5_000L || btState != "يبث" || ble?.isAdvertising != true) {
             lastBleAt = now
-            btState = ble?.broadcast(ownBeaconKey(), cur?.lat ?: 0.0, cur?.lng ?: 0.0, cur?.spd ?: 0) ?: "—"
+            btState = ble?.broadcast(
+                key = ownBeaconKey(),
+                lat = cur?.lat ?: 0.0,
+                lng = cur?.lng ?: 0.0,
+                speedKmh = cur?.spd ?: 0,
+                highRate = (ignitionState == "on" || (cur?.spd ?: 0) >= 3)
+            ) ?: "—"
         }
         if (cur == null) return
 
@@ -651,26 +682,28 @@ class CarTrackingService : Service() {
 
         val uid = currentUidOrNull()
         if (!uid.isNullOrBlank()) {
-            val res = fsRepo.upsertCarState(
-                carName = AppPrefs.carName,
-                lat = cur.lat,
-                lng = cur.lng,
-                spd = cur.spd,
-                acc = cur.acc,
-                hdg = cur.hdg,
-                recordedAt = cur.t,
-                ignition = ignitionState,
-                engineStartedAt = engineStartedAt,
-                parkedAt = parkedAt,
-                motionAlertAt = motionAlertAt
-            )
-            if (res.isSuccess) {
+            val res = kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                fsRepo.upsertCarState(
+                    carName = AppPrefs.carName,
+                    lat = cur.lat,
+                    lng = cur.lng,
+                    spd = cur.spd,
+                    acc = cur.acc,
+                    hdg = cur.hdg,
+                    recordedAt = cur.t,
+                    ignition = ignitionState,
+                    engineStartedAt = engineStartedAt,
+                    parkedAt = parkedAt,
+                    motionAlertAt = motionAlertAt
+                )
+            }
+            if (res?.isSuccess == true) {
                 latestSent = true
                 lastSentAt = now
                 netState = "متصل"
             } else {
                 val qSize = FileStore.readAll(QUEUE_FILE).size
-                netState = "مقطوع — يحفظ محلياً ($qSize نقطة)"
+                netState = if (res == null) "نت بطيء — يبث بالبلوتوث ويعيد المحاولة" else "مقطوع — يحفظ محلياً ($qSize نقطة)"
             }
             emitStatus()
             return

@@ -103,6 +103,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.maplibre.android.geometry.LatLngBounds
 import kotlin.math.max
@@ -438,7 +439,12 @@ class SayaratiViewModel(
     private var lastBtRecordedPt: Pt? = null
     private var lastPhoneSelfPt: Pt? = null
     private val phoneSelfListeners = mutableListOf<LocationListener>()
-    private val phoneGpsStabilizer = GpsStabilizer(coldStartMaxAccM = 160f, lockedMaxAccM = 45f)
+    private val phoneGpsStabilizer = GpsStabilizer(coldStartMaxAccM = 180f, lockedMaxAccM = 75f)
+    private var phoneGpsWatchdogJob: Job? = null
+    @Volatile private var lastPhoneRawGpsAt: Long = 0L
+    @Volatile private var lastFirestoreCarRecordedAt: Long = 0L
+    private val _followCarActive = MutableStateFlow(false)
+    val followCarActive: StateFlow<Boolean> = _followCarActive.asStateFlow()
     private var phoneCompassListener: SensorEventListener? = null
     private var phoneCompassHeadingDeg: Double = -1.0
     private var lastCompassPushMs: Long = 0L
@@ -756,10 +762,13 @@ class SayaratiViewModel(
                             guard = AppPrefs.guardAnchor ?: cur.guard,
                             lastNetAt = now
                         )
-                        val btRecent = (now - cur.lastBtAt) < 15_000L
+                        val btRecent = (now - cur.lastBtAt) < 12_000L
                         val nextSrc = if (btRecent) "both" else "net"
-                        if (cur.car == null || !btRecent || p.t >= cur.car.t) {
-                            updatePhoneCar(p, up, nextSrc, doc.ignition, doc.engineStartedAt, doc.motionAlertAt)
+                        // Avoid cross-device clock skew: accept any fresh Firestore timestamp change rather than comparing car clock vs phone clock
+                        val isNewFirestoreFix = doc.recordedAt != lastFirestoreCarRecordedAt
+                        lastFirestoreCarRecordedAt = doc.recordedAt
+                        if (cur.car == null || isNewFirestoreFix || !btRecent) {
+                            updatePhoneCar(p, now, nextSrc, doc.ignition, doc.engineStartedAt, doc.motionAlertAt)
                         } else {
                             _phone.value = _phone.value.copy(source = nextSrc)
                         }
@@ -1395,7 +1404,7 @@ class SayaratiViewModel(
                 if (cur.source == "both" && now - cur.lastBtAt > 20_000L) {
                     _phone.value = cur.copy(source = "net")
                 }
-                delay(12_000L)
+                delay(8_000L)
             }
         }
     }
@@ -1607,6 +1616,7 @@ class SayaratiViewModel(
         startPhoneCompass()
 
         fun handlePhoneLocation(loc: Location, fromLiveStream: Boolean) {
+            if (fromLiveStream) lastPhoneRawGpsAt = System.currentTimeMillis()
             val fix = phoneGpsStabilizer.process(loc, allowCoarseColdStart = (_userPos.value == null)) ?: return
             lastFreshUserLoc = loc
             lastPhoneSpeedKmh = fix.speedKmh
@@ -1622,7 +1632,7 @@ class SayaratiViewModel(
             _userPos.value = pt
             pushPhoneMarkerToMap(displayLat, displayLng, fix.headingDeg)
 
-            if (!initialCenteredOnUser) {
+            if (!initialCenteredOnUser && !_followCarActive.value) {
                 initialCenteredOnUser = true
                 mapController.goTo(displayLat, displayLng, 15.5)
             }
@@ -1634,7 +1644,7 @@ class SayaratiViewModel(
                 checkOffTrailReturnAlert(displayLat, displayLng)
                 checkRoadHazardProximity(displayLat, displayLng, fix.speedKmh, fix.headingDeg)
                 maybePublishConvoyFix(displayLat, displayLng, fix.speedKmh, fix.headingDeg)
-                if (AppPrefs.mode.value == AppMode.PHONE) {
+                if (AppPrefs.mode.value == AppMode.PHONE && !_followCarActive.value) {
                     val followHdg = when {
                         fix.headingDeg >= 0 && fix.speedKmh >= 4 -> fix.headingDeg.toDouble()
                         phoneCompassHeadingDeg >= 0.0 -> phoneCompassHeadingDeg
@@ -1701,26 +1711,51 @@ class SayaratiViewModel(
         }
 
         val rawOnly = AppPrefs.gpsRaw.value
+        lastPhoneRawGpsAt = System.currentTimeMillis()
         runCatching {
             if (hasGps) {
+                runCatching {
+                    lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_xtra_injection", null)
+                    lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_time_injection", null)
+                }
                 val l = makeListener()
                 phoneSelfListeners.add(l)
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, l, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 450L, 0f, l, Looper.getMainLooper())
             }
             if (!rawOnly && hasFused && Build.VERSION.SDK_INT >= 31) {
                 val l = makeListener()
                 phoneSelfListeners.add(l)
                 VmLocationApi31.requestFusedUpdates(app, lm, l)
-            } else if (!rawOnly && !hasGps && hasNet) {
-                // Only register coarse network updates when neither GPS nor Fused is available
+            }
+            if (!rawOnly && hasNet) {
+                // Concurrent fallback arbitrated cleanly by phoneGpsStabilizer when inside tunnels/buildings
                 val l = makeListener()
                 phoneSelfListeners.add(l)
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, l, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 0f, l, Looper.getMainLooper())
+            }
+        }
+        // Auto-recovery watchdog if phone GPS hardware stalls while riding inside a car
+        phoneGpsWatchdogJob?.cancel()
+        phoneGpsWatchdogJob = viewModelScope.launch {
+            while (isActive && AppPrefs.mode.value == AppMode.PHONE) {
+                delay(10_000L)
+                if (System.currentTimeMillis() - lastPhoneRawGpsAt > 16_000L && hasLocationPermission()) {
+                    lastPhoneRawGpsAt = System.currentTimeMillis()
+                    withContext(Dispatchers.Main) {
+                        val curListeners = phoneSelfListeners.toList()
+                        curListeners.forEach { runCatching { lm.removeUpdates(it) } }
+                        phoneSelfListeners.clear()
+                        startPhoneSelfGps()
+                    }
+                    break
+                }
             }
         }
     }
 
     private fun stopPhoneSelfGps() {
+        phoneGpsWatchdogJob?.cancel()
+        phoneGpsWatchdogJob = null
         stopPhoneCompass()
         phoneGpsStabilizer.reset()
         if (phoneSelfListeners.isEmpty()) return
@@ -1854,6 +1889,9 @@ class SayaratiViewModel(
             alarmReason = nextReason
         )
         drawPhoneCar()
+        if (_followCarActive.value && AppPrefs.mode.value == AppMode.PHONE) {
+            mapController.goTo(p.lat, p.lng, maxOf(16.2, mapController.camera.value.zoom.coerceAtMost(18.0)))
+        }
     }
 
     private fun drawPhoneCar() {
@@ -1868,7 +1906,9 @@ class SayaratiViewModel(
             fresh -> "#F59E0B"
             else -> "#64748B"
         }
-        mapController.updateCar(car.lat, car.lng, color, hdg = car.hdg, moving = moving)
+        val namePart = st.carName.ifBlank { "سيارتي" }
+        val badgeText = if (moving) "$namePart • ${car.spd} كم/س" else namePart
+        mapController.updateCar(car.lat, car.lng, color, hdg = car.hdg, moving = moving, label = badgeText)
     }
 
     fun unpairCar() {
@@ -1941,10 +1981,86 @@ class SayaratiViewModel(
         }
     }
 
+    private fun boostBleForCarSearch() {
+        if (!ble.isBluetoothReady()) return
+        val err = ble.startMeshScan(acceptedBleKeys(), lowLatency = true) { hit ->
+            onBleMeshHit(hit, showSignalToast = false)
+        }
+        if (err == null) {
+            _phone.value = _phone.value.copy(btScanning = true, btAutoListening = true)
+            btScanTimeoutJob?.cancel()
+            btScanTimeoutJob = viewModelScope.launch {
+                delay(25_000L)
+                _phone.value = _phone.value.copy(btScanning = false)
+                if (AppPrefs.mode.value == AppMode.PHONE) {
+                    // Drop gracefully back to continuous BALANCED foreground scan
+                    ble.startMeshScan(acceptedBleKeys(), lowLatency = false) { hit ->
+                        onBleMeshHit(hit, showSignalToast = false)
+                    }
+                }
+            }
+        }
+    }
+
     fun findCar() {
-        val car = _phone.value.car
-        if (car != null) mapController.goTo(car.lat, car.lng, 17.0)
-        else emitToast("ننتظر إشارة السيارة عبر الإنترنت أو البلوتوث…")
+        // Activate Car-Follow mode so phone self-GPS doesn't yank camera away from the car
+        _followCarActive.value = true
+        resumeFollowJob?.cancel()
+        _followMode.value = FollowMode.FREE
+        boostBleForCarSearch()
+
+        val existing = _phone.value.car
+        if (existing != null) {
+            drawPhoneCar()
+            mapController.goTo(existing.lat, existing.lng, 17.2)
+            val userOrigin = currentUserOrigin()
+            val distLabel = userOrigin?.let { (uLat, uLng) ->
+                "على بعد ${GeoMath.fmtDist(GeoMath.meters(uLat, uLng, existing.lat, existing.lng))}"
+            }.orEmpty()
+            val st = _phone.value
+            val btRssiVal = st.btRssi
+            val btQual = if (btRssiVal != null && btRssiVal != 0 && (System.currentTimeMillis() - st.lastBtAt) < 20_000L) {
+                " (${BleBeaconHelper.rssiQualityArabic(btRssiVal)})"
+            } else ""
+            val srcAr = when (st.source) {
+                "both" -> "نت + بلوتوث$btQual"
+                "bt" -> "بلوتوث مباشر$btQual"
+                "mesh" -> "شبكة سيارتي"
+                else -> "نت مباشر"
+            }
+            emitToast("🚗 ${st.carName.ifBlank { "سيارتك" }} $distLabel • $srcAr".trim())
+        }
+
+        // Pull immediate live server update + RTDB fallback in parallel
+        viewModelScope.launch {
+            if (activeUid.isNotBlank()) {
+                val res = withTimeoutOrNull(4_500L) { fsRepo.fetchCarStateOnce(serverFirst = true) }
+                val doc = res?.getOrNull()
+                if (doc != null && (doc.lat != 0.0 || doc.lng != 0.0)) {
+                    val now = System.currentTimeMillis()
+                    val p = Pt(doc.lat, doc.lng, doc.recordedAt, spd = doc.spd.toInt(), acc = doc.acc.toInt(), hdg = doc.hdg.toInt())
+                    lastFirestoreCarRecordedAt = doc.recordedAt
+                    val cur = _phone.value
+                    val btRecent = (now - cur.lastBtAt) < 12_000L
+                    _phone.value = cur.copy(
+                        paired = true,
+                        carName = doc.carName.ifBlank { cur.carName },
+                        ignition = doc.ignition,
+                        lastNetAt = now
+                    )
+                    updatePhoneCar(p, now, if (btRecent) "both" else "net", doc.ignition, doc.engineStartedAt, doc.motionAlertAt)
+                    mapController.goTo(p.lat, p.lng, 17.2)
+                    if (existing == null) {
+                        emitToast("🚗 تم تحديد موقع ${doc.carName.ifBlank { "سيارتك" }} مباشرة ✅")
+                    }
+                    return@launch
+                }
+            }
+            pollRemoteCar()
+            if (_phone.value.car == null) {
+                emitToast("📶 جاري البحث بالبلوتوث والنت — تأكد أن شاشة السيارة تعمل وبنفس الحساب أو مربوطة بالرمز")
+            }
+        }
     }
 
     // ---- Sync Places & Trips Across Both Devices ----
@@ -2466,6 +2582,7 @@ class SayaratiViewModel(
 
     // ---- Follow Camera ----
     fun pauseFollow() {
+        _followCarActive.value = false
         if (_followMode.value == FollowMode.FREE) return
         _followMode.value = FollowMode.FREE
         resumeFollowJob?.cancel()
@@ -2478,6 +2595,7 @@ class SayaratiViewModel(
     }
 
     fun engageFollow() {
+        _followCarActive.value = false
         resumeFollowJob?.cancel()
         mapController.clearManualZoomOverride()
         if (_followMode.value == FollowMode.FREE) {
@@ -2498,6 +2616,7 @@ class SayaratiViewModel(
     fun setTeslaMode(enabled: Boolean) {
         mapController.setTeslaMode(enabled)
         if (enabled) {
+            _followCarActive.value = false
             resumeFollowJob?.cancel()
             mapController.clearManualZoomOverride()
             lastActiveFollow = FollowMode.HEADING
@@ -2514,6 +2633,7 @@ class SayaratiViewModel(
     }
 
     fun cycleFollow() {
+        _followCarActive.value = false
         resumeFollowJob?.cancel()
         mapController.clearManualZoomOverride()
         if (_followMode.value == FollowMode.FREE) {

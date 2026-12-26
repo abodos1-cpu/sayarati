@@ -102,7 +102,8 @@ data class Car3DFrame(
     val modelId: String = "arrow",
     val colorInt: Int = 0xFF2563EB.toInt(),
     val sizeScale: Float = 1.0f,
-    val showCone: Boolean = true
+    val showCone: Boolean = true,
+    val label: String = ""
 )
 
 data class ConvoyMapPin(
@@ -1275,6 +1276,8 @@ class SayMapController {
         return delta
     }
 
+    private var lastCarLabel: String = ""
+
     private fun renderCarAt(lat: Double, lng: Double, hdgDeg: Double, cfg: CarIconConfig) {
         val m = map ?: return
         val cam = m.cameraPosition
@@ -1300,7 +1303,8 @@ class SayMapController {
             modelId = cfg.modelId,
             colorInt = bodyColor,
             sizeScale = cfg.size,
-            showCone = cfg.cone
+            showCone = cfg.cone,
+            label = lastCarLabel
         )
     }
 
@@ -1310,10 +1314,19 @@ class SayMapController {
         renderCarAt(la, lo, animCarHdg, cfg)
     }
 
-    fun updateCar(lat: Double, lng: Double, autoColor: String, hdg: Int = -1, moving: Boolean = true, cfg: CarIconConfig = AppPrefs.carIcon.value) {
+    fun updateCar(
+        lat: Double,
+        lng: Double,
+        autoColor: String,
+        hdg: Int = -1,
+        moving: Boolean = true,
+        cfg: CarIconConfig = AppPrefs.carIcon.value,
+        label: String = ""
+    ) {
         carLat = lat
         carLng = lng
         lastCarColor = autoColor
+        lastCarLabel = label
         if (hdg >= 0 && moving) {
             heading = hdg.toDouble()
             prevLat = lat; prevLng = lng
@@ -2279,9 +2292,31 @@ fun Car3DOverlay(
     val renderer = remember { Car3DRenderer() }
     val density = LocalDensity.current.density
 
+    val badgeTextPaint = remember(density) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = 11.5f * density
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+    }
+    val badgeBgPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xE60B1526.toInt()
+            style = android.graphics.Paint.Style.FILL
+        }
+    }
+    val badgeBorderPaint = remember(density) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF38BDF8.toInt()
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 1.4f * density
+        }
+    }
+
     Canvas(modifier = modifier) {
         val margin = 380f
-        fun drawFrame(f: Car3DFrame) {
+        fun drawFrame(f: Car3DFrame, scaleOverride: Float = 1f) {
             if (!f.visible) return
             if (!f.screenX.isFinite() || !f.screenY.isFinite()) return
             if (f.screenX < -margin || f.screenX > size.width + margin ||
@@ -2290,7 +2325,7 @@ fun Car3DOverlay(
 
             val zoomScale = Car3DRenderer.zoomScaleFactor(f.zoom)
             val pitchBoost = 1f + (f.pitchDeg / 60f).coerceIn(0f, 1.1f) * 0.16f
-            val unitPx = 27.5f * density * zoomScale * pitchBoost * f.sizeScale.coerceIn(0.5f, 2.2f)
+            val unitPx = 27.5f * density * zoomScale * pitchBoost * f.sizeScale.coerceIn(0.5f, 2.2f) * scaleOverride
 
             drawIntoCanvas { canvas ->
                 runCatching {
@@ -2305,10 +2340,42 @@ fun Car3DOverlay(
                         unitScalePx = unitPx,
                         showCone = f.showCone
                     )
+                    if (f.label.isNotBlank()) {
+                        val txt = f.label
+                        val tw = badgeTextPaint.measureText(txt)
+                        val padH = 10f * density
+                        val pillH = 22f * density
+                        val cy = f.screenY + unitPx * 1.15f + pillH * 0.55f
+                        val rect = RectF(
+                            f.screenX - tw / 2f - padH,
+                            cy - pillH / 2f,
+                            f.screenX + tw / 2f + padH,
+                            cy + pillH / 2f
+                        )
+                        val radius = pillH / 2f
+                        canvas.nativeCanvas.drawRoundRect(rect, radius, radius, badgeBgPaint)
+                        canvas.nativeCanvas.drawRoundRect(rect, radius, radius, badgeBorderPaint)
+                        val baseline = cy - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+                        canvas.nativeCanvas.drawText(txt, f.screenX, baseline, badgeTextPaint)
+                    }
                 }
             }
         }
-        drawFrame(carFrame)
-        drawFrame(userFrame)
+
+        // When user is riding inside their own car (phone & car markers overlap), draw the Car ON TOP
+        // with a compact user aura underneath so the car is NEVER hidden under the phone arrow!
+        val overlapping = carFrame.visible && userFrame.visible &&
+            kotlin.math.hypot(
+                (carFrame.screenX - userFrame.screenX).toDouble(),
+                (carFrame.screenY - userFrame.screenY).toDouble()
+            ) < 56.0 * density
+
+        if (overlapping) {
+            drawFrame(userFrame, scaleOverride = 0.72f)
+            drawFrame(carFrame, scaleOverride = 1.06f)
+        } else {
+            drawFrame(userFrame)
+            drawFrame(carFrame)
+        }
     }
 }

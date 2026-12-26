@@ -35,8 +35,8 @@ data class StabilizedFix(
  * 3. Stationary drift & heading wobble at red lights or when parked.
  */
 class GpsStabilizer(
-    private val coldStartMaxAccM: Float = 150f,
-    private val lockedMaxAccM: Float = 45f
+    private val coldStartMaxAccM: Float = 180f,
+    private val lockedMaxAccM: Float = 75f
 ) {
     private var initialized = false
     private var estLat = 0.0
@@ -103,77 +103,74 @@ class GpsStabilizer(
         val isNetwork = prov == LocationManager.NETWORK_PROVIDER
         val isRawGps = prov == LocationManager.GPS_PROVIDER
         val isFused = Build.VERSION.SDK_INT >= 31 && prov == LocationManager.FUSED_PROVIDER
-        val isHighTier = isRawGps || (isFused && rawAcc <= 32f)
+        val isHighTier = isRawGps || (isFused && rawAcc <= 45f)
 
         // 1. Freshness & accuracy gate
         if (!initialized) {
-            val maxAge = if (allowCoarseColdStart) 180.0 else 25.0
+            val maxAge = if (allowCoarseColdStart) 240.0 else 30.0
             val maxAcc = if (allowCoarseColdStart) coldStartMaxAccM else lockedMaxAccM
-            if (ageSec < -2.0 || ageSec > maxAge || rawAcc > maxAcc) return null
-            // Don't seed with coarse network fix if wildly inaccurate
-            if (isNetwork && rawAcc > 95f && !allowCoarseColdStart) return null
+            if (ageSec < -3.0 || ageSec > maxAge || rawAcc > maxAcc) return null
+            if (isNetwork && rawAcc > 120f && !allowCoarseColdStart) return null
             return acceptInitial(loc, lat, lng, rawAcc, locNanos, prov, isHighTier, isRawGps)
         }
 
         // Reject out-of-order / stale cached fixes
-        if (ageSec > 15.0 || locNanos < lastAcceptedElapsedNanos - 400_000_000L) {
+        if (ageSec > 25.0 || locNanos < lastAcceptedElapsedNanos - 800_000_000L) {
             return null
         }
 
         val sinceHighTierSec = (nowNanos - lastGpsOrFusedNanos) / 1_000_000_000.0
         val sinceRawGpsSec = (nowNanos - lastRawGpsNanos) / 1_000_000_000.0
 
-        // 2. Strict Provider Arbitration (prevents GPS <-> Fused <-> Network ping-pong)
-        if (isNetwork && lastGpsOrFusedNanos > 0L && sinceHighTierSec < 45.0) {
+        // 2. Provider Arbitration (GPS always preferred, Network seamlessly bridges tunnels/garages after 12s)
+        if (isNetwork && lastGpsOrFusedNanos > 0L && sinceHighTierSec < 12.0) {
             return null
         }
-        if (isFused && lastRawGpsNanos > 0L && sinceRawGpsSec < 5.0 && lastRawGpsAcc <= 22f) {
-            // Raw GPS has a strong active lock; only let Fused preempt if dramatically sharper
-            if (rawAcc >= lastRawGpsAcc * 0.72f) return null
+        if (isFused && lastRawGpsNanos > 0L && sinceRawGpsSec < 3.5 && lastRawGpsAcc <= 28f) {
+            if (rawAcc >= lastRawGpsAcc * 0.78f) return null
         }
 
-        // Dynamic accuracy ceiling: strict while locked, relaxes only if signal was lost > 20s
-        val dtSec = ((locNanos - lastAcceptedElapsedNanos) / 1_000_000_000.0).coerceAtLeast(0.2)
-        val curEstAcc = sqrt(varianceM2).toFloat().coerceIn(3f, 60f)
+        // Dynamic accuracy ceiling: tolerates tinted glass & under-dash car antennas without freezing
+        val dtSec = ((locNanos - lastAcceptedElapsedNanos) / 1_000_000_000.0).coerceAtLeast(0.15)
+        val curEstAcc = sqrt(varianceM2).toFloat().coerceIn(3f, 75f)
         val maxAllowedAcc = when {
-            dtSec > 20.0 -> coldStartMaxAccM
+            dtSec > 8.0 -> coldStartMaxAccM
             isHighTier -> lockedMaxAccM
-            else -> min(lockedMaxAccM, curEstAcc * 1.8f + 12f)
+            else -> min(lockedMaxAccM, curEstAcc * 2.0f + 22f)
         }
         if (rawAcc > maxAllowedAcc) return null
 
-        // 3. Physical Kinematics Outlier / Teleport Rejection
+        // 3. Physical Kinematics Outlier / Teleport Rejection (never blocks real departure or highway motion)
         val jumpM = GeoMath.meters(estLat, estLng, lat, lng)
         val rawSpeedMps = if (loc.hasSpeed() && loc.speed.isFinite() && loc.speed >= 0f) loc.speed else -1f
         val effectiveSpeedMps = if (rawSpeedMps >= 0f) max(rawSpeedMps, lastSpeedMps) else lastSpeedMps
 
-        // Max plausible speed: at least 38 m/s (137 km/h) or current speed + 20 m/s burst, max 62 m/s (223 km/h)
-        val maxPlausibleSpeed = min(62.0, max(38.0, effectiveSpeedMps.toDouble() + 20.0))
-        val allowedJumpM = maxPlausibleSpeed * dtSec + max(14.0, rawAcc * 0.85)
+        val maxPlausibleSpeed = min(68.0, max(42.0, effectiveSpeedMps.toDouble() + 24.0))
+        val allowedJumpM = maxPlausibleSpeed * dtSec + max(20.0, rawAcc * 1.1)
 
+        // Only treat as suspicious stationary jump if the GPS explicitly reports near-zero speed
         val suspiciousStationaryJump =
-            lastSpeedMps < 1.0f &&
-            (rawSpeedMps < 1.5f) &&
-            dtSec < 12.0 &&
-            jumpM > max(20.0, rawAcc * 1.15) &&
-            rawAcc >= curEstAcc * 0.80f
+            lastSpeedMps < 0.8f &&
+            rawSpeedMps in 0f..0.5f &&
+            dtSec < 5.0 &&
+            jumpM > max(35.0, rawAcc * 1.6) &&
+            rawAcc >= curEstAcc * 0.90f
 
-        val isImpossibleJump = (dtSec < 25.0 && jumpM > allowedJumpM) || suspiciousStationaryJump
+        val isImpossibleJump = (dtSec < 18.0 && jumpM > allowedJumpM) || suspiciousStationaryJump
 
         if (isImpossibleJump) {
             val pLat = pendingOutlierLat
             val pLng = pendingOutlierLng
             val pAge = (locNanos - pendingOutlierNanos) / 1_000_000_000.0
-            if (pLat != null && pLng != null && pAge in 0.1..7.0) {
+            if (pLat != null && pLng != null && pAge in 0.1..10.0) {
                 val consistentDist = GeoMath.meters(pLat, pLng, lat, lng)
-                val confirmRadius = max(22.0, rawAcc * 1.5)
+                // Allow moving vehicle displacement between two confirmation fixes (up to ~140 km/h)
+                val confirmRadius = max(45.0, rawAcc * 2.0 + 38.0 * pAge)
                 if (consistentDist <= confirmRadius) {
-                    // Second consecutive consistent fix in the new area (e.g. emerged from tunnel) -> re-anchor cleanly
                     clearPendingOutlier()
                     return acceptInitial(loc, lat, lng, rawAcc, locNanos, prov, isHighTier, isRawGps)
                 }
             }
-            // Buffer first suspicious jump and reject it for now
             pendingOutlierLat = lat
             pendingOutlierLng = lng
             pendingOutlierNanos = locNanos
@@ -192,21 +189,21 @@ class GpsStabilizer(
         lastProvider = prov
 
         // 4. Stationary Jitter Lock (prevents cursor drifting/spinning while parked or at traffic lights)
-        val derivedSpeedMps = if (dtSec in 0.4..5.0) (jumpM / dtSec).toFloat() else 0f
+        val derivedSpeedMps = if (dtSec in 0.3..6.0) (jumpM / dtSec).toFloat() else 0f
         val measuredSpeedMps = when {
+            rawSpeedMps >= 0.4f -> rawSpeedMps
+            jumpM > max(5.0, rawAcc * 0.55) -> derivedSpeedMps.coerceAtMost(60f)
             rawSpeedMps >= 0f -> rawSpeedMps
-            jumpM > max(6.0, rawAcc * 0.7) -> derivedSpeedMps.coerceAtMost(55f)
             else -> 0f
         }
 
-        val isStationary = measuredSpeedMps < 0.78f && (rawSpeedMps < 0f || rawSpeedMps < 0.78f)
+        val isStationary = measuredSpeedMps < 0.72f && (rawSpeedMps < 0f || rawSpeedMps < 0.72f)
         if (isStationary) {
-            val deadbandM = max(3.5, min(8.5, rawAcc * 0.55))
+            val deadbandM = max(3.0, min(7.5, rawAcc * 0.45))
             if (jumpM < deadbandM) {
-                // Smoothly refine our anchored spot whenever the new fix is cleaner
                 if (rawAcc < curEstAcc * 0.85f) {
-                    estLat += 0.35 * (lat - estLat)
-                    estLng += 0.35 * (lng - estLng)
+                    estLat += 0.40 * (lat - estLat)
+                    estLng += 0.40 * (lng - estLng)
                     varianceM2 = (rawAcc * rawAcc).toDouble()
                 }
                 lastSpeedMps = 0f
@@ -226,14 +223,14 @@ class GpsStabilizer(
 
         // 5. Speed-Adaptive 2D Kalman Filter (zero-lag highway glide + crisp city turns)
         val qMps = when {
-            measuredSpeedMps >= 14f -> 6.4 // Highway: zero-lag crisp tracking
-            measuredSpeedMps >= 4f -> 3.8  // City driving: smooth turn tracking
-            else -> 1.6                    // Slow / pedestrian: multipath damping without sluggishness
+            measuredSpeedMps >= 12f -> 7.6 // Highway: instant crisp tracking
+            measuredSpeedMps >= 3.5f -> 4.8 // City driving: snappy turns
+            else -> 2.3                     // Slow / parking: responsive without drift
         }
         varianceM2 += dtSec * qMps * qMps
-        val clampedAcc = rawAcc.coerceIn(3.0f, 50.0f).toDouble()
+        val clampedAcc = rawAcc.coerceIn(3.0f, 55.0f).toDouble()
         val measVar = clampedAcc * clampedAcc
-        val gain = (varianceM2 / (varianceM2 + measVar)).coerceIn(0.28, 0.95)
+        val gain = (varianceM2 / (varianceM2 + measVar)).coerceIn(0.42, 0.96)
 
         val prevEstLat = estLat
         val prevEstLng = estLng
@@ -242,14 +239,14 @@ class GpsStabilizer(
         varianceM2 = ((1.0 - gain) * varianceM2).coerceIn(9.0, 2500.0)
 
         // Smooth speed slightly to stop ±2 km/h digital flicker without lag
-        val smoothSpeedMps = if (measuredSpeedMps < 0.6f) {
+        val smoothSpeedMps = if (measuredSpeedMps < 0.55f) {
             0f
         } else {
-            lastSpeedMps * 0.22f + measuredSpeedMps * 0.78f
+            lastSpeedMps * 0.18f + measuredSpeedMps * 0.82f
         }
         lastSpeedMps = smoothSpeedMps
         val speedKmh = (smoothSpeedMps * 3.6f).roundToInt().coerceIn(0, 350)
-        val moving = smoothSpeedMps >= 1.0f // >= ~3.6 km/h
+        val moving = smoothSpeedMps >= 0.9f // >= ~3.2 km/h
 
         // 6. Smooth Circular Heading Fusion
         val bearingAccurate = loc.hasBearing() && (

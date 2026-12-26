@@ -313,6 +313,8 @@ class SayaratiUiSmokeRobolectricTest {
                     onHomeTap = {},
                     onParkingTap = {},
                     onToggleEnvMode = {},
+                    onZoomIn = {},
+                    onZoomOut = {},
                     onExitCockpit = {}
                 )
             }
@@ -320,6 +322,8 @@ class SayaratiUiSmokeRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("car_landscape_cockpit").assertIsDisplayed()
         composeRule.onNodeWithTag("car_cockpit_voice_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("car_cockpit_zoom_in_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("car_cockpit_zoom_out_btn").assertIsDisplayed()
     }
 }
 

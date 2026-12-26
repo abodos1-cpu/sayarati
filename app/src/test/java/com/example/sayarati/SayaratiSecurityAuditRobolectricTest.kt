@@ -329,5 +329,47 @@ class SayaratiSecurityAuditRobolectricTest {
         )
         assertTrue("Expected Arabic invalid-key message, got: $errText", errText.contains("مفتاح Gemini API"))
     }
+
+    @Test
+    fun `gps stabilizer does not freeze under tinted glass accuracy and accepts car pull-away without speed`() {
+        val stabilizer = com.example.sayarati.service.GpsStabilizer(coldStartMaxAccM = 180f, lockedMaxAccM = 75f)
+        val wallBase = System.currentTimeMillis()
+
+        fun makeLoc(lat: Double, lng: Double, acc: Float, spdMps: Float?, offsetMs: Long): android.location.Location {
+            return android.location.Location(android.location.LocationManager.GPS_PROVIDER).apply {
+                latitude = lat
+                longitude = lng
+                accuracy = acc
+                time = wallBase + offsetMs
+                elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos()
+                if (spdMps != null) speed = spdMps
+            }
+        }
+
+        val first = stabilizer.process(makeLoc(24.713600, 46.675300, 18f, 0f, 0L))
+        assertNotNull("Initial lock must be accepted", first)
+
+        // Car head-unit pulls away (~18m in 1s -> ~65 km/h) WITHOUT reporting loc.speed and with 58m tinted-glass accuracy
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(1))
+        val pullAway = stabilizer.process(makeLoc(24.713760, 46.675300, 58f, null, 1_000L))
+        assertNotNull("Moving 58m fix without loc.speed must NOT freeze/drop", pullAway)
+        assertTrue("Stabilizer should advance latitude on pull-away", pullAway!!.lat > first!!.lat)
+
+        // Next moving fix 1s later at 62m accuracy continues smoothly
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(1))
+        val cruise = stabilizer.process(makeLoc(24.713930, 46.675300, 62f, 18f, 2_000L))
+        assertNotNull("Subsequent 62m cruise fix must continue smoothly", cruise)
+        assertTrue("Cruise fix should advance further north", cruise!!.lat > pullAway.lat)
+
+        // Verify BLE beacon round-trip & RSSI signal quality text
+        val payload = com.example.sayarati.service.BeaconCodec.encode("car-key-123", 24.713930, 46.675300, 68)
+        val decoded = com.example.sayarati.service.BeaconCodec.decodeAnyMesh(payload, rssi = -58)
+        assertNotNull("Encoded v2 mesh beacon must decode cleanly", decoded)
+        assertEquals(68, decoded!!.speedKmh)
+        assertEquals(com.example.sayarati.service.BeaconCodec.meshTagOf("car-key-123"), decoded.tagId)
+        assertEquals("قوية جداً", com.example.sayarati.service.BleBeaconHelper.rssiQualityArabic(-55))
+        assertEquals("قوية", com.example.sayarati.service.BleBeaconHelper.rssiQualityArabic(-70))
+    }
 }
+
 

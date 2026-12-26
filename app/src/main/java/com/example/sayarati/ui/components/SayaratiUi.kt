@@ -57,11 +57,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -238,14 +242,23 @@ fun SideBtn(
     tag: String? = null
 ) {
     val hc = rememberHudColors()
+    var focused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
         modifier = modifier
-            .size(if (compact) 48.dp else 52.dp)
+            .size(if (compact) 48.dp else 54.dp)
+            .onFocusChanged { focused = it.isFocused }
             .let { if (tag != null) it.testTag(tag) else it },
         shape = CircleShape,
         color = if (active) hc.activeBg else hc.surface,
-        border = BorderStroke(1.dp, if (active) hc.activeBg else hc.border),
+        border = BorderStroke(
+            width = if (focused) 2.5.dp else 1.dp,
+            color = when {
+                focused -> SayAccent
+                active -> hc.activeBg
+                else -> hc.border
+            }
+        ),
         shadowElevation = if (hc.isDark) 6.dp else 5.dp
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -571,49 +584,63 @@ fun ZoomButtons(
     compact: Boolean = false
 ) {
     val hc = rememberHudColors()
-    val btnSize = 48.dp
+    val btnSize = if (compact) 48.dp else 54.dp
+    var zoomInFocused by remember { mutableStateOf(false) }
+    var zoomOutFocused by remember { mutableStateOf(false) }
+    var tiltFocused by remember { mutableStateOf(false) }
+
     Column(
         verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(26.dp),
             color = hc.surface,
-            border = BorderStroke(1.dp, hc.border),
-            shadowElevation = if (hc.isDark) 6.dp else 5.dp
+            border = BorderStroke(1.2.dp, hc.border),
+            shadowElevation = if (hc.isDark) 8.dp else 6.dp
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    contentAlignment = Alignment.Center,
+                Surface(
+                    onClick = onZoomIn,
+                    shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                    color = if (zoomInFocused) SayAccent.copy(alpha = 0.22f) else Color.Transparent,
+                    border = if (zoomInFocused) BorderStroke(2.2.dp, SayAccent) else null,
                     modifier = Modifier
                         .size(btnSize)
-                        .clickable(onClick = onZoomIn)
+                        .onFocusChanged { zoomInFocused = it.isFocused }
                         .testTag("zoom_in_btn")
                 ) {
-                    Icon(
-                        Icons.Filled.Add,
-                        contentDescription = "تقريب الخريطة",
-                        tint = hc.iconTint,
-                        modifier = Modifier.size(if (compact) 22.dp else 25.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = "تكبير الخريطة",
+                            tint = if (zoomInFocused) SayAccent else hc.iconTint,
+                            modifier = Modifier.size(if (compact) 23.dp else 26.dp)
+                        )
+                    }
                 }
                 HorizontalDivider(
                     color = hc.divider,
                     modifier = Modifier.width(30.dp)
                 )
-                Box(
-                    contentAlignment = Alignment.Center,
+                Surface(
+                    onClick = onZoomOut,
+                    shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp),
+                    color = if (zoomOutFocused) SayAccent.copy(alpha = 0.22f) else Color.Transparent,
+                    border = if (zoomOutFocused) BorderStroke(2.2.dp, SayAccent) else null,
                     modifier = Modifier
                         .size(btnSize)
-                        .clickable(onClick = onZoomOut)
+                        .onFocusChanged { zoomOutFocused = it.isFocused }
                         .testTag("zoom_out_btn")
                 ) {
-                    Icon(
-                        Icons.Filled.Remove,
-                        contentDescription = "تبعيد الخريطة",
-                        tint = hc.iconTint,
-                        modifier = Modifier.size(if (compact) 22.dp else 25.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Remove,
+                            contentDescription = "تصغير الخريطة",
+                            tint = if (zoomOutFocused) SayAccent else hc.iconTint,
+                            modifier = Modifier.size(if (compact) 23.dp else 26.dp)
+                        )
+                    }
                 }
             }
         }
@@ -621,10 +648,22 @@ fun ZoomButtons(
             onClick = onToggle3d,
             shape = CircleShape,
             color = if (is3d) SayBlue else hc.surface,
-            border = BorderStroke(if (is3d) 1.6.dp else 1.dp, if (is3d) Color.White.copy(alpha = 0.85f) else hc.border),
+            border = BorderStroke(
+                width = when {
+                    tiltFocused -> 2.5.dp
+                    is3d -> 1.6.dp
+                    else -> 1.dp
+                },
+                color = when {
+                    tiltFocused -> SayAccent
+                    is3d -> Color.White.copy(alpha = 0.85f)
+                    else -> hc.border
+                }
+            ),
             shadowElevation = if (hc.isDark) 6.dp else 5.dp,
             modifier = Modifier
                 .size(btnSize)
+                .onFocusChanged { tiltFocused = it.isFocused }
                 .testTag("tilt_3d_btn")
         ) {
             Column(

@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CellTower
@@ -35,13 +36,16 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbTwilight
@@ -76,6 +80,51 @@ import com.example.sayarati.ui.theme.SayTextSecondary
 import com.example.sayarati.ui.viewmodel.NavUiState
 import com.example.sayarati.ui.viewmodel.SpeedUiState
 import kotlin.math.roundToInt
+
+/**
+ * Compact live link & GPS/Bluetooth status pill placed cleanly beside the top City/Desert toggle.
+ * In Phone Mode, tapping jumps straight to the car with live Bluetooth + Cloud refresh.
+ */
+@Composable
+fun LiveLinkStatusPill(
+    label: String,
+    dotColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hc = rememberHudColors()
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = hc.surface,
+        border = BorderStroke(1.dp, dotColor.copy(alpha = 0.55f)),
+        shadowElevation = if (hc.isDark) 6.dp else 4.dp,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag("live_link_status_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = label,
+                color = hc.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
 /**
  * 1-Tap sleek segmented pill switching between clean City Mode and full-telemetry Desert/Kashta Mode.
@@ -297,6 +346,10 @@ fun CleanBottomDriveDock(
     envMode: DrivingEnvMode,
     toolsExpanded: Boolean,
     navTabs: List<SayNavItem>,
+    isTeslaMode: Boolean = false,
+    isRecordingTrail: Boolean = false,
+    onToggleTesla: (() -> Unit)? = null,
+    onToggleRecordTrail: (() -> Unit)? = null,
     onSearchTap: () -> Unit,
     onVoiceAdvisorTap: () -> Unit,
     onQuickHomeTap: () -> Unit,
@@ -444,18 +497,51 @@ fun CleanBottomDriveDock(
                 )
             }
 
-            // 3. Smoothly expandable full tab bar (keeps every existing tool 1 tap away with zero idle clutter!)
+            // 3. Smoothly expandable full tab bar + quick driving mode toggles (zero idle edge clutter!)
             AnimatedVisibility(
                 visible = toolsExpanded,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
-                SayNavBar(
-                    items = navTabs,
-                    compact = compact,
-                    includeNavPadding = false,
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(top = 2.dp)
-                )
+                ) {
+                    if (onToggleTesla != null || onToggleRecordTrail != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (onToggleTesla != null) {
+                                DockQuickChip(
+                                    icon = Icons.Filled.DirectionsCar,
+                                    label = if (isTeslaMode) "إغلاق تسلا 3D" else "وضع تسلا 3D",
+                                    tint = Color(0xFF38BDF8),
+                                    highlighted = isTeslaMode,
+                                    onClick = onToggleTesla,
+                                    modifier = Modifier.weight(1f),
+                                    tag = "tesla_3d_mode_btn"
+                                )
+                            }
+                            if (onToggleRecordTrail != null) {
+                                DockQuickChip(
+                                    icon = if (isRecordingTrail) Icons.Filled.StopCircle else Icons.Filled.FiberManualRecord,
+                                    label = if (isRecordingTrail) "إيقاف التسجيل" else "تسجيل المسار",
+                                    tint = SayRed,
+                                    highlighted = isRecordingTrail,
+                                    onClick = onToggleRecordTrail,
+                                    modifier = Modifier.weight(1f),
+                                    tag = "side_record_trail_btn"
+                                )
+                            }
+                        }
+                    }
+                    SayNavBar(
+                        items = navTabs,
+                        compact = compact,
+                        includeNavPadding = false
+                    )
+                }
             }
         }
     }
@@ -520,6 +606,8 @@ fun CarLandscapeCockpitOverlay(
     onHomeTap: () -> Unit,
     onParkingTap: () -> Unit,
     onToggleEnvMode: () -> Unit,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
     onExitCockpit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -537,7 +625,7 @@ fun CarLandscapeCockpitOverlay(
                 .padding(14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Header + Exit
+            // Header + Dedicated Car-Screen Zoom (+ / -) + Exit
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -550,11 +638,38 @@ fun CarLandscapeCockpitOverlay(
                     Icon(Icons.Filled.DirectionsCar, contentDescription = null, tint = SayAccent, modifier = Modifier.size(22.dp))
                     Text("شاشة القيادة", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
                 }
-                IconButton(
-                    onClick = onExitCockpit,
-                    modifier = Modifier.testTag("car_cockpit_exit_btn")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Filled.Close, contentDescription = "إغلاق وضع شاشة السيارة", tint = Color(0xFFCBD5E1))
+                    Surface(
+                        onClick = onZoomIn,
+                        shape = CircleShape,
+                        color = Color(0xFF1E293B),
+                        border = BorderStroke(1.dp, Color(0xFF475569)),
+                        modifier = Modifier.size(48.dp).testTag("car_cockpit_zoom_in_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Add, contentDescription = "تكبير الخريطة", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                    Surface(
+                        onClick = onZoomOut,
+                        shape = CircleShape,
+                        color = Color(0xFF1E293B),
+                        border = BorderStroke(1.dp, Color(0xFF475569)),
+                        modifier = Modifier.size(48.dp).testTag("car_cockpit_zoom_out_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Remove, contentDescription = "تصغير الخريطة", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                    IconButton(
+                        onClick = onExitCockpit,
+                        modifier = Modifier.testTag("car_cockpit_exit_btn")
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "إغلاق وضع شاشة السيارة", tint = Color(0xFFCBD5E1))
+                    }
                 }
             }
 
