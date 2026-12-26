@@ -3,14 +3,18 @@ package com.example.sayarati
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "AppCheckInit"
 
@@ -29,6 +33,21 @@ var activeAppCheckMode: String = "uninitialized"
 var lastAppCheckInitError: String? = null
     private set
 
+@Volatile
+var firstAppCheckError: String? = null
+    private set
+
+@Volatile
+var lastAppCheckTokenSucceeded: Boolean = false
+    private set
+
+@Volatile
+private var runtimeCertHint: String = ""
+
+private val warmupStarted = AtomicBoolean(false)
+@Volatile
+private var warmupDeferred: CompletableDeferred<AppCheckProbeResult>? = null
+
 data class AppCheckProbeResult(
     val tokenValid: Boolean,
     val diagnostic: String
@@ -38,6 +57,9 @@ data class AppCheckProbeResult(
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         lastAppCheckInitError = null
+        if (runtimeCertHint.isEmpty()) {
+            runtimeCertHint = readSigningSha1Prefix(context)
+        }
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
@@ -88,11 +110,14 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 if (prefs.contains(DEBUG_SECRET_KEY)) {
                     prefs.edit().remove(DEBUG_SECRET_KEY).commit()
                 }
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                )
-                activeAppCheckMode = "recaptcha-debug"
-                Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for real device.")
+                if (activeAppCheckMode != "recaptcha-debug") {
+                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+                    )
+                    activeAppCheckMode = "recaptcha-debug"
+                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for real device.")
+                    startSingleWarmupProbe()
+                }
             } else {
                 Log.w(TAG, "No debug token or recaptcha_site_key found; installing DebugAppCheckProviderFactory.")
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
@@ -102,11 +127,14 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             }
         } else {
             if (siteKey.isNotBlank()) {
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                )
-                activeAppCheckMode = "recaptcha-release"
-                Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+                if (activeAppCheckMode != "recaptcha-release") {
+                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+                    )
+                    activeAppCheckMode = "recaptcha-release"
+                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+                    startSingleWarmupProbe()
+                }
             } else {
                 activeAppCheckMode = "missing-site-key"
                 lastAppCheckInitError = "recaptcha_site_key missing"
@@ -121,35 +149,109 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 }
 
 /**
- * Forces an App Check token refresh to either recover from a cold-start reCAPTCHA warmup race
- * or capture the exact underlying provider exception (which Firebase AI Logic otherwise masks as
- * a generic "Firebase App Check token is invalid." 403 error).
+ * Performs a single non-forced (`forceRefresh = false`) App Check token fetch once per process.
+ * This warms up reCAPTCHA before the user taps Smart Advisor AND captures the very first
+ * underlying exception before RetryManager enters backoff ("Too many attempts.").
  */
-suspend fun verifyOrDiagnoseAppCheckToken(forceRefresh: Boolean = true): AppCheckProbeResult {
+private fun startSingleWarmupProbe() {
+    if (!warmupStarted.compareAndSet(false, true)) return
+    val deferred = CompletableDeferred<AppCheckProbeResult>()
+    warmupDeferred = deferred
+    runCatching {
+        FirebaseAppCheck.getInstance().getAppCheckToken(false)
+            .addOnSuccessListener { token ->
+                val ok = token.token.isNotBlank()
+                lastAppCheckTokenSucceeded = ok
+                if (ok) {
+                    firstAppCheckError = null
+                    deferred.complete(
+                        AppCheckProbeResult(
+                            tokenValid = true,
+                            diagnostic = "mode=$activeAppCheckMode cert=$runtimeCertHint"
+                        )
+                    )
+                } else {
+                    val detail = "Empty token [$activeAppCheckMode cert=$runtimeCertHint]"
+                    if (firstAppCheckError == null) firstAppCheckError = detail
+                    deferred.complete(AppCheckProbeResult(tokenValid = false, diagnostic = detail))
+                }
+            }
+            .addOnFailureListener { ex ->
+                lastAppCheckTokenSucceeded = false
+                val msg = ex.message.orEmpty()
+                val rawDetail = "${ex.javaClass.simpleName}: ${msg.ifBlank { "unknown" }} [$activeAppCheckMode cert=$runtimeCertHint]"
+                if (firstAppCheckError == null && !"too many attempts" .equals(msg.trim().trimEnd('.'), ignoreCase = true)) {
+                    firstAppCheckError = rawDetail
+                }
+                Log.e(TAG, "Initial App Check warmup failed: $rawDetail", ex)
+                deferred.complete(
+                    AppCheckProbeResult(
+                        tokenValid = false,
+                        diagnostic = firstAppCheckError ?: rawDetail
+                    )
+                )
+            }
+    }.onFailure { t ->
+        val detail = "${t.javaClass.simpleName}: ${t.message ?: "unknown"} [$activeAppCheckMode cert=$runtimeCertHint]"
+        if (firstAppCheckError == null) firstAppCheckError = detail
+        deferred.complete(AppCheckProbeResult(tokenValid = false, diagnostic = detail))
+    }
+}
+
+/**
+ * If initial cold-start reCAPTCHA warmup is still in flight, waits briefly (up to 4s)
+ * so the first Firebase AI request receives the warmed token cleanly instead of racing.
+ */
+suspend fun waitForAppCheckWarmupIfRunning() {
+    val deferred = warmupDeferred ?: return
+    if (deferred.isActive) {
+        withTimeoutOrNull(4_000L) { deferred.await() }
+    }
+}
+
+/**
+ * Returns the cached initial App Check result without triggering a forced refresh
+ * (avoiding Firebase RetryManager's "Too many attempts." backoff lockout).
+ */
+suspend fun awaitAppCheckDiagnostic(): AppCheckProbeResult {
     return try {
-        val result = withTimeoutOrNull(8_000L) {
-            FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh).await()
+        val deferred = warmupDeferred
+        if (deferred != null) {
+            val res = withTimeoutOrNull(6_000L) { deferred.await() }
+            if (res != null) return res
         }
-        when {
-            result == null -> AppCheckProbeResult(
-                tokenValid = false,
-                diagnostic = "AppCheck token refresh timed out [$activeAppCheckMode]"
-            )
-            result.token.isNotBlank() -> AppCheckProbeResult(
-                tokenValid = true,
-                diagnostic = "mode=$activeAppCheckMode"
-            )
-            else -> AppCheckProbeResult(
-                tokenValid = false,
-                diagnostic = "Empty AppCheck token [$activeAppCheckMode]"
+        val recorded = firstAppCheckError ?: lastAppCheckInitError
+        if (recorded != null) {
+            AppCheckProbeResult(tokenValid = false, diagnostic = recorded)
+        } else {
+            AppCheckProbeResult(
+                tokenValid = lastAppCheckTokenSucceeded,
+                diagnostic = "mode=$activeAppCheckMode cert=$runtimeCertHint"
             )
         }
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {
-        val initHint = lastAppCheckInitError?.let { " | init=$it" }.orEmpty()
-        val detail = "${t.javaClass.simpleName}: ${t.message ?: "unknown"} [$activeAppCheckMode]$initHint"
-        Log.e(TAG, "App Check token probe failed: $detail", t)
-        AppCheckProbeResult(tokenValid = false, diagnostic = detail)
+        AppCheckProbeResult(
+            tokenValid = false,
+            diagnostic = "${t.javaClass.simpleName}: ${t.message ?: "unknown"} [$activeAppCheckMode cert=$runtimeCertHint]"
+        )
     }
+}
+
+@Suppress("DEPRECATION")
+private fun readSigningSha1Prefix(context: Context): String {
+    return runCatching {
+        val pm = context.packageManager
+        val pkg = context.packageName
+        val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+            info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+        } else {
+            val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return@runCatching "nosig"
+        val digest = MessageDigest.getInstance("SHA-1").digest(sigBytes)
+        digest.take(4).joinToString("") { "%02X".format(it) }
+    }.getOrDefault("err")
 }
