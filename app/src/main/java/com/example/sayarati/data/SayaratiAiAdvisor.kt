@@ -118,15 +118,13 @@ data class AdvisorChatMessage(
  */
 object SayaratiAiAdvisor {
 
-    private val systemPrompt = content {
-        text(
-            """
-            أنت «مستشار سيارتي الذكي» — مساعد قيادة وكشتات سعودي/خليجي احترافي داخل تطبيق «سيارتي».
-            أسلوبك: عربي واضح، فصيح مبسط ومباشر، عملي وآمن للقيادة، بدون مقدمات طويلة أو حشو.
-            تراعي دائماً سلامة السائق، طرق المملكة والخليج، الكشتات والبر، تغطية الأبراج، الطقس، والغروب.
-            """.trimIndent()
-        )
-    }
+    private val systemPromptText = """
+        أنت «مستشار سيارتي الذكي» — مساعد قيادة وكشتات سعودي/خليجي احترافي داخل تطبيق «سيارتي».
+        أسلوبك: عربي واضح، فصيح مبسط ومباشر، عملي وآمن للقيادة، بدون مقدمات طويلة أو حشو.
+        تراعي دائماً سلامة السائق، طرق المملكة والخليج، الكشتات والبر، تغطية الأبراج، الطقس، والغروب.
+    """.trimIndent()
+
+    private val systemPrompt = content { text(systemPromptText) }
 
     private fun buildTextModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
@@ -339,12 +337,14 @@ object SayaratiAiAdvisor {
         return when {
             err is TimeoutCancellationException || "timeout" in low || "deadline" in low ->
                 "استغرق المستشار وقتاً أطول من المعتاد — حاول مرة ثانية"
+            "api_key_invalid" in low || "api key not valid" in low || ("api key" in low && ("invalid" in low || "400" in low || "403" in low)) ->
+                "مفتاح Gemini API غير صحيح — تأكد من نسخه بالكامل في الإعدادات أو من زر المفتاح بالأعلى"
             "app check" in low || "403" in low -> {
                 val hint = msg.replace(Regex("\\s+"), " ").trim().take(140)
                 if (hint.isNotBlank()) {
                     "تعذّر التحقق من صلاحية التطبيق (403): $hint"
                 } else {
-                    "تعذّر التحقق من صلاحية التطبيق (App Check 403) — أعد تشغيل التطبيق"
+                    "تعذّر التحقق من صلاحية التطبيق (App Check 403) — أضف مفتاح Gemini المجاني من الإعدادات"
                 }
             }
             "429" in low || "quota" in low || "resource_exhausted" in low ->
@@ -383,20 +383,26 @@ object SayaratiAiAdvisor {
         userQuery: String,
         contextSnapshot: String
     ): AdvisorDrivingReply {
-        val prompt = content {
-            text(
-                """
-                بيانات السيارة والرحلة الحالية:
-                $contextSnapshot
+        val textPrompt = """
+            بيانات السيارة والرحلة الحالية:
+            $contextSnapshot
 
-                طلب السائق الآن:
-                "$userQuery"
+            طلب السائق الآن:
+            "$userQuery"
 
-                أجب بدقة واختصار عملي يناسب القيادة. إذا كان السائق يبحث عن مكان (مثل كوفي، مطعم، محطة بنزين، صيدلية، مسجد، فندق، أو اسم مكان محدد) فاجعل actionType = SEARCH_PLACE وضع نص البحث النظيف في actionQuery. إذا سأل عن الطوارئ في البر اجعلها OPEN_SOS، وإذا طلب تخطيط عدة محطات اجعلها OPEN_PLANNER، وإذا سأل عن الكشتة والبر والطقس والأبراج اجعلها OPEN_KASHTA، وإذا طلب خرائط بدون نت اجعلها OPEN_OFFLINE_MAPS، وإذا سأل عن القافلة اجعلها OPEN_CONVOY.
-                """.trimIndent()
+            أجب بدقة واختصار عملي يناسب القيادة. إذا كان السائق يبحث عن مكان (مثل كوفي، مطعم، محطة بنزين، صيدلية، مسجد، فندق، أو اسم مكان محدد) فاجعل actionType = SEARCH_PLACE وضع نص البحث النظيف في actionQuery. إذا سأل عن الطوارئ في البر اجعلها OPEN_SOS، وإذا طلب تخطيط عدة محطات اجعلها OPEN_PLANNER، وإذا سأل عن الكشتة والبر والطقس والأبراج اجعلها OPEN_KASHTA، وإذا طلب خرائط بدون نت اجعلها OPEN_OFFLINE_MAPS، وإذا سأل عن القافلة اجعلها OPEN_CONVOY.
+        """.trimIndent()
+        val raw = if (Keys.hasGeminiKey()) {
+            DirectGeminiRestClient.generateText(
+                apiKey = Keys.gemini,
+                systemPrompt = systemPromptText,
+                parts = listOf(DirectGeminiRestClient.RestPart.Text(textPrompt)),
+                maxOutputTokens = 4096,
+                jsonSchema = DirectGeminiRestClient.drivingReplyJsonSchema
             )
+        } else {
+            streamRawText(primaryDrivingModel, fallbackDrivingModel, content { text(textPrompt) })
         }
-        val raw = streamRawText(primaryDrivingModel, fallbackDrivingModel, prompt)
         return parseDrivingReplyOrFallback(raw)
     }
 
@@ -405,36 +411,56 @@ object SayaratiAiAdvisor {
         mimeType: String,
         contextSnapshot: String
     ): AdvisorDrivingReply {
-        val prompt = content {
-            inlineData(audioBytes, mimeType)
-            text(
-                """
-                استمع للتسجيل الصوتي العربي المرفق من السائق (قد يكون باللهجة السعودية أو الخليجية أو الفصحى).
-                1) اكتب ما قاله السائق بدقة في حقل transcript.
-                2) أجب بدقة واختصار عملي يناسب القيادة بناءً على بيانات السيارة والرحلة الحالية:
-                $contextSnapshot
+        val textPrompt = """
+            استمع للتسجيل الصوتي العربي المرفق من السائق (قد يكون باللهجة السعودية أو الخليجية أو الفصحى).
+            1) اكتب ما قاله السائق بدقة في حقل transcript.
+            2) أجب بدقة واختصار عملي يناسب القيادة بناءً على بيانات السيارة والرحلة الحالية:
+            $contextSnapshot
 
-                إذا لم يكن في الصوت كلام واضح، اطلب بلطف في spokenSummary و detailText إعادة السؤال بصوت أوضح.
-                إذا كان السائق يبحث عن مكان (مثل كوفي، مطعم، محطة بنزين، صيدلية، مسجد، فندق، أو اسم مكان محدد) فاجعل actionType = SEARCH_PLACE وضع نص البحث النظيف في actionQuery. إذا سأل عن الطوارئ في البر اجعلها OPEN_SOS، وإذا طلب تخطيط عدة محطات اجعلها OPEN_PLANNER، وإذا سأل عن الكشتة والبر والطقس والأبراج اجعلها OPEN_KASHTA، وإذا طلب خرائط بدون نت اجعلها OPEN_OFFLINE_MAPS، وإذا سأل عن القافلة اجعلها OPEN_CONVOY.
-                """.trimIndent()
+            إذا لم يكن في الصوت كلام واضح، اطلب بلطف في spokenSummary و detailText إعادة السؤال بصوت أوضح.
+            إذا كان السائق يبحث عن مكان (مثل كوفي، مطعم، محطة بنزين، صيدلية، مسجد، فندق، أو اسم مكان محدد) فاجعل actionType = SEARCH_PLACE وضع نص البحث النظيف في actionQuery. إذا سأل عن الطوارئ في البر اجعلها OPEN_SOS، وإذا طلب تخطيط عدة محطات اجعلها OPEN_PLANNER، وإذا سأل عن الكشتة والبر والطقس والأبراج اجعلها OPEN_KASHTA، وإذا طلب خرائط بدون نت اجعلها OPEN_OFFLINE_MAPS، وإذا سأل عن القافلة اجعلها OPEN_CONVOY.
+        """.trimIndent()
+        val raw = if (Keys.hasGeminiKey()) {
+            DirectGeminiRestClient.generateText(
+                apiKey = Keys.gemini,
+                systemPrompt = systemPromptText,
+                parts = listOf(
+                    DirectGeminiRestClient.audioToPart(audioBytes, mimeType),
+                    DirectGeminiRestClient.RestPart.Text(textPrompt)
+                ),
+                maxOutputTokens = 4096,
+                jsonSchema = DirectGeminiRestClient.drivingReplyJsonSchema
             )
+        } else {
+            val prompt = content {
+                inlineData(audioBytes, mimeType)
+                text(textPrompt)
+            }
+            streamRawText(primaryDrivingModel, fallbackDrivingModel, prompt)
         }
-        val raw = streamRawText(primaryDrivingModel, fallbackDrivingModel, prompt)
         return parseDrivingReplyOrFallback(raw)
     }
 
     suspend fun analyzeKashtaReadiness(desertContext: String): AiKashtaBriefing {
-        val prompt = content {
-            text(
-                """
-                حلّل جاهزية الكشتة والبر بناءً على البيانات الحية التالية:
-                $desertContext
+        val textPrompt = """
+            حلّل جاهزية الكشتة والبر بناءً على البيانات الحية التالية:
+            $desertContext
 
-                أعط السائق تقييماً عملياً فورياً للطقس والرياح ووقت الغروب وتغطية أقرب برج اتصال وتوصية تحميل الخريطة بدون نت.
-                """.trimIndent()
+            أعط السائق تقييماً عملياً فورياً للطقس والرياح ووقت الغروب وتغطية أقرب برج اتصال وتوصية تحميل الخريطة بدون نت.
+        """.trimIndent()
+        val j = if (Keys.hasGeminiKey()) {
+            parseJsonLenient(
+                DirectGeminiRestClient.generateText(
+                    apiKey = Keys.gemini,
+                    systemPrompt = systemPromptText,
+                    parts = listOf(DirectGeminiRestClient.RestPart.Text(textPrompt)),
+                    maxOutputTokens = 4096,
+                    jsonSchema = DirectGeminiRestClient.kashtaJsonSchema
+                )
             )
+        } else {
+            streamJson(primaryKashtaModel, fallbackKashtaModel, content { text(textPrompt) })
         }
-        val j = streamJson(primaryKashtaModel, fallbackKashtaModel, prompt)
         val arr = j.optJSONArray("checklist")
         val list = buildList {
             if (arr != null) {
@@ -457,18 +483,26 @@ object SayaratiAiAdvisor {
         query: String,
         placesSummary: String
     ): AiPlaceComparison {
-        val prompt = content {
-            text(
-                """
-                المستخدم يبحث عن: "$query"
-                هذه نتائج الأماكن القريبة الفعلية من الخريطة:
-                $placesSummary
+        val textPrompt = """
+            المستخدم يبحث عن: "$query"
+            هذه نتائج الأماكن القريبة الفعلية من الخريطة:
+            $placesSummary
 
-                اختر أفضل 3 أماكن فقط بذكاء (مثلاً: الأعلى إقبالاً، الأهدأ والمريح، الأقرب أو الأنسب على الطريق) مع ذكر اسم المكان مطابقاً تماماً من القائمة وسبب مقنع ومختصر لكل خيار.
-                """.trimIndent()
+            اختر أفضل 3 أماكن فقط بذكاء (مثلاً: الأعلى إقبالاً، الأهدأ والمريح، الأقرب أو الأنسب على الطريق) مع ذكر اسم المكان مطابقاً تماماً من القائمة وسبب مقنع ومختصر لكل خيار.
+        """.trimIndent()
+        val j = if (Keys.hasGeminiKey()) {
+            parseJsonLenient(
+                DirectGeminiRestClient.generateText(
+                    apiKey = Keys.gemini,
+                    systemPrompt = systemPromptText,
+                    parts = listOf(DirectGeminiRestClient.RestPart.Text(textPrompt)),
+                    maxOutputTokens = 4096,
+                    jsonSchema = DirectGeminiRestClient.placeCompareJsonSchema
+                )
             )
+        } else {
+            streamJson(primaryCompareModel, fallbackCompareModel, content { text(textPrompt) })
         }
-        val j = streamJson(primaryCompareModel, fallbackCompareModel, prompt)
         val arr = j.optJSONArray("picks")
         val picks = buildList {
             if (arr != null) {
@@ -498,20 +532,33 @@ object SayaratiAiAdvisor {
         photo: Bitmap?
     ): AiCarIssueAdvice {
         val scaledBitmap = photo?.let { downscaleForAi(it, maxSidePx = 1024) }
-        val prompt = content {
-            if (scaledBitmap != null) {
-                image(scaledBitmap)
-            }
-            text(
-                """
-                السائق يواجه مشكلة في السيارة أو لمبة طبلون أو غراز في البر:
-                ${description.ifBlank { "حلّل الصورة المرفقة للمبة الطبلون أو مشكلة السيارة بدقة." }}
+        val textPrompt = """
+            السائق يواجه مشكلة في السيارة أو لمبة طبلون أو غراز في البر:
+            ${description.ifBlank { "حلّل الصورة المرفقة للمبة الطبلون أو مشكلة السيارة بدقة." }}
 
-                حدد مستوى الخطورة بدقة (آمن للمتابعة / توقف قريباً / توقف فوراً!)، اشرح المعنى ببساطة، وأعط خطوات عملية فورية مرتبة للتصرف الصحيح والآمن.
-                """.trimIndent()
+            حدد مستوى الخطورة بدقة (آمن للمتابعة / توقف قريباً / توقف فوراً!)، اشرح المعنى ببساطة، وأعط خطوات عملية فورية مرتبة للتصرف الصحيح والآمن.
+        """.trimIndent()
+        val j = if (Keys.hasGeminiKey()) {
+            val parts = buildList {
+                if (scaledBitmap != null) add(DirectGeminiRestClient.bitmapToPart(scaledBitmap))
+                add(DirectGeminiRestClient.RestPart.Text(textPrompt))
+            }
+            parseJsonLenient(
+                DirectGeminiRestClient.generateText(
+                    apiKey = Keys.gemini,
+                    systemPrompt = systemPromptText,
+                    parts = parts,
+                    maxOutputTokens = 4096,
+                    jsonSchema = DirectGeminiRestClient.carIssueJsonSchema
+                )
             )
+        } else {
+            val prompt = content {
+                if (scaledBitmap != null) image(scaledBitmap)
+                text(textPrompt)
+            }
+            streamJson(primaryCarIssueModel, fallbackCarIssueModel, prompt)
         }
-        val j = streamJson(primaryCarIssueModel, fallbackCarIssueModel, prompt)
         val arr = j.optJSONArray("steps")
         val steps = buildList {
             if (arr != null) {
@@ -530,17 +577,25 @@ object SayaratiAiAdvisor {
     }
 
     suspend fun analyzeConvoyStatus(convoySnapshot: String): AiConvoyAdvice {
-        val prompt = content {
-            text(
-                """
-                بيانات القافلة الحية الآن:
-                $convoySnapshot
+        val textPrompt = """
+            بيانات القافلة الحية الآن:
+            $convoySnapshot
 
-                لخّص حالة القافلة للسائق، من هو المتأخر أو البعيد وكم المسافة بين السيارات، وهل يوجد أي تنبيه طارئ، واقترح نقطة تجمع أو نصيحة تنسيق عملية.
-                """.trimIndent()
+            لخّص حالة القافلة للسائق، من هو المتأخر أو البعيد وكم المسافة بين السيارات، وهل يوجد أي تنبيه طارئ، واقترح نقطة تجمع أو نصيحة تنسيق عملية.
+        """.trimIndent()
+        val j = if (Keys.hasGeminiKey()) {
+            parseJsonLenient(
+                DirectGeminiRestClient.generateText(
+                    apiKey = Keys.gemini,
+                    systemPrompt = systemPromptText,
+                    parts = listOf(DirectGeminiRestClient.RestPart.Text(textPrompt)),
+                    maxOutputTokens = 4096,
+                    jsonSchema = DirectGeminiRestClient.convoyJsonSchema
+                )
             )
+        } else {
+            streamJson(primaryConvoyModel, fallbackConvoyModel, content { text(textPrompt) })
         }
-        val j = streamJson(primaryConvoyModel, fallbackConvoyModel, prompt)
         val arr = j.optJSONArray("alerts")
         val alerts = buildList {
             if (arr != null) {
@@ -561,14 +616,22 @@ object SayaratiAiAdvisor {
         tripSnapshot: String,
         onChunk: (String) -> Unit
     ): String {
-        val prompt = content {
-            text(
-                """
-                لخّص هذه الرحلة / الكشتة بأسلوب عربي لطيف واحترافي في 4 سطور قصيرة (أبرز الإحصائيات + ملاحظة سلامة أو قيادة مفيدة):
-                $tripSnapshot
-                """.trimIndent()
+        val textPrompt = """
+            لخّص هذه الرحلة / الكشتة بأسلوب عربي لطيف واحترافي في 4 سطور قصيرة (أبرز الإحصائيات + ملاحظة سلامة أو قيادة مفيدة):
+            $tripSnapshot
+        """.trimIndent()
+        if (Keys.hasGeminiKey()) {
+            val reply = DirectGeminiRestClient.generateText(
+                apiKey = Keys.gemini,
+                systemPrompt = systemPromptText,
+                parts = listOf(DirectGeminiRestClient.RestPart.Text(textPrompt)),
+                maxOutputTokens = 1024,
+                jsonSchema = null
             )
+            onChunk(reply)
+            return reply
         }
+        val prompt = content { text(textPrompt) }
         return runWithFallback(primaryChatModel, fallbackChatModel) { model ->
             val sb = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->

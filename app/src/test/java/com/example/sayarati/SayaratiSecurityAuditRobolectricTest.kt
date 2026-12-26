@@ -290,4 +290,44 @@ class SayaratiSecurityAuditRobolectricTest {
         )
         assertTrue(metaPrefs.getBoolean("intent_token_verified", false))
     }
+
+    @Test
+    fun `personal Gemini API key sanitization model picker and invalid key error formatting`() {
+        com.example.sayarati.data.Keys.init(context)
+        com.example.sayarati.data.Keys.set("gemini", "")
+        assertFalse(com.example.sayarati.data.Keys.hasGeminiKey())
+
+        com.example.sayarati.data.Keys.set("gemini", "  AIzaSyTest1234567890\n  ")
+        assertTrue(com.example.sayarati.data.Keys.hasGeminiKey())
+        assertEquals("AIzaSyTest1234567890", com.example.sayarati.data.Keys.gemini)
+
+        com.example.sayarati.data.Keys.set("gemini", "")
+        assertFalse(com.example.sayarati.data.Keys.hasGeminiKey())
+
+        assertEquals(
+            "gemini-4-hydrogen",
+            com.example.sayarati.data.DirectGeminiRestClient.pickBestModel(
+                listOf("gemini-2.5-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite")
+            )
+        )
+        assertEquals(
+            "gemini-3.5-flash-lite",
+            com.example.sayarati.data.DirectGeminiRestClient.pickBestModel(
+                listOf("gemini-2.5-flash", "gemini-3.5-flash-lite")
+            )
+        )
+        assertEquals(
+            "gemini-2.9-flash",
+            com.example.sayarati.data.DirectGeminiRestClient.pickBestModel(
+                listOf("gemini-1.5-flash", "gemini-2.9-flash", "gemini-pro")
+            )
+        )
+        assertNull(com.example.sayarati.data.DirectGeminiRestClient.pickBestModel(emptyList()))
+
+        val errText = com.example.sayarati.data.SayaratiAiAdvisor.formatAdvisorError(
+            IllegalStateException("API_KEY_INVALID: bad key")
+        )
+        assertTrue("Expected Arabic invalid-key message, got: $errText", errText.contains("مفتاح Gemini API"))
+    }
 }
+

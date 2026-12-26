@@ -49,7 +49,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.data.DirectGeminiRestClient
 import com.example.sayarati.data.Keys
 import com.example.sayarati.data.MapStyleEngine
 import com.example.sayarati.model.AppMode
@@ -61,6 +72,7 @@ import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayTextSecondary
 import com.example.sayarati.ui.theme.SayTileBg
 import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,8 +84,13 @@ fun SettingsScreen(
 ) {
     BackHandler { onBack() }
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val currentMode by AppPrefs.mode.collectAsState()
     val userEmail = remember { runCatching { FirebaseAuth.getInstance().currentUser?.email }.getOrNull() }
+    var gemini by remember { mutableStateOf(Keys.raw("gemini")) }
+    var geminiTesting by remember { mutableStateOf(false) }
+    var geminiTestStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var firebase by remember { mutableStateOf(Keys.raw("firebase")) }
     var openCellId by remember { mutableStateOf(Keys.raw("opencellid")) }
     var mapTiler by remember { mutableStateOf(Keys.raw("maptiler")) }
@@ -168,6 +185,116 @@ fun SettingsScreen(
                 }
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = SayAccent.copy(alpha = 0.12f),
+                    border = BorderStroke(1.2.dp, SayAccent.copy(alpha = 0.55f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = SayAccent, modifier = Modifier.size(20.dp))
+                            Text(
+                                "مستشار سيارتي الذكي (مفتاح Gemini API)",
+                                color = Color.White,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                        Text(
+                            "للنسخ المثبّتة يدوياً (APK من GitHub) على الجوال وشاشة السيارة: أدخل مفتاح Gemini المجاني الخاص بك من Google AI Studio ليعمل المستشار فوراً بدون قيود App Check.",
+                            color = SayTextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        )
+                        KeyField(
+                            label = "مفتاح Gemini API الخاص بك",
+                            hint = "AIzaSy...",
+                            helper = "يُحفظ محلياً على جهازك فقط — اتركه فارغاً لاستخدام التحقق الافتراضي",
+                            value = gemini,
+                            onValueChange = {
+                                gemini = it
+                                geminiTestStatus = null
+                            },
+                            tag = "key_gemini_input"
+                        )
+                        geminiTestStatus?.let { (ok, msg) ->
+                            Text(
+                                text = msg,
+                                color = if (ok) SayGreen else Color(0xFFFCA5A5),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (geminiTesting) return@Button
+                                    val trimmed = gemini.trim()
+                                    if (trimmed.isBlank()) {
+                                        Keys.set("gemini", "")
+                                        geminiTestStatus = Pair(true, "تم مسح المفتاح والعودة للوضع الافتراضي")
+                                        return@Button
+                                    }
+                                    geminiTesting = true
+                                    geminiTestStatus = null
+                                    scope.launch {
+                                        val res = DirectGeminiRestClient.verifyApiKey(trimmed)
+                                        geminiTesting = false
+                                        res.onSuccess { model ->
+                                            Keys.set("gemini", trimmed)
+                                            geminiTestStatus = Pair(true, "✅ المفتاح شغّال وتم الحفظ ($model)")
+                                        }.onFailure { err ->
+                                            geminiTestStatus = Pair(false, "⚠️ تعذّر التحقق من المفتاح: ${err.message?.take(70) ?: "تأكد من نسخه بالكامل"}")
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("test_gemini_key_btn")
+                            ) {
+                                if (geminiTesting) {
+                                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                } else {
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("اختبار وحفظ", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))
+                                        )
+                                    }
+                                },
+                                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.6f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("open_gemini_apikey_page_btn")
+                            ) {
+                                Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = SayAccent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("مفتاح مجاني", color = SayAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
                 Text("🚦 كشف الزحام الحي وحساب المسار الأسرع", color = SayAccent, fontSize = 14.sp, fontWeight = FontWeight.Black)
                 Text(
                     "التطبيق يحسب الزحام تلقائياً بدون أي مفتاح عبر محرك الذروة وبلاغات المجتمع + معايرة سرعتك الحية. يمكنك إضافة مفتاح Google Routes أو TomTom أدناه للوصول لدقة زحام شوارع حية ثانية بثانية.",
@@ -230,6 +357,7 @@ fun SettingsScreen(
 
                 Button(
                     onClick = {
+                        Keys.set("gemini", gemini)
                         Keys.set("google_routes", googleRoutes)
                         Keys.set("tomtom", tomTom)
                         Keys.set("firebase", firebase)

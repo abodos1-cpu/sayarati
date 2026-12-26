@@ -81,8 +81,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import com.example.sayarati.data.AdvisorActionType
 import com.example.sayarati.data.AdvisorDrivingReply
+import com.example.sayarati.data.DirectGeminiRestClient
+import com.example.sayarati.data.Keys
 import com.example.sayarati.service.HumanArabicVoiceService
 import com.example.sayarati.service.VoiceEngine
 import com.example.sayarati.ui.theme.SayAccent
@@ -347,6 +357,7 @@ fun SmartAdvisorErrorCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val needsKeyHint = ("403" in errorMessage || "app check" in errorMessage.lowercase()) && !Keys.hasGeminiKey()
                 Button(
                     onClick = onOpenFullAdvisor,
                     colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
@@ -356,7 +367,14 @@ fun SmartAdvisorErrorCard(
                         .height(48.dp)
                         .testTag("advisor_error_open_sheet_btn")
                 ) {
-                    Text("فتح المستشار والكتابة", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                    Text(
+                        if (needsKeyHint) "إضافة مفتاح Gemini" else "فتح المستشار والكتابة",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 OutlinedButton(
                     onClick = onRetryVoice,
@@ -448,12 +466,25 @@ fun SmartAdvisorSheetContent(
     onOpenConvoy: () -> Unit
 ) {
     val context = LocalContext.current
+    val sheetScope = rememberCoroutineScope()
     val advisor by vm.advisor.collectAsState()
     val convoy by vm.convoy.collectAsState()
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
     var chatInput by remember { mutableStateOf("") }
     var issueInput by remember { mutableStateOf("") }
     var pickedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var hasPersonalKey by remember { mutableStateOf(Keys.hasGeminiKey()) }
+    var showKeyPanel by remember { mutableStateOf(false) }
+    var geminiKeyDraft by remember { mutableStateOf(Keys.raw("gemini")) }
+    var geminiKeyTesting by remember { mutableStateOf(false) }
+    var geminiKeyNote by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    LaunchedEffect(advisor.error, hasPersonalKey) {
+        val err = advisor.error.orEmpty()
+        if (!hasPersonalKey && ("403" in err || "app check" in err.lowercase())) {
+            showKeyPanel = true
+        }
+    }
 
     val voiceCtrl = rememberVoiceSearchController(
         onResult = { spoken ->
@@ -552,10 +583,153 @@ fun SmartAdvisorSheetContent(
                 )
             }
             IconButton(
+                onClick = { showKeyPanel = !showKeyPanel },
+                modifier = Modifier.testTag("advisor_api_key_toggle_btn")
+            ) {
+                Icon(
+                    Icons.Filled.Key,
+                    contentDescription = "إعداد مفتاح Gemini API",
+                    tint = if (hasPersonalKey) SayGreen else SayAccent
+                )
+            }
+            IconButton(
                 onClick = { VoiceEngine.stopAll() },
                 modifier = Modifier.testTag("advisor_stop_voice_btn")
             ) {
                 Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "إيقاف الصوت", tint = SayGreen)
+            }
+        }
+
+        if (showKeyPanel) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF152235),
+                border = BorderStroke(1.2.dp, SayAccent.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("advisor_inline_key_panel")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Filled.Key, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = if (hasPersonalKey) "✅ المستشار يعمل بمفتاحك الشخصي" else "تفعيل المستشار بمفتاح Gemini المجاني",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { showKeyPanel = false }) {
+                            Icon(Icons.Filled.Close, contentDescription = "إغلاق لوحة المفتاح", tint = SayTextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Text(
+                        text = "للنسخ المثبّتة يدوياً على الجوال أو شاشة السيارة: الصق مفتاح Gemini المجاني من Google AI Studio واضغط اختبار وحفظ.",
+                        color = SayTextSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 17.sp
+                    )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        OutlinedTextField(
+                            value = geminiKeyDraft,
+                            onValueChange = {
+                                geminiKeyDraft = it
+                                geminiKeyNote = null
+                            },
+                            singleLine = true,
+                            placeholder = { Text("AIzaSy...", color = SayMuted, fontSize = 13.sp) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = SayAccent,
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("advisor_inline_gemini_input")
+                        )
+                    }
+                    geminiKeyNote?.let { (ok, msg) ->
+                        Text(
+                            text = msg,
+                            color = if (ok) SayGreen else Color(0xFFFCA5A5),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (geminiKeyTesting) return@Button
+                                val trimmed = geminiKeyDraft.trim()
+                                if (trimmed.isBlank()) {
+                                    Keys.set("gemini", "")
+                                    hasPersonalKey = false
+                                    geminiKeyNote = Pair(true, "تم مسح المفتاح")
+                                    return@Button
+                                }
+                                geminiKeyTesting = true
+                                geminiKeyNote = null
+                                sheetScope.launch {
+                                    val res = DirectGeminiRestClient.verifyApiKey(trimmed)
+                                    geminiKeyTesting = false
+                                    res.onSuccess { model ->
+                                        Keys.set("gemini", trimmed)
+                                        hasPersonalKey = true
+                                        vm.clearAdvisorError()
+                                        geminiKeyNote = Pair(true, "✅ تم التفعيل بنجاح ($model) — جرّب سؤالك الآن!")
+                                        vm.emitToast("✅ تم تفعيل مفتاح مستشار سيارتي بنجاح")
+                                    }.onFailure { err ->
+                                        geminiKeyNote = Pair(false, "⚠️ المفتاح غير صالح: ${err.message?.take(70) ?: "تأكد من نسخه بالكامل"}")
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("advisor_inline_save_key_btn")
+                        ) {
+                            if (geminiKeyTesting) {
+                                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            } else {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("اختبار وحفظ", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))
+                                    )
+                                }
+                            },
+                            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("advisor_inline_get_key_btn")
+                        ) {
+                            Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = SayAccent, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("احصل عليه", color = SayAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
             }
         }
 

@@ -56,6 +56,11 @@ object Keys {
     val lahajatiVoiceId: String
         get() = get("lahajati_voice")
 
+    val gemini: String
+        get() = get("gemini").replace(Regex("\\s+"), "")
+
+    fun hasGeminiKey(): Boolean = isSet(gemini)
+
     fun isSet(v: String): Boolean = v.isNotBlank() && !v.startsWith("YOUR")
 
     fun raw(key: String): String = get(key)

@@ -917,11 +917,12 @@ fun MainMapScreen(
             // 3C. Side Controls — hides cleanly during Search, Car Cockpit, or Auto-Hide Driving mode
             if (hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden)) {
             val sidePos = anchorFor("side_controls")
+            val effectiveSideY = if (isDesertEnv && !hudEditMode && sidePos.yFrac < 0.58f) 0.59f else sidePos.yFrac
             val sideHc = rememberHudColors()
             DraggableHudSlot(
                 slotKey = "side_controls",
                 xFrac = sidePos.xFrac,
-                yFrac = sidePos.yFrac,
+                yFrac = effectiveSideY,
                 scale = if (navFocus) sidePos.scale * 0.82f else sidePos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
@@ -1134,7 +1135,7 @@ fun MainMapScreen(
             // 3E-3. Draggable Floating Smart AI Advisor Button — stays accessible even in Auto-Hide Driving mode!
             if (!searchFocus && !cockpitActive) {
                 val aiPos = anchorFor("ai_advisor")
-                val effectiveAiY = if (isDesertEnv && !hudEditMode && aiPos.yFrac < 0.30f) 0.32f else aiPos.yFrac
+                val effectiveAiY = if (isDesertEnv && !hudEditMode && aiPos.yFrac in 0.20f..0.34f) 0.27f else aiPos.yFrac
                 DraggableHudSlot(
                     slotKey = "ai_advisor",
                     xFrac = aiPos.xFrac,
