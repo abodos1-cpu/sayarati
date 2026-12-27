@@ -29,6 +29,7 @@ import com.example.sayarati.model.ParkingSpotRecord
 import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Pt
 import com.example.sayarati.model.RoadHazard
+import com.example.sayarati.service.DashcamConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -227,6 +228,9 @@ object AppPrefs {
     private val _parkingSpot = MutableStateFlow<ParkingSpotRecord?>(null)
     val parkingSpot: StateFlow<ParkingSpotRecord?> = _parkingSpot.asStateFlow()
 
+    private val _dashcamConfig = MutableStateFlow(DashcamConfig())
+    val dashcamConfig: StateFlow<DashcamConfig> = _dashcamConfig.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -335,6 +339,12 @@ object AppPrefs {
             val raw = safeGetString("parking_spot_v1", null)
             if (!raw.isNullOrBlank()) ParkingSpotRecord.fromJson(JSONObject(raw)) else null
         }.getOrNull()
+        _dashcamConfig.value = DashcamConfig.fromJson(safeGetString("dashcam_config_v1", null))
+    }
+
+    fun updateDashcamConfig(cfg: DashcamConfig) {
+        _dashcamConfig.value = cfg
+        editPrefs { putString("dashcam_config_v1", cfg.toJson().toString()) }
     }
 
     fun setDrivingEnvMode(env: DrivingEnvMode) {

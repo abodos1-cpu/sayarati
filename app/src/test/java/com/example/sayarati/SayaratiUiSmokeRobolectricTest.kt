@@ -325,6 +325,28 @@ class SayaratiUiSmokeRobolectricTest {
         composeRule.onNodeWithTag("car_cockpit_zoom_in_btn").assertIsDisplayed()
         composeRule.onNodeWithTag("car_cockpit_zoom_out_btn").assertIsDisplayed()
     }
+
+    @Test
+    fun dashcamSetupSheetAndTeslaDashcamButtonComposeCleanly() {
+        composeRule.setContent {
+            SayaratiTheme {
+                com.example.sayarati.ui.components.DashcamSetupSheetContent(
+                    current = com.example.sayarati.service.DashcamConfig(
+                        source = com.example.sayarati.service.DashcamSourceMode.WIFI_DASHCAM,
+                        modelId = "70mai_a810"
+                    ),
+                    onApply = {},
+                    onClose = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dashcam_setup_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("dashcam_preset_70mai_a810").assertIsDisplayed()
+        composeRule.onNodeWithTag("dashcam_preset_ddpai").assertIsDisplayed()
+        composeRule.onNodeWithTag("dashcam_preset_viofo").assertIsDisplayed()
+    }
 }
+
 
 

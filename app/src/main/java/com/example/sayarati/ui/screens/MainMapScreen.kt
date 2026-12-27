@@ -189,6 +189,7 @@ import com.example.sayarati.ui.components.SmartCommuteChip
 import com.example.sayarati.ui.components.SpeedBadge
 import com.example.sayarati.ui.components.StatusChip
 import com.example.sayarati.ui.components.StatusLine
+import com.example.sayarati.ui.components.DashcamSetupSheetContent
 import com.example.sayarati.ui.components.TeslaCockpitMath
 import com.example.sayarati.ui.components.TeslaDrivingCockpitPanel
 import com.example.sayarati.ui.components.ZoomButtons
@@ -231,7 +232,7 @@ import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import java.util.Locale
 
 private enum class ActiveSheet {
-    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP, HAZARDS, AI_ADVISOR, TRIP_PLANNER, DESERT_SOS, PARKING
+    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP, HAZARDS, AI_ADVISOR, TRIP_PLANNER, DESERT_SOS, PARKING, DASHCAM
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -288,6 +289,7 @@ fun MainMapScreen(
     val autoHideHud by AppPrefs.autoHideHud.collectAsState()
     val carCockpitMode by AppPrefs.carCockpitMode.collectAsState()
     val parkingSpot by AppPrefs.parkingSpot.collectAsState()
+    val dashcamConfig by AppPrefs.dashcamConfig.collectAsState()
 
     var prevSpeedKmh by remember { mutableIntStateOf(0) }
     var isTeslaBraking by remember { mutableStateOf(false) }
@@ -1832,6 +1834,9 @@ fun MainMapScreen(
                 myUid = vm.currentUserId(),
                 carLabel = AppPrefs.carName,
                 onExitTeslaMode = { vm.setTeslaMode(false) },
+                dashcamConfig = dashcamConfig,
+                onOpenDashcamSetup = { sheet = ActiveSheet.DASHCAM },
+                onUpdateDashcamConfig = { AppPrefs.updateDashcamConfig(it) },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -2329,6 +2334,27 @@ fun MainMapScreen(
                         vm.emitToast("تم مسح الموقف المحفوظ ✅")
                     },
                     onToast = { vm.emitToast(it) }
+                )
+                ActiveSheet.DASHCAM -> DashcamSetupSheetContent(
+                    current = dashcamConfig,
+                    onApply = { cfg ->
+                        AppPrefs.updateDashcamConfig(cfg)
+                        sheet = ActiveSheet.NONE
+                        if (!isTeslaMode && cfg.source != com.example.sayarati.service.DashcamSourceMode.VIRTUAL_ONLY) {
+                            vm.setTeslaMode(true)
+                        }
+                        vm.emitToast(
+                            when (cfg.source) {
+                                com.example.sayarati.service.DashcamSourceMode.WIFI_DASHCAM ->
+                                    "تم تفعيل ربط ${com.example.sayarati.service.DashcamCatalog.presetById(cfg.modelId).name} ✅"
+                                com.example.sayarati.service.DashcamSourceMode.DEVICE_CAMERA ->
+                                    "تم تفعيل كاميرا الواقع المعزز ورصد السيارات ✅"
+                                com.example.sayarati.service.DashcamSourceMode.VIRTUAL_ONLY ->
+                                    "تم العودة لوضع تيسلا الافتراضي 3D ✅"
+                            }
+                        )
+                    },
+                    onClose = { sheet = ActiveSheet.NONE }
                 )
                 ActiveSheet.NONE -> Unit
             }

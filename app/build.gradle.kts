@@ -109,6 +109,9 @@ dependencies {
     implementation(libs.camerax.lifecycle)
     implementation(libs.camerax.view)
     implementation(libs.mlkit.barcode.scanning)
+    implementation(libs.mlkit.obj.detection)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.rtsp)
     implementation(libs.play.app.update)
     implementation(libs.play.app.update.ktx)
 

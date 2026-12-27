@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,11 +39,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -61,6 +65,11 @@ import com.example.sayarati.data.ConvoyMemberDoc
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.RoadHazard
 import com.example.sayarati.model.TrafficSeverity
+import com.example.sayarati.service.DashcamCatalog
+import com.example.sayarati.service.DashcamConfig
+import com.example.sayarati.service.DashcamSourceMode
+import com.example.sayarati.service.DashcamViewStyle
+import com.example.sayarati.service.DetectedRoadVehicle
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayAmber
 import com.example.sayarati.ui.theme.SayGreen
@@ -80,7 +89,8 @@ data class ProjectedRoadObject(
     val lateralNorm: Float, // -1f = far left lane, 0f = center lane, +1f = far right lane
     val depthNorm: Float,   // 0f = right ahead of bumper, 1f = horizon
     val color: Color,
-    val isConvoy: Boolean
+    val isConvoy: Boolean,
+    val isDetectedVehicle: Boolean = false
 )
 
 /**
@@ -207,6 +217,9 @@ fun TeslaDrivingCockpitPanel(
     myUid: String,
     carLabel: String,
     onExitTeslaMode: () -> Unit,
+    dashcamConfig: DashcamConfig = DashcamConfig(),
+    onOpenDashcamSetup: () -> Unit = {},
+    onUpdateDashcamConfig: (DashcamConfig) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // Smooth curve preview from active navigation route
@@ -324,6 +337,34 @@ fun TeslaDrivingCockpitPanel(
         }
     }
 
+    // Live Dashcam & Offline AI Vehicle Detection State
+    var detectedVehicles by remember { mutableStateOf<List<DetectedRoadVehicle>>(emptyList()) }
+    var dashcamFeedStatus by remember { mutableStateOf(DashcamFeedStatus.IDLE) }
+    var dashcamStatusText by remember { mutableStateOf("") }
+    val cameraEnabled = dashcamConfig.source != DashcamSourceMode.VIRTUAL_ONLY
+    val isArOverlayActive = cameraEnabled && dashcamConfig.viewStyle == DashcamViewStyle.AR_OVERLAY
+    val activePreset = remember(dashcamConfig.modelId) { DashcamCatalog.presetById(dashcamConfig.modelId) }
+
+    // Merge GPS/Convoy projected objects with real camera-detected vehicles for Tesla 3D Virtual Highway
+    val combined3dObjects = remember(projectedObjects, detectedVehicles) {
+        if (detectedVehicles.isEmpty()) projectedObjects
+        else {
+            val visionObjs = detectedVehicles.map { v ->
+                ProjectedRoadObject(
+                    id = v.id,
+                    label = v.label,
+                    distanceM = v.distanceM,
+                    lateralNorm = v.lateralNorm,
+                    depthNorm = v.depthNorm,
+                    color = if (v.closeWarning) SayRed else Color(0xFF93C5FD),
+                    isConvoy = false,
+                    isDetectedVehicle = true
+                )
+            }
+            (projectedObjects + visionObjs).sortedByDescending { it.depthNorm }.take(9)
+        }
+    }
+
     val panelBg = if (isNight) Color(0xFF070C16) else Color(0xFF0E1726)
     val borderCol = if (isNight) Color(0xFF1E293B) else Color(0xFF334155)
     val gearLabel = if (speedKmh >= 2) "D" else "P"
@@ -336,23 +377,123 @@ fun TeslaDrivingCockpitPanel(
         modifier = modifier.testTag("tesla_3d_cockpit_panel")
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 1. Live 60 FPS Tesla 3D Virtual Highway & Interactive Haval H9 SUV Canvas
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawTeslaVirtualScene(
-                    roadPhase = roadPhase,
-                    curveBias = curveBias,
-                    isNight = isNight,
-                    isSunset = isSunset,
-                    navActive = nav.active,
-                    navRibbonColor = navRibbonColor,
-                    isBraking = isBraking,
-                    turnSignal = turnSignal,
-                    blinkerAlpha = blinkerAlpha,
-                    projectedObjects = projectedObjects
+            if (isArOverlayActive) {
+                // 1A. LIVE AR ROAD CAMERA MODE (70mai A810 / Multi-Model Wi-Fi Dashcam / Phone or USB Camera)
+                DashcamLiveFeedLayer(
+                    config = dashcamConfig,
+                    onVehiclesDetected = { detectedVehicles = it },
+                    onStatusChanged = { st, msg ->
+                        dashcamFeedStatus = st
+                        dashcamStatusText = msg
+                    },
+                    onOpenSetup = onOpenDashcamSetup,
+                    onSwitchToDeviceCamera = {
+                        onUpdateDashcamConfig(dashcamConfig.copy(source = DashcamSourceMode.DEVICE_CAMERA))
+                    },
+                    modifier = Modifier.fillMaxSize()
                 )
+                // Transparent AR Autopilot Path + AI Vehicle Tracking Reticles over the real street
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawTeslaArHudOverlay(
+                        roadPhase = roadPhase,
+                        curveBias = curveBias,
+                        navActive = nav.active,
+                        navRibbonColor = navRibbonColor,
+                        detectedVehicles = detectedVehicles,
+                        pulseAlpha = blinkerAlpha
+                    )
+                }
+            } else {
+                // 1B. TESLA 3D VIRTUAL HIGHWAY + Haval H9 SUV (now also rendering real camera-detected cars!)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawTeslaVirtualScene(
+                        roadPhase = roadPhase,
+                        curveBias = curveBias,
+                        isNight = isNight,
+                        isSunset = isSunset,
+                        navActive = nav.active,
+                        navRibbonColor = navRibbonColor,
+                        isBraking = isBraking,
+                        turnSignal = turnSignal,
+                        blinkerAlpha = blinkerAlpha,
+                        projectedObjects = combined3dObjects
+                    )
+                }
+                // Keep camera feed alive in 3D Vision mode as a sleek Mini-PiP (or hidden frame sampler for ML Kit)
+                if (cameraEnabled) {
+                    if (dashcamConfig.showMiniPipIn3d) {
+                        Surface(
+                            onClick = {
+                                onUpdateDashcamConfig(dashcamConfig.copy(viewStyle = DashcamViewStyle.AR_OVERLAY))
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF060B14),
+                            border = BorderStroke(
+                                1.4.dp,
+                                if (dashcamFeedStatus == DashcamFeedStatus.LIVE) SayGreen else SayAccent
+                            ),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 10.dp, bottom = 68.dp)
+                                .size(width = 116.dp, height = 68.dp)
+                                .testTag("tesla_dashcam_pip")
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                DashcamLiveFeedLayer(
+                                    config = dashcamConfig,
+                                    onVehiclesDetected = { detectedVehicles = it },
+                                    onStatusChanged = { st, msg ->
+                                        dashcamFeedStatus = st
+                                        dashcamStatusText = msg
+                                    },
+                                    onOpenSetup = onOpenDashcamSetup,
+                                    onSwitchToDeviceCamera = {
+                                        onUpdateDashcamConfig(dashcamConfig.copy(source = DashcamSourceMode.DEVICE_CAMERA))
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(bottomEnd = 8.dp),
+                                    color = Color(0xB3070D19),
+                                    modifier = Modifier.align(Alignment.TopStart)
+                                ) {
+                                    Text(
+                                        text = if (dashcamFeedStatus == DashcamFeedStatus.LIVE) "LIVE" else "CAM",
+                                        color = if (dashcamFeedStatus == DashcamFeedStatus.LIVE) SayGreen else SayAmber,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(width = 64.dp, height = 36.dp)
+                                .alpha(0.01f)
+                        ) {
+                            DashcamLiveFeedLayer(
+                                config = dashcamConfig,
+                                onVehiclesDetected = { detectedVehicles = it },
+                                onStatusChanged = { st, msg ->
+                                    dashcamFeedStatus = st
+                                    dashcamStatusText = msg
+                                },
+                                onOpenSetup = onOpenDashcamSetup,
+                                onSwitchToDeviceCamera = {
+                                    onUpdateDashcamConfig(dashcamConfig.copy(source = DashcamSourceMode.DEVICE_CAMERA))
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
             }
 
-            // 2. Top Tesla Telemetry Bar (Speed + Gear + Saudi Speed Limit + Exit Button)
+            // 2. Top Tesla Telemetry Bar (Speed + Gear + Saudi Speed Limit + Dashcam/AR & Exit Controls)
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -432,28 +573,114 @@ fun TeslaDrivingCockpitPanel(
                     }
                 }
 
-                // Exit Button (48.dp touch target)
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xCC0F172A),
-                    border = BorderStroke(1.dp, Color(0xFF334155))
+                // Dashcam Setup + 1-Tap AR/3D Switch + Exit Controls (all >= 48.dp touch targets!)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onExitTeslaMode,
-                        modifier = Modifier.testTag("tesla_exit_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "إغلاق وضع تسلا 3D",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
+                    if (cameraEnabled) {
+                        Surface(
+                            onClick = {
+                                val nextStyle = if (isArOverlayActive) {
+                                    DashcamViewStyle.TESLA_3D_VISION
+                                } else {
+                                    DashcamViewStyle.AR_OVERLAY
+                                }
+                                onUpdateDashcamConfig(dashcamConfig.copy(viewStyle = nextStyle))
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isArOverlayActive) Color(0xD90284C7) else Color(0xCC0F172A),
+                            border = BorderStroke(1.2.dp, if (isArOverlayActive) Color(0xFF7DD3FC) else Color(0xFF475569)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("tesla_ar_toggle_btn")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 11.dp)
+                            ) {
+                                Text(
+                                    text = if (isArOverlayActive) "AR" else "3D",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+                        }
+                    }
+
+                    // Dashcam / 70mai A810 Setup Button (48.dp touch target)
+                    Surface(
+                        shape = CircleShape,
+                        color = when {
+                            cameraEnabled && dashcamFeedStatus == DashcamFeedStatus.LIVE -> Color(0xD9064E3B)
+                            cameraEnabled -> Color(0xD90C4A6E)
+                            else -> Color(0xCC0F172A)
+                        },
+                        border = BorderStroke(
+                            1.2.dp,
+                            when {
+                                cameraEnabled && dashcamFeedStatus == DashcamFeedStatus.LIVE -> SayGreen
+                                cameraEnabled -> Color(0xFF38BDF8)
+                                else -> Color(0xFF334155)
+                            }
                         )
+                    ) {
+                        IconButton(
+                            onClick = onOpenDashcamSetup,
+                            modifier = Modifier.testTag("tesla_dashcam_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Videocam,
+                                contentDescription = "إعدادات الداش كام والواقع المعزز",
+                                tint = when {
+                                    cameraEnabled && dashcamFeedStatus == DashcamFeedStatus.LIVE -> SayGreen
+                                    cameraEnabled -> Color(0xFF7DD3FC)
+                                    else -> SayAccent
+                                },
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    // Exit Button (48.dp touch target)
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xCC0F172A),
+                        border = BorderStroke(1.dp, Color(0xFF334155))
+                    ) {
+                        IconButton(
+                            onClick = onExitTeslaMode,
+                            modifier = Modifier.testTag("tesla_exit_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "إغلاق وضع تسلا 3D",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            // 3. Real Detected Objects Ahead Pills (only when real hazards or convoy teammates are ahead!)
-            if (projectedObjects.isNotEmpty()) {
+            // 3. Real Detected Vehicles / Hazards / Convoy Pills Ahead
+            val topPills = remember(projectedObjects, detectedVehicles) {
+                val closeVehiclePills = detectedVehicles.take(1).map { v ->
+                    ProjectedRoadObject(
+                        id = v.id,
+                        label = v.label,
+                        distanceM = v.distanceM,
+                        lateralNorm = v.lateralNorm,
+                        depthNorm = v.depthNorm,
+                        color = if (v.closeWarning) SayRed else Color(0xFF38BDF8),
+                        isConvoy = false,
+                        isDetectedVehicle = true
+                    )
+                }
+                (closeVehiclePills + projectedObjects).take(2)
+            }
+            if (topPills.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -461,7 +688,7 @@ fun TeslaDrivingCockpitPanel(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    projectedObjects.take(2).forEach { obj ->
+                    topPills.forEach { obj ->
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = Color(0xD90F172A),
@@ -473,7 +700,11 @@ fun TeslaDrivingCockpitPanel(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (obj.isConvoy) Icons.Filled.Groups else Icons.Filled.Warning,
+                                    imageVector = when {
+                                        obj.isConvoy -> Icons.Filled.Groups
+                                        obj.isDetectedVehicle -> Icons.Filled.DirectionsCar
+                                        else -> Icons.Filled.Warning
+                                    },
                                     contentDescription = obj.label,
                                     tint = obj.color,
                                     modifier = Modifier.size(13.dp)
@@ -492,7 +723,7 @@ fun TeslaDrivingCockpitPanel(
                 }
             }
 
-            // 4. Bottom Tesla Guidance / Status Pill
+            // 4. Bottom Tesla Guidance / Live Dashcam Status Pill
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = Color(0xCC0B1220),
@@ -540,6 +771,7 @@ fun TeslaDrivingCockpitPanel(
                                 text = buildString {
                                     append("بعد ${GeoMath.fmtDist(nav.toNext)}")
                                     if (nav.etaClock.isNotBlank()) append(" • الوصول ${nav.etaClock}")
+                                    if (detectedVehicles.isNotEmpty()) append(" • رصد ${detectedVehicles.size} مركبة")
                                 },
                                 color = Color(0xFF93C5FD),
                                 fontSize = 10.5.sp,
@@ -550,14 +782,28 @@ fun TeslaDrivingCockpitPanel(
                         }
                     } else {
                         Icon(
-                            imageVector = Icons.Filled.DirectionsCar,
+                            imageVector = if (cameraEnabled) Icons.Filled.Videocam else Icons.Filled.DirectionsCar,
                             contentDescription = "وضع تسلا 3D",
-                            tint = Color(0xFF38BDF8),
+                            tint = if (cameraEnabled && dashcamFeedStatus == DashcamFeedStatus.LIVE) SayGreen else Color(0xFF38BDF8),
                             modifier = Modifier.size(18.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
+                            val titleText = when {
+                                !cameraEnabled -> "وضع تسلا 3D الافتراضي"
+                                dashcamConfig.source == DashcamSourceMode.WIFI_DASHCAM ->
+                                    "${activePreset.name} • ${dashcamConfig.viewStyle.label}"
+                                else -> "كاميرا مباشرة • ${dashcamConfig.viewStyle.label}"
+                            }
+                            val subText = when {
+                                !cameraEnabled -> if (isBraking) "تهدئة / فرملة • اضغط أيقونة الكاميرا لربط 70mai A810"
+                                else "اضغط أيقونة الكاميرا بالأعلى لربط داش كام 70mai أو كاميرا الجهاز"
+                                detectedVehicles.isNotEmpty() ->
+                                    "رصد حي بالذكاء الاصطناعي: ${detectedVehicles.size} مركبة أمامك"
+                                dashcamStatusText.isNotBlank() -> dashcamStatusText
+                                else -> "بث طريق مباشر مع توجيه الواقع المعزز AR"
+                            }
                             Text(
-                                text = "وضع تسلا 3D الافتراضي",
+                                text = titleText,
                                 color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Black,
@@ -565,8 +811,7 @@ fun TeslaDrivingCockpitPanel(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (isBraking) "تهدئة / فرملة • عرض طريق وخريطة 3D حي"
-                                else "مباني ثلاثية الأبعاد + توجيه مسار حي (بدون كاميرات)",
+                                text = subText,
                                 color = Color(0xFF94A3B8),
                                 fontSize = 10.sp,
                                 maxLines = 1,
@@ -577,6 +822,140 @@ fun TeslaDrivingCockpitPanel(
                 }
             }
         }
+    }
+}
+
+/**
+ * Transparent AR HUD overlay painted on top of the live 70mai / Device Camera road feed:
+ * - Subtle top/bottom sunlight contrast scrims
+ * - Glowing Autopilot AR Navigation Ribbon & animated forward chevrons on the real road
+ * - Real-time Tesla/ADAS corner tracking brackets around AI-detected vehicles
+ */
+private fun DrawScope.drawTeslaArHudOverlay(
+    roadPhase: Float,
+    curveBias: Float,
+    navActive: Boolean,
+    navRibbonColor: Color,
+    detectedVehicles: List<DetectedRoadVehicle>,
+    pulseAlpha: Float
+) {
+    val w = size.width
+    val h = size.height
+    val horizonY = h * 0.44f
+
+    // Top & bottom contrast gradients for daytime readability
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(Color(0x99050A14), Color.Transparent),
+            startY = 0f,
+            endY = h * 0.28f
+        ),
+        topLeft = Offset.Zero,
+        size = Size(w, h * 0.28f)
+    )
+    drawRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(Color.Transparent, Color(0xB3050A14)),
+            startY = h * 0.72f,
+            endY = h
+        ),
+        topLeft = Offset(0f, h * 0.72f),
+        size = Size(w, h * 0.28f)
+    )
+
+    fun arCenterX(t: Float): Float {
+        val inv = 1f - t
+        return w * 0.5f + curveBias * w * 0.24f * inv * inv
+    }
+
+    fun arHalfW(t: Float): Float = w * (0.04f + 0.34f * t.pow(1.35f))
+    fun arY(t: Float): Float = horizonY + (h - horizonY) * t.pow(1.42f)
+
+    // Subtle AR Lane Guidance Ribbon projected onto the real asphalt
+    val samples = 18
+    val ribbonFactor = if (navActive) 0.55f else 0.32f
+    val ribbonPath = Path().apply {
+        moveTo(arCenterX(0.08f) - arHalfW(0.08f) * ribbonFactor, arY(0.08f))
+        for (i in 1..samples) {
+            val t = 0.08f + (0.82f * i / samples)
+            lineTo(arCenterX(t) - arHalfW(t) * ribbonFactor, arY(t))
+        }
+        for (i in samples downTo 0) {
+            val t = 0.08f + (0.82f * i / samples)
+            lineTo(arCenterX(t) + arHalfW(t) * ribbonFactor, arY(t))
+        }
+        close()
+    }
+    drawPath(
+        path = ribbonPath,
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                navRibbonColor.copy(alpha = 0.03f),
+                navRibbonColor.copy(alpha = if (navActive) 0.26f else 0.10f),
+                navRibbonColor.copy(alpha = if (navActive) 0.42f else 0.16f)
+            ),
+            startY = horizonY,
+            endY = h * 0.90f
+        )
+    )
+
+    // Animated AR direction chevrons when navigating
+    if (navActive) {
+        for (c in 0 until 4) {
+            val t = ((c + roadPhase) / 4f).coerceIn(0.14f, 0.80f)
+            val cx = arCenterX(t)
+            val cy = arY(t)
+            val span = arHalfW(t) * 0.32f
+            val lift = 7f + 13f * t
+            val chev = Path().apply {
+                moveTo(cx - span, cy + lift * 0.5f)
+                lineTo(cx, cy - lift * 0.5f)
+                lineTo(cx + span, cy + lift * 0.5f)
+            }
+            drawPath(
+                path = chev,
+                color = Color.White.copy(alpha = (0.35f + 0.55f * t).coerceAtMost(0.92f)),
+                style = Stroke(width = (2.4f + 2.6f * t), cap = StrokeCap.Round)
+            )
+        }
+    }
+
+    // ADAS / Tesla AI Vehicle Corner Tracking Reticles
+    detectedVehicles.forEach { v ->
+        val left = v.leftNorm * w
+        val top = v.topNorm * h
+        val right = v.rightNorm * w
+        val bottom = v.bottomNorm * h
+        val bw = (right - left).coerceAtLeast(24f)
+        val bh = (bottom - top).coerceAtLeast(20f)
+        val corner = (minOf(bw, bh) * 0.24f).coerceIn(10f, 26f)
+        val boxColor = if (v.closeWarning) {
+            SayRed.copy(alpha = 0.65f + 0.35f * pulseAlpha)
+        } else {
+            Color(0xFF38BDF8).copy(alpha = 0.92f)
+        }
+        val stroke = if (v.closeWarning) 4.2f else 3.0f
+
+        // Subtle translucent interior highlight
+        drawRoundRect(
+            color = boxColor.copy(alpha = if (v.closeWarning) 0.16f else 0.08f),
+            topLeft = Offset(left, top),
+            size = Size(bw, bh),
+            cornerRadius = CornerRadius(8f, 8f)
+        )
+        // 4 sleek HUD corner brackets
+        // Top-left
+        drawLine(boxColor, Offset(left, top), Offset(left + corner, top), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(boxColor, Offset(left, top), Offset(left, top + corner), strokeWidth = stroke, cap = StrokeCap.Round)
+        // Top-right
+        drawLine(boxColor, Offset(right, top), Offset(right - corner, top), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(boxColor, Offset(right, top), Offset(right, top + corner), strokeWidth = stroke, cap = StrokeCap.Round)
+        // Bottom-left
+        drawLine(boxColor, Offset(left, bottom), Offset(left + corner, bottom), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(boxColor, Offset(left, bottom), Offset(left, bottom - corner), strokeWidth = stroke, cap = StrokeCap.Round)
+        // Bottom-right
+        drawLine(boxColor, Offset(right, bottom), Offset(right - corner, bottom), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(boxColor, Offset(right, bottom), Offset(right, bottom - corner), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 
@@ -773,8 +1152,8 @@ private fun DrawScope.drawTeslaVirtualScene(
         val cx = roadCenterX(t) + roadHalfWidth(t) * obj.lateralNorm * 0.68f
         val cy = roadY(t)
         val scale = (0.35f + 0.85f * t)
-        if (obj.isConvoy) {
-            // Draw 3D companion Convoy SUV silhouette
+        if (obj.isConvoy || obj.isDetectedVehicle) {
+            // Draw 3D companion Convoy SUV or AI Camera-Detected Vehicle silhouette
             val cw = 46f * scale
             val ch = 26f * scale
             drawOval(

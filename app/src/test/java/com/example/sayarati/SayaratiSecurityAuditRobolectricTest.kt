@@ -370,6 +370,57 @@ class SayaratiSecurityAuditRobolectricTest {
         assertEquals("قوية جداً", com.example.sayarati.service.BleBeaconHelper.rssiQualityArabic(-55))
         assertEquals("قوية", com.example.sayarati.service.BleBeaconHelper.rssiQualityArabic(-70))
     }
+
+    @Test
+    fun `dashcam catalog supports 70mai A810 plus multi-brand presets validates stream URLs and maps road vehicles`() {
+        val presets = com.example.sayarati.service.DashcamCatalog.presets
+        assertTrue("Expected at least 8 multi-brand dashcam presets", presets.size >= 8)
+        val a810 = com.example.sayarati.service.DashcamCatalog.presetById("70mai_a810")
+        assertEquals("70mai_a810", a810.id)
+        assertTrue(a810.candidateUrls.contains("rtsp://192.168.0.1/live"))
+        assertEquals("192.168.1.254", com.example.sayarati.service.DashcamCatalog.presetById("viofo").defaultGateway)
+        assertEquals("192.168.0.1", com.example.sayarati.service.DashcamCatalog.presetById("ddpai").defaultGateway)
+
+        // Secure URL validation: allow local LAN RTSP/HTTP, block SSRF/loopback/public cleartext
+        assertNotNull(com.example.sayarati.service.DashcamCatalog.validateStreamUrl("rtsp://192.168.0.1/live"))
+        assertNotNull(com.example.sayarati.service.DashcamCatalog.validateStreamUrl("http://192.168.0.1:8080/live"))
+        assertNotNull(com.example.sayarati.service.DashcamCatalog.validateStreamUrl("http://192.168.1.254:8192/"))
+        assertNull(com.example.sayarati.service.DashcamCatalog.validateStreamUrl("http://example.com/live"))
+        assertNull(com.example.sayarati.service.DashcamCatalog.validateStreamUrl("rtsp://127.0.0.1/live"))
+        assertNull(com.example.sayarati.service.DashcamCatalog.validateStreamUrl("http://169.254.169.254/latest/meta-data/"))
+        assertNull(com.example.sayarati.service.DashcamCatalog.validateStreamUrl("file:///etc/passwd"))
+        assertNull(com.example.sayarati.service.DashcamCatalog.validateStreamUrl("javascript:alert(1)"))
+
+        // DashcamConfig persistence round-trip
+        val cfg = com.example.sayarati.service.DashcamConfig(
+            source = com.example.sayarati.service.DashcamSourceMode.WIFI_DASHCAM,
+            viewStyle = com.example.sayarati.service.DashcamViewStyle.AR_OVERLAY,
+            modelId = "70mai_a810",
+            customUrl = "rtsp://192.168.0.1:554/live",
+            aiVisionEnabled = true,
+            preferTcp = true
+        )
+        AppPrefs.updateDashcamConfig(cfg)
+        assertEquals(cfg, AppPrefs.dashcamConfig.value)
+        assertEquals(cfg, com.example.sayarati.service.DashcamConfig.fromJson(cfg.toJson().toString()))
+
+        // RoadVisionMapper geometry & sky/hood filtering
+        val vehicles = com.example.sayarati.service.RoadVisionMapper.mapBoxesToVehicles(
+            listOf(
+                // Overhead sky sign -> must be filtered out
+                com.example.sayarati.service.NormalizedVisionBox(0.30f, 0.02f, 0.50f, 0.18f, trackingId = 1),
+                // Very close car directly in own lane -> closeWarning == true
+                com.example.sayarati.service.NormalizedVisionBox(0.28f, 0.42f, 0.72f, 0.86f, trackingId = 2),
+                // Distant car in right lane -> positive lateralNorm, no close warning
+                com.example.sayarati.service.NormalizedVisionBox(0.68f, 0.46f, 0.80f, 0.60f, trackingId = 3)
+            )
+        )
+        assertEquals("Sky artifact must be filtered out leaving 2 vehicles", 2, vehicles.size)
+        assertTrue("Closest own-lane vehicle should trigger closeWarning", vehicles.first().closeWarning)
+        assertTrue("Right-lane vehicle should have positive lateralNorm", vehicles[1].lateralNorm > 0.3f)
+        assertFalse("Distant right-lane vehicle should not trigger closeWarning", vehicles[1].closeWarning)
+    }
 }
+
 
 
