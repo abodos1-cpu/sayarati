@@ -74,6 +74,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sos
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
@@ -189,7 +190,15 @@ import com.example.sayarati.ui.components.SmartCommuteChip
 import com.example.sayarati.ui.components.SpeedBadge
 import com.example.sayarati.ui.components.StatusChip
 import com.example.sayarati.ui.components.StatusLine
+import com.example.sayarati.model.UiLayoutStyle
+import com.example.sayarati.ui.components.CarPlayProLayoutOverlay
 import com.example.sayarati.ui.components.DashcamSetupSheetContent
+import com.example.sayarati.ui.components.LayoutComparisonSheetContent
+import com.example.sayarati.ui.components.LiveLayoutComparisonBar
+import com.example.sayarati.ui.components.MbuxSplitProLayoutOverlay
+import com.example.sayarati.ui.components.MinimalCleanProLayoutOverlay
+import com.example.sayarati.ui.components.ProLayoutCallbacks
+import com.example.sayarati.ui.components.ProLayoutState
 import com.example.sayarati.ui.components.TeslaCockpitMath
 import com.example.sayarati.ui.components.TeslaDrivingCockpitPanel
 import com.example.sayarati.ui.components.ZoomButtons
@@ -232,7 +241,7 @@ import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import java.util.Locale
 
 private enum class ActiveSheet {
-    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP, HAZARDS, AI_ADVISOR, TRIP_PLANNER, DESERT_SOS, PARKING, DASHCAM
+    NONE, TRIP, HISTORY, WILD, MORE, LAYERS, SEARCH, PLACE, LOOK, TABS, GNSS, OFFLINE, PINS, MESH, CONVOY, DESERT_GUIDE, VOICE_ALERTS, APP_UPDATE, SHORTCUT_PICKER, ADD_STOP, HAZARDS, AI_ADVISOR, TRIP_PLANNER, DESERT_SOS, PARKING, DASHCAM, LAYOUT_STUDIO
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -290,6 +299,7 @@ fun MainMapScreen(
     val carCockpitMode by AppPrefs.carCockpitMode.collectAsState()
     val parkingSpot by AppPrefs.parkingSpot.collectAsState()
     val dashcamConfig by AppPrefs.dashcamConfig.collectAsState()
+    val uiLayoutStyle by AppPrefs.uiLayoutStyle.collectAsState()
 
     var prevSpeedKmh by remember { mutableIntStateOf(0) }
     var isTeslaBraking by remember { mutableStateOf(false) }
@@ -323,6 +333,12 @@ fun MainMapScreen(
     )
 
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
+    var layoutPreviewActive by remember { mutableStateOf(false) }
+    var previewLayoutStyle by remember { mutableStateOf(UiLayoutStyle.CARPLAY_PRO) }
+    var previewSimulateDrive by remember { mutableStateOf(true) }
+    BackHandler(enabled = layoutPreviewActive && sheet == ActiveSheet.NONE) {
+        layoutPreviewActive = false
+    }
     BackHandler(enabled = searchMap.active && sheet == ActiveSheet.NONE) {
         vm.clearMapSearch()
     }
@@ -708,6 +724,46 @@ fun MainMapScreen(
             LocalHudDark provides isNightUi,
             LocalMapDark provides mapConfig.isDarkBase
         ) {
+        val activeLayoutStyle = if (layoutPreviewActive) previewLayoutStyle else uiLayoutStyle
+        val effectiveLayout = UiLayoutStyle.resolveEffective(activeLayoutStyle, isLandscapeCar)
+        val proLayoutActive = effectiveLayout != UiLayoutStyle.CLASSIC && !hudEditMode && !searchMap.active && !isTeslaMode && !carCockpitMode
+        val nowLinkMs = System.currentTimeMillis()
+        val phoneBtFreshTop = (nowLinkMs - phoneState.lastBtAt) < 25_000L
+        val phoneNetFreshTop = (nowLinkMs - phoneState.lastNetAt) < 60_000L
+        val sharedLinkDotColor = if (isPhone) {
+            when {
+                phoneState.source == "both" || (phoneNetFreshTop && phoneBtFreshTop) -> SayGreen
+                phoneState.source == "bt" || phoneBtFreshTop -> SayBlue
+                phoneState.car != null && (phoneState.source == "net" || phoneNetFreshTop) -> SayAccent
+                else -> Color(0xFF94A3B8)
+            }
+        } else {
+            val hasGps = carStatus.pos != null
+            when {
+                hasGps && (carStatus.netOk || carStatus.btOk) -> SayGreen
+                hasGps -> SayAccent
+                else -> SayRed
+            }
+        }
+        val sharedLinkLabel = if (isPhone) {
+            val carObj = phoneState.car
+            when {
+                carObj != null && (phoneState.source == "both" || phoneState.source == "bt" || phoneBtFreshTop) ->
+                    "السيارة • بلوتوث"
+                carObj != null && carObj.spd >= 3 ->
+                    "السيارة • ${carObj.spd} كم/س"
+                carObj != null -> "وين سيارتي؟"
+                else -> "بحث عن سيارتي"
+            }
+        } else {
+            val hasGps = carStatus.pos != null
+            when {
+                hasGps && carStatus.btOk -> "بث GPS + بلوتوث"
+                hasGps -> "بث GPS مباشر"
+                else -> "جاري قفل GPS..."
+            }
+        }
+
         // 2. Unrestricted Physical-LTR Free-Move & Live-Resize HUD Canvas
         //    Every icon, bar, zoom control, compass, coords & shortcut can be dragged & resized freely anywhere on screen!
         HudFreeCanvas(modifier = Modifier.fillMaxSize().zIndex(8f)) {
@@ -846,59 +902,25 @@ fun MainMapScreen(
             val searchFocus = searchMap.active && !hudEditMode
             val navFocus = (nav.active || nav.previewMode) && !hudEditMode
             val cockpitActive = carCockpitMode && !hudEditMode && !searchMap.active && !isTeslaMode
+            val suppressClassicHud = cockpitActive || proLayoutActive
             val isDesertEnv = drivingEnvMode == DrivingEnvMode.DESERT
             val normBearing = ((camera.bearing % 360.0) + 360.0) % 360.0
             val mapRotatedOffNorth = normBearing > 5.0 && normBearing < 355.0
 
-            // 3A-2. Top-Center Clean Professional Header: City/Desert Switcher + Live GPS/Car Link Pill
-            if (!hudEditMode && !searchFocus && !showTopContextBanner && !cockpitActive && !hudIdleHidden) {
+            // 3A-2. Top-Center Clean Professional Header: City/Desert Switcher + Live GPS/Car Link Pill + 1-Tap Virtual Preview Launcher
+            if (!hudEditMode && !searchFocus && !showTopContextBanner && !suppressClassicHud && !hudIdleHidden) {
                 val badgePos = if (!isPhone) carStatus.pos else userPos
-                val nowMs = System.currentTimeMillis()
-                val phoneBtFresh = (nowMs - phoneState.lastBtAt) < 25_000L
-                val phoneNetFresh = (nowMs - phoneState.lastNetAt) < 60_000L
-                val linkDotColor = if (isPhone) {
-                    when {
-                        phoneState.source == "both" || (phoneNetFresh && phoneBtFresh) -> SayGreen
-                        phoneState.source == "bt" || phoneBtFresh -> SayBlue
-                        phoneState.car != null && (phoneState.source == "net" || phoneNetFresh) -> SayAccent
-                        else -> Color(0xFF94A3B8)
-                    }
-                } else {
-                    val hasGps = carStatus.pos != null
-                    when {
-                        hasGps && (carStatus.netOk || carStatus.btOk) -> SayGreen
-                        hasGps -> SayAccent
-                        else -> SayRed
-                    }
-                }
-                val linkLabel = if (isPhone) {
-                    val carObj = phoneState.car
-                    when {
-                        carObj != null && (phoneState.source == "both" || phoneState.source == "bt" || phoneBtFresh) ->
-                            "السيارة • بلوتوث"
-                        carObj != null && carObj.spd >= 3 ->
-                            "السيارة • ${carObj.spd} كم/س"
-                        carObj != null -> "وين سيارتي؟"
-                        else -> "بحث عن سيارتي"
-                    }
-                } else {
-                    val hasGps = carStatus.pos != null
-                    when {
-                        hasGps && carStatus.btOk -> "بث GPS + بلوتوث"
-                        hasGps -> "بث GPS مباشر"
-                        else -> "جاري قفل GPS..."
-                    }
-                }
+                val topHeaderHc = rememberHudColors()
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                        .padding(top = if (layoutPreviewActive) 104.dp else 8.dp, start = 12.dp, end = 12.dp)
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CityDesertModePill(
@@ -909,13 +931,50 @@ fun MainMapScreen(
                             }
                         )
                         LiveLinkStatusPill(
-                            label = linkLabel,
-                            dotColor = linkDotColor,
+                            label = sharedLinkLabel,
+                            dotColor = sharedLinkDotColor,
                             onClick = {
                                 hudWakeNonce++
                                 if (isPhone) vm.findCar() else vm.locateMe()
                             }
                         )
+                        if (!layoutPreviewActive) {
+                            Surface(
+                                onClick = {
+                                    hudWakeNonce++
+                                    sheet = ActiveSheet.LAYOUT_STUDIO
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = topHeaderHc.surface,
+                                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.72f)),
+                                shadowElevation = 5.dp,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("header_layout_studio_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Style,
+                                        contentDescription = "معاينة ومقارنة الواجهات",
+                                        tint = SayAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    if (!isCompact) {
+                                        Text(
+                                            text = "الواجهات",
+                                            color = topHeaderHc.textPrimary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     AnimatedVisibility(
                         visible = isDesertEnv && !navFocus && !isTeslaMode,
@@ -939,7 +998,7 @@ fun MainMapScreen(
             }
 
             // 3B. Smart Compass — in City mode appears when map rotates off North; always visible in Desert mode (clamped below telemetry strip!)
-            val showSmartCompass = hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden && (isDesertEnv || mapRotatedOffNorth))
+            val showSmartCompass = hudEditMode || (!searchFocus && !suppressClassicHud && !hudIdleHidden && (isDesertEnv || mapRotatedOffNorth))
             if (showSmartCompass) {
             val compassPos = anchorFor("compass")
             val effectiveCompassY = if (isDesertEnv && !hudEditMode && compassPos.yFrac < 0.22f) 0.23f else compassPos.yFrac
@@ -974,7 +1033,7 @@ fun MainMapScreen(
                 if (sidePos.xFrac < 0.5f) 0.90f else 0.10f
             } else rawZoomPos.xFrac
             val zoomYResolved = if (!hudEditMode && rawZoomPos.yFrac < 0.44f) 0.50f else rawZoomPos.yFrac
-            if (hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden)) {
+            if (hudEditMode || (!searchFocus && !suppressClassicHud && !hudIdleHidden)) {
             DraggableHudSlot(
                 slotKey = "zoom_controls",
                 xFrac = zoomXResolved,
@@ -1009,7 +1068,7 @@ fun MainMapScreen(
             }
 
             // 3C. Decluttered Side Controls Rail — essential quick actions only (Tesla 3D & Trail Record live neatly in Bottom Dock Tools unless active!)
-            if (hudEditMode || (!searchFocus && !cockpitActive && !hudIdleHidden)) {
+            if (hudEditMode || (!searchFocus && !suppressClassicHud && !hudIdleHidden)) {
             val effectiveSideY = if (!hudEditMode && sidePos.yFrac < 0.46f) 0.52f else sidePos.yFrac
             val sideHc = rememberHudColors()
             DraggableHudSlot(
@@ -1177,7 +1236,7 @@ fun MainMapScreen(
             val effectiveSpeed = if (hudEditMode && speed.speed < 5 && speed.camDist == null) {
                 speed.copy(speed = 80, limit = speed.limit ?: 120)
             } else speed
-            if (!isTeslaMode && !cockpitActive && (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null || effectiveSpeed.inAvgSpeedZone)) {
+            if (!isTeslaMode && !suppressClassicHud && (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null || effectiveSpeed.inAvgSpeedZone)) {
                 DraggableHudSlot(
                     slotKey = "speed",
                     xFrac = speedPos.xFrac,
@@ -1201,7 +1260,7 @@ fun MainMapScreen(
             }
 
             // 3E-2. 1-Tap Quick Road Hazard Button — stays accessible even in Auto-Hide Driving mode!
-            if (!searchFocus && !cockpitActive) {
+            if (!searchFocus && !suppressClassicHud) {
             val hazardBtnPos = anchorFor("hazard_btn")
             DraggableHudSlot(
                 slotKey = "hazard_btn",
@@ -1238,7 +1297,7 @@ fun MainMapScreen(
             }
 
             // 3E-3. Draggable Floating Smart AI Advisor Button — stays accessible even in Auto-Hide Driving mode!
-            if (!searchFocus && !cockpitActive) {
+            if (!searchFocus && !suppressClassicHud) {
                 val aiPos = anchorFor("ai_advisor")
                 val effectiveAiY = if (isDesertEnv && !hudEditMode && aiPos.yFrac < 0.26f) 0.27f else aiPos.yFrac
                 DraggableHudSlot(
@@ -1275,8 +1334,8 @@ fun MainMapScreen(
                 }
             }
 
-            // 3F. Thumb-Friendly Decluttered Bottom Drive Dock — auto-hides during Search, Nav, Tesla 3D, Car Cockpit & Auto-Hide Driving!
-            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode && !cockpitActive && !hudIdleHidden)) {
+            // 3F. Thumb-Friendly Decluttered Bottom Drive Dock — auto-hides during Search, Nav, Tesla 3D, Car Cockpit, Pro Layouts & Auto-Hide Driving!
+            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode && !suppressClassicHud && !hudIdleHidden)) {
                 val bottomPos = anchorFor("bottom_bar")
                 DraggableHudSlot(
                     slotKey = "bottom_bar",
@@ -1357,14 +1416,18 @@ fun MainMapScreen(
                             onToggleRecordTrail = {
                                 hudWakeNonce++
                                 if (!hudEditMode) vm.toggleTrailRecording()
+                            },
+                            onOpenLayoutStudio = {
+                                hudWakeNonce++
+                                if (!hudEditMode) sheet = ActiveSheet.LAYOUT_STUDIO
                             }
                         )
                     }
                 }
             }
 
-            // 3G. User-Added Custom Shortcuts — auto-hides during Search, Navigation, Tesla 3D, Cockpit & Auto-Hide!
-            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode && !cockpitActive && !hudIdleHidden)) {
+            // 3G. User-Added Custom Shortcuts — auto-hides during Search, Navigation, Tesla 3D, Cockpit, Pro Layouts & Auto-Hide!
+            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode && !suppressClassicHud && !hudIdleHidden)) {
             hudLayout.shortcuts.forEach { pin ->
                 val spec = HudShortcutCatalog.byId(pin.id) ?: return@forEach
                 val key = "sc_${pin.id}"
@@ -1787,7 +1850,115 @@ fun MainMapScreen(
                 onSubmitReview = { p, rating, rec, note -> vm.submitPlaceReview(p, rating, rec, note) }
             )
         }
+
+        // 4A-1B. Professional Selectable UI Layouts (CarPlay Luxury / MBUX Split / Minimal Clean) — live & previewable!
+        if (proLayoutActive) {
+            val proState = ProLayoutState(
+                isLandscapeCar = isLandscapeCar,
+                isPhone = isPhone,
+                is3dMode = is3dMode || camera.tilt > 5.0,
+                envMode = drivingEnvMode,
+                speed = speed,
+                nav = nav,
+                linkLabel = sharedLinkLabel,
+                linkDotColor = sharedLinkDotColor,
+                gpsConnected = if (!isPhone) carStatus.pos != null else userPos != null,
+                btConnected = if (!isPhone) carStatus.btOk else phoneBtFreshTop,
+                followCarActive = followCarActive,
+                isTeslaMode = isTeslaMode,
+                isRecordingTrail = phoneRecording,
+                advisorLoading = advisorState.loading,
+                advisorListening = advisorVoiceCtrl.isListening(),
+                previewBannerOffsetTop = if (layoutPreviewActive) 106.dp else 0.dp,
+                isVirtualPreviewSimulated = layoutPreviewActive && previewSimulateDrive
+            )
+            val proCallbacks = ProLayoutCallbacks(
+                onZoomIn = { hudWakeNonce++; vm.mapController.zoomIn() },
+                onZoomOut = { hudWakeNonce++; vm.mapController.zoomOut() },
+                onToggle3d = { hudWakeNonce++; vm.toggleNavigation3d() },
+                onLocateMe = { hudWakeNonce++; vm.cycleFollow() },
+                onFindCar = { hudWakeNonce++; if (isPhone) vm.findCar() else vm.locateMe() },
+                onOpenSearch = { hudWakeNonce++; sheet = ActiveSheet.SEARCH },
+                onVoiceAdvisor = {
+                    hudWakeNonce++
+                    vm.clearAdvisorError()
+                    advisorVoiceCtrl.start()
+                },
+                onOpenFullAdvisor = {
+                    hudWakeNonce++
+                    advisorInitialTab = 0
+                    sheet = ActiveSheet.AI_ADVISOR
+                },
+                onToggleEnvMode = { env -> hudWakeNonce++; vm.setDrivingEnvMode(env) },
+                onOpenTeslaOrArCamera = { hudWakeNonce++; vm.toggleTeslaMode() },
+                onOpenDashcamSetup = { hudWakeNonce++; sheet = ActiveSheet.DASHCAM },
+                onQuickHome = {
+                    hudWakeNonce++
+                    val home = vm.findSavedQuickDestination(listOf("بيت", "منزل", "home", "البيت"))
+                    if (home != null) vm.startNavigation(home.lat, home.lng, home.name)
+                    else {
+                        vm.emitToast("احفظ موقع باسم «البيت» للتوجيه بضغطة واحدة — جاري فتح البحث")
+                        sheet = ActiveSheet.SEARCH
+                    }
+                },
+                onQuickWork = {
+                    hudWakeNonce++
+                    val work = vm.findSavedQuickDestination(listOf("عمل", "دوام", "شغل", "مكتب", "work", "العمل"))
+                    if (work != null) vm.startNavigation(work.lat, work.lng, work.name)
+                    else {
+                        vm.emitToast("احفظ موقع باسم «العمل» للتوجيه بضغطة واحدة — جاري فتح البحث")
+                        sheet = ActiveSheet.SEARCH
+                    }
+                },
+                onQuickKashta = { hudWakeNonce++; sheet = ActiveSheet.PINS },
+                onOpenLayers = { hudWakeNonce++; sheet = ActiveSheet.LAYERS },
+                onToggleRecordTrail = { hudWakeNonce++; vm.toggleTrailRecording() },
+                onOpenMoreTools = { hudWakeNonce++; sheet = ActiveSheet.MORE },
+                onOpenLayoutStudio = { hudWakeNonce++; sheet = ActiveSheet.LAYOUT_STUDIO }
+            )
+            Box(modifier = Modifier.fillMaxSize().zIndex(14f)) {
+                when (effectiveLayout) {
+                    UiLayoutStyle.CARPLAY_PRO -> CarPlayProLayoutOverlay(state = proState, cb = proCallbacks)
+                    UiLayoutStyle.MBUX_SPLIT -> MbuxSplitProLayoutOverlay(state = proState, cb = proCallbacks)
+                    UiLayoutStyle.MINIMAL_CLEAN -> MinimalCleanProLayoutOverlay(state = proState, cb = proCallbacks)
+                    else -> Unit
+                }
+            }
+        }
         } // end CompositionLocalProvider(LocalHudDark, LocalMapDark)
+
+        // 4A-1C. Interactive Live Virtual Preview Comparison Bar (1-tap switcher across all 3 Pro designs + Auto + Classic!)
+        AnimatedVisibility(
+            visible = layoutPreviewActive && sheet == ActiveSheet.NONE,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = 680.dp)
+                .zIndex(26f)
+        ) {
+            LiveLayoutComparisonBar(
+                previewStyle = previewLayoutStyle,
+                simulateDriving = previewSimulateDrive,
+                onSelectPreviewStyle = { style ->
+                    previewLayoutStyle = style
+                    if (style != UiLayoutStyle.CLASSIC) {
+                        AppPrefs.setCarCockpitMode(false)
+                        if (isTeslaMode) vm.setTeslaMode(false)
+                    }
+                },
+                onToggleSimulateDriving = { previewSimulateDrive = !previewSimulateDrive },
+                onOpenCardsComparison = { sheet = ActiveSheet.LAYOUT_STUDIO },
+                onApplyAndSave = {
+                    AppPrefs.setUiLayoutStyle(previewLayoutStyle)
+                    layoutPreviewActive = false
+                    vm.emitToast("تم اعتماد «${previewLayoutStyle.titleAr}» بنجاح ✅")
+                },
+                onCancelPreview = {
+                    layoutPreviewActive = false
+                }
+            )
+        }
 
         // 4A-2. Tesla 3D Virtual Driving Split-Screen Cockpit (Left split on Haval H9 Landscape, Bottom split on Portrait Phone)
         val livePt = if (!isPhone) carStatus.pos else userPos
@@ -2054,6 +2225,8 @@ fun MainMapScreen(
                     displayMode = displayMode,
                     isNightUi = isNightUi,
                     solarHint = solarHint,
+                    currentLayoutTitle = uiLayoutStyle.shortLabel,
+                    onOpenLayoutStudio = { sheet = ActiveSheet.LAYOUT_STUDIO },
                     onOpenSmartParking = { sheet = ActiveSheet.PARKING },
                     onToggleCarCockpit = {
                         val next = !carCockpitMode
@@ -2353,6 +2526,26 @@ fun MainMapScreen(
                                     "تم العودة لوضع تيسلا الافتراضي 3D ✅"
                             }
                         )
+                    },
+                    onClose = { sheet = ActiveSheet.NONE }
+                )
+                ActiveSheet.LAYOUT_STUDIO -> LayoutComparisonSheetContent(
+                    currentStyle = if (layoutPreviewActive) previewLayoutStyle else uiLayoutStyle,
+                    onStartLivePreview = { style ->
+                        previewLayoutStyle = style
+                        layoutPreviewActive = true
+                        AppPrefs.setCarCockpitMode(false)
+                        if (isTeslaMode) vm.setTeslaMode(false)
+                        sheet = ActiveSheet.NONE
+                        vm.emitToast("معاينة حية: ${style.titleAr} — جرّب التبديل من الشريط العلوي ✨")
+                    },
+                    onApplyDirect = { style ->
+                        AppPrefs.setUiLayoutStyle(style)
+                        layoutPreviewActive = false
+                        AppPrefs.setCarCockpitMode(false)
+                        if (isTeslaMode) vm.setTeslaMode(false)
+                        sheet = ActiveSheet.NONE
+                        vm.emitToast("تم اعتماد «${style.titleAr}» ✅")
                     },
                     onClose = { sheet = ActiveSheet.NONE }
                 )
@@ -2896,6 +3089,8 @@ private fun MoreMenuSheet(
     displayMode: DisplayMode,
     isNightUi: Boolean,
     solarHint: String,
+    currentLayoutTitle: String,
+    onOpenLayoutStudio: () -> Unit,
     onOpenSmartParking: () -> Unit,
     onToggleCarCockpit: () -> Unit,
     onToggleAutoHideHud: () -> Unit,
@@ -2922,6 +3117,16 @@ private fun MoreMenuSheet(
         DisplayMode.NIGHT -> "ليلي دائماً 🌙"
     }
     val tiles = buildList {
+        add(
+            MenuTileSpec(
+                Icons.Filled.Style,
+                "معاينة ومقارنة الواجهات ✨",
+                "الحالي: $currentLayoutTitle • جرّب CarPlay و MBUX وصافية",
+                active = true,
+                activeColor = SayAccent,
+                onClick = onOpenLayoutStudio
+            )
+        )
         add(
             MenuTileSpec(
                 Icons.Filled.LocalParking,

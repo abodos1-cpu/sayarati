@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbTwilight
@@ -350,6 +351,7 @@ fun CleanBottomDriveDock(
     isRecordingTrail: Boolean = false,
     onToggleTesla: (() -> Unit)? = null,
     onToggleRecordTrail: (() -> Unit)? = null,
+    onOpenLayoutStudio: (() -> Unit)? = null,
     onSearchTap: () -> Unit,
     onVoiceAdvisorTap: () -> Unit,
     onQuickHomeTap: () -> Unit,
@@ -507,15 +509,26 @@ fun CleanBottomDriveDock(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(top = 2.dp)
                 ) {
-                    if (onToggleTesla != null || onToggleRecordTrail != null) {
+                    if (onToggleTesla != null || onToggleRecordTrail != null || onOpenLayoutStudio != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            if (onOpenLayoutStudio != null) {
+                                DockQuickChip(
+                                    icon = Icons.Filled.Style,
+                                    label = "الواجهات",
+                                    tint = SayAccent,
+                                    highlighted = true,
+                                    onClick = onOpenLayoutStudio,
+                                    modifier = Modifier.weight(1f),
+                                    tag = "dock_layout_studio_btn"
+                                )
+                            }
                             if (onToggleTesla != null) {
                                 DockQuickChip(
                                     icon = Icons.Filled.DirectionsCar,
-                                    label = if (isTeslaMode) "إغلاق تسلا 3D" else "وضع تسلا 3D",
+                                    label = if (isTeslaMode) "إغلاق تسلا 3D" else "تسلا 3D",
                                     tint = Color(0xFF38BDF8),
                                     highlighted = isTeslaMode,
                                     onClick = onToggleTesla,
@@ -526,7 +539,7 @@ fun CleanBottomDriveDock(
                             if (onToggleRecordTrail != null) {
                                 DockQuickChip(
                                     icon = if (isRecordingTrail) Icons.Filled.StopCircle else Icons.Filled.FiberManualRecord,
-                                    label = if (isRecordingTrail) "إيقاف التسجيل" else "تسجيل المسار",
+                                    label = if (isRecordingTrail) "إيقاف" else "تسجيل مسار",
                                     tint = SayRed,
                                     highlighted = isRecordingTrail,
                                     onClick = onToggleRecordTrail,

@@ -346,7 +346,98 @@ class SayaratiUiSmokeRobolectricTest {
         composeRule.onNodeWithTag("dashcam_preset_ddpai").assertIsDisplayed()
         composeRule.onNodeWithTag("dashcam_preset_viofo").assertIsDisplayed()
     }
+
+    @Test
+    fun proLayoutsAndVirtualPreviewStudioComposeWithZoomControls() {
+        val sampleState = com.example.sayarati.ui.components.ProLayoutState(
+            isLandscapeCar = false,
+            isPhone = true,
+            is3dMode = true,
+            envMode = com.example.sayarati.model.DrivingEnvMode.CITY,
+            speed = SpeedUiState(speed = 92, limit = 120),
+            nav = NavUiState(),
+            linkLabel = "السيارة • بلوتوث",
+            linkDotColor = androidx.compose.ui.graphics.Color(0xFF22C55E),
+            gpsConnected = true,
+            btConnected = true,
+            followCarActive = false,
+            isTeslaMode = false,
+            isRecordingTrail = false,
+            advisorLoading = false,
+            advisorListening = false,
+            previewBannerOffsetTop = androidx.compose.ui.unit.Dp(104f),
+            isVirtualPreviewSimulated = true
+        )
+        val noopCb = com.example.sayarati.ui.components.ProLayoutCallbacks(
+            onZoomIn = {}, onZoomOut = {}, onToggle3d = {}, onLocateMe = {}, onFindCar = {},
+            onOpenSearch = {}, onVoiceAdvisor = {}, onOpenFullAdvisor = {}, onToggleEnvMode = {},
+            onOpenTeslaOrArCamera = {}, onOpenDashcamSetup = {}, onQuickHome = {}, onQuickWork = {},
+            onQuickKashta = {}, onOpenLayers = {}, onToggleRecordTrail = {}, onOpenMoreTools = {},
+            onOpenLayoutStudio = {}
+        )
+        val activeStyle = androidx.compose.runtime.mutableStateOf(com.example.sayarati.model.UiLayoutStyle.CARPLAY_PRO)
+        composeRule.setContent {
+            SayaratiTheme {
+                androidx.compose.foundation.layout.Box {
+                    when (activeStyle.value) {
+                        com.example.sayarati.model.UiLayoutStyle.CARPLAY_PRO ->
+                            com.example.sayarati.ui.components.CarPlayProLayoutOverlay(state = sampleState, cb = noopCb)
+                        com.example.sayarati.model.UiLayoutStyle.MBUX_SPLIT ->
+                            com.example.sayarati.ui.components.MbuxSplitProLayoutOverlay(state = sampleState, cb = noopCb)
+                        com.example.sayarati.model.UiLayoutStyle.MINIMAL_CLEAN ->
+                            com.example.sayarati.ui.components.MinimalCleanProLayoutOverlay(state = sampleState, cb = noopCb)
+                        else -> Unit
+                    }
+                    com.example.sayarati.ui.components.LiveLayoutComparisonBar(
+                        previewStyle = activeStyle.value,
+                        simulateDriving = true,
+                        onSelectPreviewStyle = { activeStyle.value = it },
+                        onToggleSimulateDriving = {},
+                        onOpenCardsComparison = {},
+                        onApplyAndSave = {},
+                        onCancelPreview = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("live_layout_comparison_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("pro_layout_carplay").assertIsDisplayed()
+        composeRule.onNodeWithTag("carplay_zoom_in_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("carplay_zoom_out_btn").assertIsDisplayed()
+
+        composeRule.runOnIdle { activeStyle.value = com.example.sayarati.model.UiLayoutStyle.MBUX_SPLIT }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pro_layout_mbux").assertIsDisplayed()
+        composeRule.onNodeWithTag("mbux_zoom_in_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("mbux_zoom_out_btn").assertIsDisplayed()
+
+        composeRule.runOnIdle { activeStyle.value = com.example.sayarati.model.UiLayoutStyle.MINIMAL_CLEAN }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pro_layout_minimal").assertIsDisplayed()
+        composeRule.onNodeWithTag("minimal_zoom_in_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("minimal_zoom_out_btn").assertIsDisplayed()
+    }
+
+    @Test
+    fun layoutComparisonSheetComposesAllLayoutOptions() {
+        composeRule.setContent {
+            SayaratiTheme {
+                com.example.sayarati.ui.components.LayoutComparisonSheetContent(
+                    currentStyle = com.example.sayarati.model.UiLayoutStyle.CLASSIC,
+                    onStartLivePreview = {},
+                    onApplyDirect = {},
+                    onClose = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("layout_comparison_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("layout_preview_btn_carplay_pro").assertIsDisplayed()
+        composeRule.onNodeWithTag("layout_apply_btn_carplay_pro").assertIsDisplayed()
+    }
 }
+
 
 
 

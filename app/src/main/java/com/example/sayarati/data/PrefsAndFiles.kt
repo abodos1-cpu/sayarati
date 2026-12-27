@@ -29,6 +29,7 @@ import com.example.sayarati.model.ParkingSpotRecord
 import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Pt
 import com.example.sayarati.model.RoadHazard
+import com.example.sayarati.model.UiLayoutStyle
 import com.example.sayarati.service.DashcamConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -231,6 +232,9 @@ object AppPrefs {
     private val _dashcamConfig = MutableStateFlow(DashcamConfig())
     val dashcamConfig: StateFlow<DashcamConfig> = _dashcamConfig.asStateFlow()
 
+    private val _uiLayoutStyle = MutableStateFlow(UiLayoutStyle.CLASSIC)
+    val uiLayoutStyle: StateFlow<UiLayoutStyle> = _uiLayoutStyle.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -340,11 +344,17 @@ object AppPrefs {
             if (!raw.isNullOrBlank()) ParkingSpotRecord.fromJson(JSONObject(raw)) else null
         }.getOrNull()
         _dashcamConfig.value = DashcamConfig.fromJson(safeGetString("dashcam_config_v1", null))
+        _uiLayoutStyle.value = UiLayoutStyle.fromId(safeGetString("ui_layout_style_v1", UiLayoutStyle.CLASSIC.id))
     }
 
     fun updateDashcamConfig(cfg: DashcamConfig) {
         _dashcamConfig.value = cfg
         editPrefs { putString("dashcam_config_v1", cfg.toJson().toString()) }
+    }
+
+    fun setUiLayoutStyle(style: UiLayoutStyle) {
+        _uiLayoutStyle.value = style
+        editPrefs { putString("ui_layout_style_v1", style.id) }
     }
 
     fun setDrivingEnvMode(env: DrivingEnvMode) {

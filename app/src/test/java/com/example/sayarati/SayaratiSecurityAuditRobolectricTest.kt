@@ -420,7 +420,31 @@ class SayaratiSecurityAuditRobolectricTest {
         assertTrue("Right-lane vehicle should have positive lateralNorm", vehicles[1].lateralNorm > 0.3f)
         assertFalse("Distant right-lane vehicle should not trigger closeWarning", vehicles[1].closeWarning)
     }
+
+    @Test
+    fun uiLayoutStyleResolvesAutoSmartAndPersistsInAppPrefs() {
+        val autoLandscape = com.example.sayarati.model.UiLayoutStyle.resolveEffective(
+            com.example.sayarati.model.UiLayoutStyle.AUTO_SMART,
+            isLandscapeCar = true
+        )
+        val autoPortrait = com.example.sayarati.model.UiLayoutStyle.resolveEffective(
+            com.example.sayarati.model.UiLayoutStyle.AUTO_SMART,
+            isLandscapeCar = false
+        )
+        assertEquals(com.example.sayarati.model.UiLayoutStyle.MBUX_SPLIT, autoLandscape)
+        assertEquals(com.example.sayarati.model.UiLayoutStyle.MINIMAL_CLEAN, autoPortrait)
+        assertEquals(
+            com.example.sayarati.model.UiLayoutStyle.CARPLAY_PRO,
+            com.example.sayarati.model.UiLayoutStyle.fromId("carplay_pro")
+        )
+
+        AppPrefs.setUiLayoutStyle(com.example.sayarati.model.UiLayoutStyle.MBUX_SPLIT)
+        assertEquals(com.example.sayarati.model.UiLayoutStyle.MBUX_SPLIT, AppPrefs.uiLayoutStyle.value)
+        AppPrefs.setUiLayoutStyle(com.example.sayarati.model.UiLayoutStyle.CLASSIC)
+        assertEquals(com.example.sayarati.model.UiLayoutStyle.CLASSIC, AppPrefs.uiLayoutStyle.value)
+    }
 }
+
 
 
 
