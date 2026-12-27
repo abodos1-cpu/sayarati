@@ -54,20 +54,26 @@ data class DashcamConfig(
     val viewStyle: DashcamViewStyle = DashcamViewStyle.AR_OVERLAY,
     val modelId: String = "70mai_a810",
     val customUrl: String = "",
+    val wifiSsid: String = "70mai_A810_B5AB",
+    val wifiPassword: String = "12345678",
     val aiVisionEnabled: Boolean = true,
     val preferTcp: Boolean = true,
     val showMiniPipIn3d: Boolean = true,
-    val preferExternalUsbCamera: Boolean = false
+    val preferExternalUsbCamera: Boolean = false,
+    val fullScreenTesla: Boolean = true
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("source", source.id)
         put("viewStyle", viewStyle.id)
         put("modelId", modelId)
         put("customUrl", customUrl)
+        put("wifiSsid", wifiSsid)
+        put("wifiPassword", wifiPassword)
         put("aiVisionEnabled", aiVisionEnabled)
         put("preferTcp", preferTcp)
         put("showMiniPipIn3d", showMiniPipIn3d)
         put("preferExternalUsbCamera", preferExternalUsbCamera)
+        put("fullScreenTesla", fullScreenTesla)
     }
 
     companion object {
@@ -80,10 +86,13 @@ data class DashcamConfig(
                     viewStyle = DashcamViewStyle.fromId(o.optString("viewStyle")),
                     modelId = o.optString("modelId", "70mai_a810").ifBlank { "70mai_a810" },
                     customUrl = o.optString("customUrl", ""),
+                    wifiSsid = o.optString("wifiSsid", "70mai_A810_B5AB"),
+                    wifiPassword = o.optString("wifiPassword", "12345678"),
                     aiVisionEnabled = o.optBoolean("aiVisionEnabled", true),
                     preferTcp = o.optBoolean("preferTcp", true),
                     showMiniPipIn3d = o.optBoolean("showMiniPipIn3d", true),
-                    preferExternalUsbCamera = o.optBoolean("preferExternalUsbCamera", false)
+                    preferExternalUsbCamera = o.optBoolean("preferExternalUsbCamera", false),
+                    fullScreenTesla = o.optBoolean("fullScreenTesla", true)
                 )
             }.getOrDefault(DashcamConfig())
         }
@@ -100,19 +109,22 @@ object DashcamCatalog {
             id = "70mai_a810",
             brand = "70mai",
             name = "70mai A810 (4K HDR)",
-            ssidHint = "70mai_A810_XXXX",
+            ssidHint = "70mai_A810_B5AB",
             defaultGateway = "192.168.0.1",
             candidateUrls = listOf(
                 "rtsp://192.168.0.1/live",
                 "rtsp://192.168.0.1:554/live",
                 "rtsp://192.168.0.1/livestream/12",
+                "rtsp://192.168.0.1/livestream/11",
                 "rtsp://192.168.0.1:554/stream0",
+                "rtsp://192.168.0.1:554/ch0_0.h264",
+                "http://192.168.0.1:8192/",
                 "http://192.168.0.1:8080/live"
             ),
             preferTcp = true,
             companionPackage = "com.banyac.midrive.app.intl",
             companionAppName = "تطبيق 70mai",
-            notesAr = "فعّل نقطة اتصال الواي فاي من شاشة 70mai A810 ثم اتصل بشبكة 70mai_A810_B5AB."
+            notesAr = "فعّل نقطة اتصال الواي فاي من شاشة 70mai A810 ثم اضغط «اتصال مباشر بالداش كام» داخل سيارتي (70mai_A810_B5AB)."
         ),
         DashcamModelPreset(
             id = "70mai_a800s_a500s",

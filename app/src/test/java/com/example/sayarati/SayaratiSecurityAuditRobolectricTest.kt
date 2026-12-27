@@ -443,7 +443,45 @@ class SayaratiSecurityAuditRobolectricTest {
         AppPrefs.setUiLayoutStyle(com.example.sayarati.model.UiLayoutStyle.CLASSIC)
         assertEquals(com.example.sayarati.model.UiLayoutStyle.CLASSIC, AppPrefs.uiLayoutStyle.value)
     }
+
+    @Test
+    fun dashcamHubParsesMediaListsAndPersistsWifiConfig() {
+        val novatekXml = """
+            <LIST>
+              <ALLFile><File><NAME>2026_1227_180401_F.MP4</NAME><FPATH>A:\CARDV\MOVIE\2026_1227_180401_F.MP4</FPATH><SIZE>12582912</SIZE><TIME>2026/12/27 18:04</TIME></File></ALLFile>
+              <ALLFile><File><NAME>IMG_0012.JPG</NAME><FPATH>A:\CARDV\PHOTO\IMG_0012.JPG</FPATH><SIZE>524288</SIZE><TIME>2026/12/27 18:05</TIME></File></ALLFile>
+            </LIST>
+        """.trimIndent()
+        val parsedXml = com.example.sayarati.service.DashcamHubClient.parseNovatekFileListXml(novatekXml, "192.168.1.254")
+        assertEquals(2, parsedXml.size)
+        assertEquals(com.example.sayarati.service.DashcamMediaKind.VIDEO, parsedXml[0].kind)
+        assertEquals(com.example.sayarati.service.DashcamMediaKind.PHOTO, parsedXml[1].kind)
+
+        val htmlIndex = """<a href="NO20261227-180400-0001.MP4">video</a> <a href="EV20261227-180500.MP4">ev</a> <a href="SNAP_01.JPG">pic</a>"""
+        val parsedHtml = com.example.sayarati.service.DashcamHubClient.parseHtmlDirectoryListing(
+            htmlIndex, "192.168.0.1", "/Normal/", com.example.sayarati.service.DashcamMediaKind.VIDEO
+        )
+        assertEquals(3, parsedHtml.size)
+        assertEquals(com.example.sayarati.service.DashcamMediaKind.EVENT, parsedHtml[1].kind)
+        assertEquals(com.example.sayarati.service.DashcamMediaKind.PHOTO, parsedHtml[2].kind)
+
+        val cfg = com.example.sayarati.service.DashcamConfig(
+            source = com.example.sayarati.service.DashcamSourceMode.WIFI_DASHCAM,
+            modelId = "70mai_a810",
+            wifiSsid = "70mai_A810_B5AB",
+            wifiPassword = "12345678",
+            fullScreenTesla = true
+        )
+        val roundTrip = com.example.sayarati.service.DashcamConfig.fromJson(cfg.toJson().toString())
+        assertEquals("70mai_A810_B5AB", roundTrip.wifiSsid)
+        assertEquals("12345678", roundTrip.wifiPassword)
+        assertTrue(roundTrip.fullScreenTesla)
+
+        val rewritten = com.example.sayarati.service.DashcamHubClient.buildCandidateUrlsForGateway(cfg, "192.168.169.1")
+        assertTrue("Rewritten candidates should target discovered gateway", rewritten.any { it.contains("192.168.169.1") })
+    }
 }
+
 
 
 

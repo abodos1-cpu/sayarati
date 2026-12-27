@@ -78,6 +78,7 @@ import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -1960,7 +1961,7 @@ fun MainMapScreen(
             )
         }
 
-        // 4A-2. Tesla 3D Virtual Driving Split-Screen Cockpit (Left split on Haval H9 Landscape, Bottom split on Portrait Phone)
+        // 4A-2. Tesla FSD Full-Screen / Split-Screen Driving Vision Cockpit (Realistic 3D + Holographic Turn Chevrons + Live Dashcam AR)
         val livePt = if (!isPhone) carStatus.pos else userPos
         val liveHeadingDeg = when {
             livePt != null && livePt.hdg >= 0 -> livePt.hdg.toDouble()
@@ -1968,24 +1969,27 @@ fun MainMapScreen(
         }
         val isSunsetMood = !isNightUi && (solarHint.contains("غروب") || solarHint.contains("مساء"))
         val showTeslaCockpit = isTeslaMode && !hudEditMode && !searchMap.active
+        val teslaFullScreen = dashcamConfig.fullScreenTesla
         AnimatedVisibility(
             visible = showTeslaCockpit,
-            enter = if (isLandscapeCar) fadeIn() + slideInHorizontally { -it / 2 } else fadeIn() + slideInVertically { it / 2 },
-            exit = if (isLandscapeCar) fadeOut() + slideOutHorizontally { -it / 2 } else fadeOut() + slideOutVertically { it / 2 },
-            modifier = if (isLandscapeCar) {
-                Modifier
+            enter = if (teslaFullScreen) fadeIn() else if (isLandscapeCar) fadeIn() + slideInHorizontally { -it / 2 } else fadeIn() + slideInVertically { it / 2 },
+            exit = if (teslaFullScreen) fadeOut() else if (isLandscapeCar) fadeOut() + slideOutHorizontally { -it / 2 } else fadeOut() + slideOutVertically { it / 2 },
+            modifier = when {
+                teslaFullScreen -> Modifier
+                    .fillMaxSize()
+                    .zIndex(21f)
+                isLandscapeCar -> Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxHeight()
-                    .width((screenWidth * 0.41f).coerceIn(260.dp, 400.dp))
+                    .width((screenWidth * 0.42f).coerceIn(260.dp, 420.dp))
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
                     .zIndex(18f)
-            } else {
-                Modifier
+                else -> Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height((maxHeight * 0.40f).coerceIn(240.dp, 340.dp))
+                    .height((maxHeight * 0.44f).coerceIn(250.dp, 360.dp))
                     .navigationBarsPadding()
                     .padding(horizontal = 10.dp, vertical = 10.dp)
                     .zIndex(18f)
@@ -2008,6 +2012,22 @@ fun MainMapScreen(
                 dashcamConfig = dashcamConfig,
                 onOpenDashcamSetup = { sheet = ActiveSheet.DASHCAM },
                 onUpdateDashcamConfig = { AppPrefs.updateDashcamConfig(it) },
+                isFullScreen = teslaFullScreen,
+                onToggleFullScreen = {
+                    AppPrefs.updateDashcamConfig(dashcamConfig.copy(fullScreenTesla = !teslaFullScreen))
+                },
+                onOpenSearch = { sheet = ActiveSheet.SEARCH },
+                onVoiceAdvisor = {
+                    vm.clearAdvisorError()
+                    advisorVoiceCtrl.start()
+                },
+                onStopNavigation = { vm.stopNavigation() },
+                onToggleDayNight = { vm.cycleDisplayMode() },
+                onZoomIn = { vm.mapController.zoomIn() },
+                onZoomOut = { vm.mapController.zoomOut() },
+                onFindCar = { if (isPhone) vm.findCar() else vm.locateMe() },
+                onOpenMoreTools = { sheet = ActiveSheet.MORE },
+                onOpenLayoutStudio = { sheet = ActiveSheet.LAYOUT_STUDIO },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -2227,6 +2247,7 @@ fun MainMapScreen(
                     solarHint = solarHint,
                     currentLayoutTitle = uiLayoutStyle.shortLabel,
                     onOpenLayoutStudio = { sheet = ActiveSheet.LAYOUT_STUDIO },
+                    onOpenDashcamHub = { sheet = ActiveSheet.DASHCAM },
                     onOpenSmartParking = { sheet = ActiveSheet.PARKING },
                     onToggleCarCockpit = {
                         val next = !carCockpitMode
@@ -2513,21 +2534,22 @@ fun MainMapScreen(
                     onApply = { cfg ->
                         AppPrefs.updateDashcamConfig(cfg)
                         sheet = ActiveSheet.NONE
-                        if (!isTeslaMode && cfg.source != com.example.sayarati.service.DashcamSourceMode.VIRTUAL_ONLY) {
+                        if (!isTeslaMode) {
                             vm.setTeslaMode(true)
                         }
                         vm.emitToast(
                             when (cfg.source) {
                                 com.example.sayarati.service.DashcamSourceMode.WIFI_DASHCAM ->
-                                    "تم تفعيل ربط ${com.example.sayarati.service.DashcamCatalog.presetById(cfg.modelId).name} ✅"
+                                    "تم تشغيل ${com.example.sayarati.service.DashcamCatalog.presetById(cfg.modelId).name} داخل شاشة تسلا AR ✅"
                                 com.example.sayarati.service.DashcamSourceMode.DEVICE_CAMERA ->
                                     "تم تفعيل كاميرا الواقع المعزز ورصد السيارات ✅"
                                 com.example.sayarati.service.DashcamSourceMode.VIRTUAL_ONLY ->
-                                    "تم العودة لوضع تيسلا الافتراضي 3D ✅"
+                                    "تم تشغيل وضع تسلا الافتراضي 3D الجديد ✅"
                             }
                         )
                     },
-                    onClose = { sheet = ActiveSheet.NONE }
+                    onClose = { sheet = ActiveSheet.NONE },
+                    onToast = { vm.emitToast(it) }
                 )
                 ActiveSheet.LAYOUT_STUDIO -> LayoutComparisonSheetContent(
                     currentStyle = if (layoutPreviewActive) previewLayoutStyle else uiLayoutStyle,
@@ -3091,6 +3113,7 @@ private fun MoreMenuSheet(
     solarHint: String,
     currentLayoutTitle: String,
     onOpenLayoutStudio: () -> Unit,
+    onOpenDashcamHub: () -> Unit,
     onOpenSmartParking: () -> Unit,
     onToggleCarCockpit: () -> Unit,
     onToggleAutoHideHud: () -> Unit,
@@ -3117,6 +3140,16 @@ private fun MoreMenuSheet(
         DisplayMode.NIGHT -> "ليلي دائماً 🌙"
     }
     val tiles = buildList {
+        add(
+            MenuTileSpec(
+                Icons.Filled.Videocam,
+                "تطبيق الداش كام المدمج 📹",
+                "ربط مباشر 70mai A810 • بث LIVE ومعرض الصور والفيديو",
+                active = true,
+                activeColor = Color(0xFF38BDF8),
+                onClick = onOpenDashcamHub
+            )
+        )
         add(
             MenuTileSpec(
                 Icons.Filled.Style,

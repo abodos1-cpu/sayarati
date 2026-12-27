@@ -86,6 +86,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import com.example.sayarati.service.DashcamCatalog
 import com.example.sayarati.service.DashcamConfig
+import com.example.sayarati.service.DashcamHubClient
 import com.example.sayarati.service.DashcamNetworkBinder
 import com.example.sayarati.service.DashcamSourceMode
 import com.example.sayarati.service.DashcamViewStyle
@@ -229,20 +230,28 @@ private fun WifiRtspDashcamFeed(
         }
     }
 
-    // Bind and prepare current candidate stream URL using Wi-Fi SocketFactory
+    // Bind, run manufacturer CGI wake-up handshake on first candidate, and prepare stream via bound Wi-Fi SocketFactory
     LaunchedEffect(candidates, candidateIdx, config.preferTcp, retryNonce) {
-        if (candidates.isEmpty()) {
+        val activeFromHub = DashcamHubClient.session.value.activeStreamUrl
+        val effectiveCandidates = if (activeFromHub.isNotBlank() && DashcamCatalog.validateStreamUrl(activeFromHub) != null) {
+            (listOf(activeFromHub) + candidates).distinct()
+        } else candidates
+        if (effectiveCandidates.isEmpty()) {
             status = DashcamFeedStatus.ERROR
-            statusDetail = "لا يوجد رابط بث صالح — افتح إعدادات الداش كام"
+            statusDetail = "لا يوجد رابط بث صالح — افتح تطبيق الداش كام المدمج"
             onStatusChanged(status, statusDetail)
             return@LaunchedEffect
         }
-        val url = candidates[candidateIdx.coerceIn(0, candidates.lastIndex)]
+        if (candidateIdx == 0) {
+            // Wake up 70mai / Novatek / DDPAI live-view CGI endpoint before opening RTSP!
+            runCatching { DashcamHubClient.probeAndHandshake(context, config) }
+        }
+        val url = effectiveCandidates[candidateIdx.coerceIn(0, effectiveCandidates.lastIndex)]
         status = DashcamFeedStatus.CONNECTING
-        statusDetail = "جاري الاتصال (${candidateIdx + 1}/${candidates.size}) • ${preset.name}…"
+        statusDetail = "جاري الاتصال (${candidateIdx + 1}/${effectiveCandidates.size}) • ${preset.name}…"
         onStatusChanged(status, statusDetail)
 
-        val wifiSf = DashcamNetworkBinder.wifiSocketFactoryOrDefault(context)
+        val wifiSf = DashcamHubClient.activeSocketFactory(context)
         val item = MediaItem.fromUri(url)
         runCatching {
             player.stop()
@@ -600,339 +609,18 @@ private fun resolveCameraSelector(
  * Supports 70mai A810, 70mai A800S/A500S/A510/M300/Omni, DDPAI, Viofo, AZDOME, BlackVue, Yi,
  * Custom RTSP/HTTP URLs, and Phone/USB CameraX.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashcamSetupSheetContent(
     current: DashcamConfig,
     onApply: (DashcamConfig) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onToast: (String) -> Unit = {}
 ) {
-    val context = LocalContext.current
-    var source by remember(current) { mutableStateOf(current.source) }
-    var viewStyle by remember(current) { mutableStateOf(current.viewStyle) }
-    var modelId by remember(current) { mutableStateOf(current.modelId) }
-    var customUrl by remember(current) { mutableStateOf(current.customUrl) }
-    var aiVision by remember(current) { mutableStateOf(current.aiVisionEnabled) }
-    var preferTcp by remember(current) { mutableStateOf(current.preferTcp) }
-    var showMiniPip by remember(current) { mutableStateOf(current.showMiniPipIn3d) }
-    var preferUsb by remember(current) { mutableStateOf(current.preferExternalUsbCamera) }
-
-    val selectedPreset = remember(modelId) { DashcamCatalog.presetById(modelId) }
-    val customUrlValid = customUrl.isBlank() || DashcamCatalog.validateStreamUrl(customUrl) != null
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .testTag("dashcam_setup_sheet"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.Videocam, contentDescription = "الداش كام", tint = SayAccent)
-                Column {
-                    Text("ربط الداش كام مع مود تيسلا", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
-                    Text("واقع معزز AR + رصد السيارات 3D بدون إنترنت", color = Color(0xFF94A3B8), fontSize = 11.5.sp)
-                }
-            }
-        }
-
-        // 1. Source Mode Selector
-        Text("مصدر الرؤية", color = Color(0xFFCBD5E1), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            DashcamSourceMode.entries.forEach { mode ->
-                val selected = source == mode
-                Surface(
-                    onClick = { source = mode },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) SayBlue.copy(alpha = 0.28f) else Color(0xFF131D2E),
-                    border = BorderStroke(if (selected) 1.6.dp else 1.dp, if (selected) SayBlue else Color(0xFF334155)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 56.dp)
-                        .testTag("dashcam_source_${mode.id}")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = when (mode) {
-                                DashcamSourceMode.VIRTUAL_ONLY -> Icons.Filled.DirectionsCar
-                                DashcamSourceMode.WIFI_DASHCAM -> Icons.Filled.Wifi
-                                DashcamSourceMode.DEVICE_CAMERA -> Icons.Filled.CameraAlt
-                            },
-                            contentDescription = mode.label,
-                            tint = if (selected) Color(0xFF7DD3FC) else Color(0xFF94A3B8),
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = mode.label,
-                            color = Color.White,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Black,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-
-        // 2. Display Mode (AR Overlay vs Tesla 3D + Vision) when camera active
-        if (source != DashcamSourceMode.VIRTUAL_ONLY) {
-            Text("طريقة العرض داخل مود تيسلا", color = Color(0xFFCBD5E1), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DashcamViewStyle.entries.forEach { style ->
-                    val selected = viewStyle == style
-                    Surface(
-                        onClick = { viewStyle = style },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) Color(0xFF0E3A53) else Color(0xFF131D2E),
-                        border = BorderStroke(if (selected) 1.6.dp else 1.dp, if (selected) Color(0xFF38BDF8) else Color(0xFF334155)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("dashcam_style_${style.id}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
-                            Text(
-                                text = style.label,
-                                color = if (selected) Color.White else Color(0xFFCBD5E1),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Multi-Model Dashcam Picker (when Wi-Fi Dashcam is selected)
-        if (source == DashcamSourceMode.WIFI_DASHCAM) {
-            Text("اختر موديل الداش كام (يدعم عدة موديلات)", color = Color(0xFFCBD5E1), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                DashcamCatalog.presets.forEach { preset ->
-                    val selected = modelId == preset.id
-                    Surface(
-                        onClick = {
-                            modelId = preset.id
-                            preferTcp = preset.preferTcp
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) SayAccent.copy(alpha = 0.22f) else Color(0xFF131D2E),
-                        border = BorderStroke(if (selected) 1.6.dp else 1.dp, if (selected) SayAccent else Color(0xFF334155)),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("dashcam_preset_${preset.id}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            if (selected) {
-                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SayAccent, modifier = Modifier.size(15.dp))
-                            }
-                            Text(
-                                text = preset.name,
-                                color = Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Helpful model connection hint card
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xFF0E1A2B),
-                border = BorderStroke(1.dp, Color(0xFF283A56)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "${selectedPreset.name} • الشبكة: ${selectedPreset.ssidHint}",
-                        color = Color(0xFF7DD3FC),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    if (selectedPreset.notesAr.isNotBlank()) {
-                        Text(selectedPreset.notesAr, color = Color(0xFFCBD5E1), fontSize = 11.5.sp)
-                    }
-                    Text(
-                        text = "الرابط الافتراضي: ${selectedPreset.candidateUrls.firstOrNull().orEmpty()}",
-                        color = Color(0xFF94A3B8),
-                        fontSize = 10.5.sp
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { DashcamCatalog.openWifiSettings(context) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Filled.Wifi, contentDescription = "إعدادات الواي فاي", modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("إعدادات الواي فاي", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                        if (DashcamCatalog.isAppInstalled(context, selectedPreset.companionPackage)) {
-                            OutlinedButton(
-                                onClick = { DashcamCatalog.launchCompanionApp(context, selectedPreset.companionPackage) },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(selectedPreset.companionAppName ?: "التطبيق", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = customUrl,
-                onValueChange = { customUrl = it },
-                label = { Text("رابط بث مخصص (اختياري — RTSP / HTTP محلي)") },
-                placeholder = { Text(selectedPreset.candidateUrls.firstOrNull() ?: "rtsp://192.168.0.1/live") },
-                singleLine = true,
-                isError = !customUrlValid,
-                supportingText = if (!customUrlValid) {
-                    { Text("أدخل رابط rtsp:// أو http:// لشبكة الداش كام المحلية فقط", color = SayRed) }
-                } else null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("dashcam_custom_url_input")
-            )
-        }
-
-        // 4. Smart Vision & Transport Toggles
-        if (source != DashcamSourceMode.VIRTUAL_ONLY) {
-            DashcamSwitchRow(
-                title = "رصد السيارات بالذكاء الاصطناعي (بدون إنترنت)",
-                subtitle = "يكتشف السيارات أمامك ويرسمها في الواقع المعزز أو كمجسمات 3D",
-                checked = aiVision,
-                onCheckedChange = { aiVision = it }
-            )
-            if (viewStyle == DashcamViewStyle.TESLA_3D_VISION) {
-                DashcamSwitchRow(
-                    title = "نافذة مصغرة للبث المباشر داخل وضع 3D",
-                    subtitle = "يعرض زاوية مصغرة للطريق الحقيقي فوق طريق تيسلا 3D",
-                    checked = showMiniPip,
-                    onCheckedChange = { showMiniPip = it }
-                )
-            }
-            if (source == DashcamSourceMode.WIFI_DASHCAM) {
-                DashcamSwitchRow(
-                    title = "بروتوكول TCP المستقر (موصى به لـ 70mai)",
-                    subtitle = "يمنع تقطع الصورة على شبكات الواي فاي المحلية للداش كام",
-                    checked = preferTcp,
-                    onCheckedChange = { preferTcp = it }
-                )
-            }
-            if (source == DashcamSourceMode.DEVICE_CAMERA) {
-                DashcamSwitchRow(
-                    title = "تفضيل كاميرا USB خارجية (لشاشات الأندرويد)",
-                    subtitle = "يستخدم كاميرا USB بيانات إن وُجدت، وإلا الكاميرا الخلفية",
-                    checked = preferUsb,
-                    onCheckedChange = { preferUsb = it }
-                )
-            }
-        }
-
-        // 5. Save & Apply Actions
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp, bottom = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedButton(
-                onClick = onClose,
-                modifier = Modifier
-                    .weight(0.4f)
-                    .heightIn(min = 48.dp)
-            ) {
-                Text("إلغاء", fontWeight = FontWeight.Bold)
-            }
-            Button(
-                enabled = customUrlValid,
-                onClick = {
-                    onApply(
-                        DashcamConfig(
-                            source = source,
-                            viewStyle = viewStyle,
-                            modelId = modelId,
-                            customUrl = customUrl.trim(),
-                            aiVisionEnabled = aiVision,
-                            preferTcp = preferTcp,
-                            showMiniPipIn3d = showMiniPip,
-                            preferExternalUsbCamera = preferUsb
-                        )
-                    )
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = SayBlue),
-                modifier = Modifier
-                    .weight(0.6f)
-                    .heightIn(min = 48.dp)
-                    .testTag("dashcam_save_apply_btn")
-            ) {
-                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("حفظ وتشغيل", fontWeight = FontWeight.Black)
-            }
-        }
-    }
+    DashcamHubSheetContent(
+        current = current,
+        onApply = onApply,
+        onClose = onClose,
+        onToast = onToast
+    )
 }
 
-@Composable
-private fun DashcamSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF131D2E),
-        border = BorderStroke(1.dp, Color(0xFF283A56)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text(subtitle, color = Color(0xFF94A3B8), fontSize = 10.5.sp)
-            }
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = SayBlue
-                )
-            )
-        }
-    }
-}

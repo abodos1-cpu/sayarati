@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.Keys
@@ -342,9 +343,11 @@ class SayaratiUiSmokeRobolectricTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("dashcam_setup_sheet").assertIsDisplayed()
-        composeRule.onNodeWithTag("dashcam_preset_70mai_a810").assertIsDisplayed()
-        composeRule.onNodeWithTag("dashcam_preset_ddpai").assertIsDisplayed()
-        composeRule.onNodeWithTag("dashcam_preset_viofo").assertIsDisplayed()
+        composeRule.onNodeWithTag("dashcam_direct_wifi_connect_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("dashcam_tab_gallery").assertIsDisplayed()
+        composeRule.onNodeWithTag("dashcam_preset_70mai_a810").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("dashcam_preset_ddpai").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("dashcam_preset_viofo").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -436,7 +439,44 @@ class SayaratiUiSmokeRobolectricTest {
         composeRule.onNodeWithTag("layout_preview_btn_carplay_pro").assertIsDisplayed()
         composeRule.onNodeWithTag("layout_apply_btn_carplay_pro").assertIsDisplayed()
     }
+
+    @Test
+    fun teslaFsdFullScreenCockpitAndDashcamHubComposeCleanly() {
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.setContent {
+                SayaratiTheme {
+                    com.example.sayarati.ui.components.TeslaDrivingCockpitPanel(
+                        speedState = SpeedUiState(speed = 65, limit = 80),
+                        nav = NavUiState(),
+                        myLat = 24.7136,
+                        myLng = 46.6753,
+                        headingDeg = 90.0,
+                        isNight = false,
+                        isSunset = false,
+                        isBraking = false,
+                        roadHazards = emptyList(),
+                        convoyMembers = emptyList(),
+                        myUid = "u1",
+                        carLabel = "هافال H9",
+                        onExitTeslaMode = {},
+                        isFullScreen = true
+                    )
+                }
+            }
+            composeRule.mainClock.advanceTimeBy(160L)
+            composeRule.onNodeWithTag("tesla_3d_cockpit_panel").assertIsDisplayed()
+            composeRule.onNodeWithTag("tesla_map_pill_btn").assertIsDisplayed()
+            composeRule.onNodeWithTag("tesla_frosted_trip_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("tesla_translucent_taskbar").assertIsDisplayed()
+            composeRule.onNodeWithTag("tesla_demo_turn_btn").assertIsDisplayed()
+            composeRule.onNodeWithTag("tesla_dashcam_btn").assertIsDisplayed()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
+        }
+    }
 }
+
 
 
 
