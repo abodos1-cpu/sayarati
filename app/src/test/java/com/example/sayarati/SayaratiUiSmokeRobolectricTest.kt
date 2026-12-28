@@ -2,6 +2,8 @@ package com.example.sayarati
 
 import android.app.Application
 import android.content.Intent
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -424,20 +426,51 @@ class SayaratiUiSmokeRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("live_layout_comparison_bar").assertIsDisplayed()
         composeRule.onNodeWithTag("pro_layout_carplay").assertIsDisplayed()
-        composeRule.onNodeWithTag("carplay_zoom_in_btn").assertIsDisplayed()
-        composeRule.onNodeWithTag("carplay_zoom_out_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("carplay_layers_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("carplay_edit_hud_btn").assertIsDisplayed()
 
         composeRule.runOnIdle { activeStyle.value = com.example.sayarati.model.UiLayoutStyle.MBUX_SPLIT }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("pro_layout_mbux").assertIsDisplayed()
-        composeRule.onNodeWithTag("mbux_zoom_in_btn").assertIsDisplayed()
-        composeRule.onNodeWithTag("mbux_zoom_out_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("mbux_telemetry_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("mbux_edit_hud_btn").assertIsDisplayed()
 
         composeRule.runOnIdle { activeStyle.value = com.example.sayarati.model.UiLayoutStyle.MINIMAL_CLEAN }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("pro_layout_minimal").assertIsDisplayed()
-        composeRule.onNodeWithTag("minimal_zoom_in_btn").assertIsDisplayed()
-        composeRule.onNodeWithTag("minimal_zoom_out_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("minimal_top_bar").assertIsDisplayed()
+        composeRule.onNodeWithTag("minimal_bottom_dock").assertIsDisplayed()
+    }
+
+    @Test
+    fun unifiedCoreControlRailComposesAllSixCoreActions() {
+        composeRule.setContent {
+            SayaratiTheme {
+                com.example.sayarati.ui.components.UnifiedCoreControlRail(
+                    is3d = true,
+                    followIcon = androidx.compose.material.icons.Icons.Filled.MyLocation,
+                    followActive = true,
+                    followLabel = "تحديد موقعي",
+                    findCarActive = false,
+                    hazardExpanded = false,
+                    onZoomIn = {},
+                    onZoomOut = {},
+                    onToggle3d = {},
+                    onLocateMe = {},
+                    onFindCar = {},
+                    onToggleHazard = {},
+                    onInstantHazardDrop = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("unified_core_control_rail").assertIsDisplayed()
+        composeRule.onNodeWithTag("zoom_in_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("zoom_out_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("tilt_3d_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("side_follow_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("side_find_car_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("quick_hazard_btn").assertIsDisplayed()
     }
 
     @Test

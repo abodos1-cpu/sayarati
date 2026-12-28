@@ -340,8 +340,8 @@ object MapStyleEngine {
         val satJson = JSONObject(
             rasterStyle(
                 "google_hybrid",
-                "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}",
-                "Google Satellite Hybrid",
+                "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+                "Google Satellite Offline",
                 17
             )
         ).apply {
@@ -432,13 +432,9 @@ object MapStyleEngine {
             val isDesertFlagship = t.id in setOf("sahara", "rahal", "kashta")
             val styled = applyPalette(raw, t.p, borders = "borders" in opts || isDesertFlagship, wadi = t.wadi, peaks = t.peaks)
             if (t.relief || "relief" in opts) addRelief(styled)
-            if ("contours" in opts || isDesertFlagship || t.id == "topo") {
-                val op = when {
-                    "contours" in opts -> 0.52
-                    t.id == "topo" -> 0.45
-                    t.id == "rahal" -> 0.22
-                    else -> 0.30
-                }
+            // Only load OpenTopoMap raster contours when explicitly requested by user (never auto-overlay on city streets!)
+            if ("contours" in opts || t.id == "topo") {
+                val op = if ("contours" in opts) 0.45 else 0.32
                 addContours(styled, opacity = op)
             }
             if ("rain" in opts) addRainRadar(styled)
@@ -500,22 +496,49 @@ object MapStyleEngine {
     }
 
     private fun tuneSymbol(l: JSONObject, layout: JSONObject, id: String) {
-        if (hasAny(id, listOf("poi"))) {
-            val cap = when {
-                hasAny(id, listOf("transit", "r1")) -> 11.5
-                hasAny(id, listOf("r7")) -> 12.5
-                else -> 13.0
+        val isRoadLabel = hasAny(id, listOf("highway-name", "road-name", "road_name", "street", "motorway", "trunk", "primary", "secondary", "tertiary", "path")) ||
+            layout.optString("symbol-placement") == "line" ||
+            layout.optString("symbol-placement") == "line-center"
+
+        // Always keep Arabic script connected (zero letter spacing) and 100% right-side-up at any heading/tilt!
+        layout.put("text-keep-upright", true)
+        layout.put("text-letter-spacing", 0.0)
+        layout.put("text-font", JSONArray().put("Noto Sans Bold").put("Noto Sans Regular"))
+
+        if (isRoadLabel) {
+            val cap = if (hasAny(id, listOf("major", "motorway", "trunk", "primary"))) 10.5 else 12.5
+            val mz = l.optDouble("minzoom", Double.NaN)
+            if (mz.isNaN() || mz > cap) l.put("minzoom", cap)
+            layout.put("symbol-placement", "line")
+            layout.put("text-rotation-alignment", "map")
+            layout.put("text-pitch-alignment", "viewport")
+            layout.put("text-max-angle", 35)
+            layout.put("symbol-spacing", 280)
+            layout.put("text-padding", 4)
+            layout.put("text-size", JSONArray("""["interpolate",["linear"],["zoom"],11,10.0,14,12.2,17,14.5,19,16.5]"""))
+        } else {
+            // Point symbols (POIs, shops, cafes, mosques, neighborhoods, cities, peaks) ALWAYS face the driver upright!
+            layout.put("text-rotation-alignment", "viewport")
+            layout.put("text-pitch-alignment", "viewport")
+            if (layout.has("icon-image")) {
+                layout.put("icon-rotation-alignment", "viewport")
+                layout.put("icon-pitch-alignment", "viewport")
             }
-            val mz = l.optDouble("minzoom", Double.NaN)
-            if (mz.isNaN() || mz > cap) l.put("minzoom", cap)
-            layout.put("text-size", JSONArray("""["interpolate",["linear"],["zoom"],11,9.5,14,12.0,17,14.5,19,16.5]"""))
-            layout.put("icon-size", JSONArray("""["interpolate",["linear"],["zoom"],11,0.6,14,0.9,17,1.1,19,1.3]"""))
-            layout.put("text-optional", true)
-        } else if (hasAny(id, listOf("highway-name", "road-name", "road_name", "street"))) {
-            val cap = if (hasAny(id, listOf("major", "motorway", "trunk", "primary"))) 11.0 else 13.0
-            val mz = l.optDouble("minzoom", Double.NaN)
-            if (mz.isNaN() || mz > cap) l.put("minzoom", cap)
-            layout.put("text-size", JSONArray("""["interpolate",["linear"],["zoom"],11,9.0,14,11.5,17,14.0,19,16.0]"""))
+            layout.put("text-padding", 5)
+            layout.put("text-max-width", 9)
+
+            if (hasAny(id, listOf("poi"))) {
+                val cap = when {
+                    hasAny(id, listOf("transit", "r1")) -> 11.5
+                    hasAny(id, listOf("r7")) -> 12.5
+                    else -> 13.0
+                }
+                val mz = l.optDouble("minzoom", Double.NaN)
+                if (mz.isNaN() || mz > cap) l.put("minzoom", cap)
+                layout.put("text-size", JSONArray("""["interpolate",["linear"],["zoom"],11,10.0,14,12.2,17,14.2,19,16.0]"""))
+                layout.put("icon-size", JSONArray("""["interpolate",["linear"],["zoom"],11,0.65,14,0.95,17,1.15,19,1.3]"""))
+                layout.put("text-optional", true)
+            }
         }
     }
 
@@ -534,8 +557,10 @@ object MapStyleEngine {
             put("id", "say-hillshade")
             put("type", "hillshade")
             put("source", "say-dem")
+            // Cap street-level zoom so Mali/Adreno car head-unit GPUs never produce pink/cyan DEM artifacts at zoom 16-19
+            put("maxzoom", 14.5)
             put("paint", JSONObject().apply {
-                put("hillshade-exaggeration", 0.65)
+                put("hillshade-exaggeration", 0.55)
                 put("hillshade-shadow-color", "#5A4A32")
                 put("hillshade-highlight-color", "#FFFFFF")
                 put("hillshade-accent-color", "#8A7A5A")
@@ -555,7 +580,8 @@ object MapStyleEngine {
             if (past.length() == 0) return@runCatching cachedRadarPath
             val path = past.getJSONObject(past.length() - 1).optString("path")
             if (path.isNotBlank()) {
-                val url = "$host$path/256/{z}/{x}/{y}/2/1_1.png"
+                // Scheme 1 (Original clean blue-green) avoids RainViewer scheme 2's jarring neon pink/magenta smudges
+                val url = "$host$path/256/{z}/{x}/{y}/1/1_1.png"
                 cachedRadarPath = url
                 cachedRadarAt = now
                 url
@@ -570,7 +596,7 @@ object MapStyleEngine {
             put("type", "raster")
             put("tiles", JSONArray().put(tileUrl))
             put("tileSize", 256)
-            put("maxzoom", 12)
+            put("maxzoom", 10)
             put("attribution", "RainViewer Live Radar")
         })
         val layers = style.optJSONArray("layers") ?: return@runCatching
@@ -578,18 +604,26 @@ object MapStyleEngine {
             put("id", "say-rain-layer")
             put("type", "raster")
             put("source", "say-rain")
-            put("paint", JSONObject().put("raster-opacity", 0.62))
+            put("maxzoom", 14.0)
+            // Fade smoothly out before street navigation zooms so coarse radar pixels never smear across city roads
+            put(
+                "paint",
+                JSONObject().put(
+                    "raster-opacity",
+                    JSONArray("""["interpolate",["linear"],["zoom"],5,0.58,11,0.45,13.5,0.0]""")
+                )
+            )
         }
         insertLayerBefore(style, layers, radar) { it == "symbol" }
     }
 
-    private fun addContours(style: JSONObject, opacity: Double = 0.55) = runCatching {
+    private fun addContours(style: JSONObject, opacity: Double = 0.45) = runCatching {
         val sources = style.optJSONObject("sources") ?: return@runCatching
         sources.put("say-topo", JSONObject().apply {
             put("type", "raster")
             put("tiles", JSONArray().put("https://tile.opentopomap.org/{z}/{x}/{y}.png"))
             put("tileSize", 256)
-            put("maxzoom", 17)
+            put("maxzoom", 15)
             put("attribution", "© OpenStreetMap contributors, SRTM | OpenTopoMap (CC-BY-SA)")
         })
         val layers = style.optJSONArray("layers") ?: return@runCatching
@@ -597,7 +631,15 @@ object MapStyleEngine {
             put("id", "say-contours")
             put("type", "raster")
             put("source", "say-topo")
-            put("paint", JSONObject().put("raster-opacity", opacity))
+            put("maxzoom", 15.0)
+            // Fade out before city street level so OpenTopoMap roads/landuse never ghost over Liberty vector roads
+            put(
+                "paint",
+                JSONObject().put(
+                    "raster-opacity",
+                    JSONArray("""["interpolate",["linear"],["zoom"],8,$opacity,13.5,$opacity,14.8,0.0]""")
+                )
+            )
         }
         insertLayerBefore(style, layers, contour) { it == "symbol" }
     }
@@ -690,6 +732,9 @@ object MapStyleEngine {
                         hasAny(id, listOf("park", "grass", "scrub", "farm", "garden", "pitch", "wetland")) ->
                             paint.put("fill-color", p.grass)
                         hasAny(id, listOf("sand", "desert", "beach")) -> paint.put("fill-color", p.sand)
+                        // Normalize Liberty pink/magenta hospital, retail, commercial & landuse fills to subtle palette tones
+                        hasAny(id, listOf("hospital", "school", "university", "college", "commercial", "retail", "industrial", "residential", "cemetery", "stadium", "landuse", "landcover", "aeroway")) ->
+                            paint.put("fill-color", if (isDarkPalette) "#162030" else p.land)
                     }
                     "line" -> {
                         tuneRoad(l, paint, id)
@@ -714,19 +759,20 @@ object MapStyleEngine {
                                 paint.put("line-color", p.road)
                         }
                     }
-                    "symbol" -> if (layout.has("text-field")) {
-                        if (!layout.has("text-font")) {
-                            layout.put("text-font", JSONArray().put("Noto Sans Regular"))
+                    "symbol" -> {
+                        if (layout.has("text-field")) {
+                            paint.put("text-color", p.label)
+                            paint.put("text-halo-color", p.halo)
+                            paint.put("text-halo-width", 2.6)
+                            paint.put("text-halo-blur", 0.35)
+                            if (!hasAny(id, listOf("housenumber", "shield", "ref"))) {
+                                val nameExpr = JSONArray("""["coalesce",["get","name:ar"],["get","name_ar"],["get","name"],["get","name:latin"],["get","name:en"]]""")
+                                layout.put("text-field", nameExpr)
+                            }
                         }
-                        paint.put("text-color", p.label)
-                        paint.put("text-halo-color", p.halo)
-                        paint.put("text-halo-width", 3)
-                        paint.put("text-halo-blur", 0.4)
-                        if (!hasAny(id, listOf("housenumber", "shield", "ref"))) {
-                            val nameExpr = JSONArray("""["coalesce",["get","name:ar"],["get","name"]]""")
-                            layout.put("text-field", nameExpr)
+                        if (layout.has("text-field") || layout.has("icon-image")) {
+                            tuneSymbol(l, layout, id)
                         }
-                        tuneSymbol(l, layout, id)
                     }
                 }
                 l.put("paint", paint)
@@ -788,7 +834,17 @@ object MapStyleEngine {
         }.toString()
     }
 
-    private fun withLabels(styleJson: String, poiOnly: Boolean = false): String {
+    /**
+     * Overlays 100% upright, connected Arabic vector street names, highway lines, and shop/POI labels
+     * onto any satellite or clean nolabels raster base map — eliminating upside-down baked raster text
+     * when driving South or tilting in 3D, and enabling instant Smart Tap on every visible shop/street.
+     */
+    private fun withLabels(
+        styleJson: String,
+        poiOnly: Boolean = false,
+        isDarkBase: Boolean = true,
+        includeRoads: Boolean = true
+    ): String {
         return runCatching {
             val lib = loadLibertyRaw() ?: return styleJson
             val st = JSONObject(styleJson)
@@ -798,6 +854,11 @@ object MapStyleEngine {
             if (!st.has("glyphs") && lib.has("glyphs")) st.put("glyphs", lib.get("glyphs"))
             val layers = st.optJSONArray("layers") ?: JSONArray()
             val libLayers = lib.optJSONArray("layers") ?: return styleJson
+
+            val textColor = if (isDarkBase) "#FFFFFF" else "#0F172A"
+            val haloColor = if (isDarkBase) "#0B1220" else "#FFFFFF"
+            val haloWidth = if (isDarkBase) 2.2 else 2.4
+
             for (i in 0 until libLayers.length()) {
                 val l = JSONObject(libLayers.getJSONObject(i).toString())
                 val id = l.optString("id").lowercase(Locale.US)
@@ -809,23 +870,29 @@ object MapStyleEngine {
                     if (poiOnly && !hasAny(id, listOf("poi"))) continue
                     if (!layout.has("text-field") && !layout.has("icon-image")) continue
                     if (layout.has("text-field")) {
-                        if (!layout.has("text-font")) {
-                            layout.put("text-font", JSONArray().put("Noto Sans Regular"))
-                        }
-                        layout.put("text-field", JSONArray("""["coalesce",["get","name:ar"],["get","name"]]"""))
-                        paint.put("text-color", "#FFFFFF")
-                        paint.put("text-halo-color", "#101820")
-                        paint.put("text-halo-width", 1.8)
-                        paint.put("text-halo-blur", 0.3)
+                        layout.put(
+                            "text-field",
+                            JSONArray("""["coalesce",["get","name:ar"],["get","name_ar"],["get","name"],["get","name:latin"],["get","name:en"]]""")
+                        )
+                        paint.put("text-color", textColor)
+                        paint.put("text-halo-color", haloColor)
+                        paint.put("text-halo-width", haloWidth)
+                        paint.put("text-halo-blur", 0.35)
                     }
                     tuneSymbol(l, layout, id)
-                } else if (type == "line" && !poiOnly) {
+                } else if (type == "line" && !poiOnly && includeRoads) {
                     if (!hasAny(id, listOf("road_", "bridge_"))) continue
                     if (hasAny(id, listOf("casing", "rail", "aeroway", "ferry", "cablecar", "boundary", "tunnel", "path", "pedestrian"))) continue
+                    val isMajor = hasAny(id, listOf("motorway", "trunk", "primary"))
+                    val isTrack = hasAny(id, listOf("track"))
                     val newPaint = JSONObject().apply {
-                        put("line-color", if (hasAny(id, listOf("track"))) "#FBBF24" else "#FFFFFF")
-                        put("line-opacity", 0.5)
-                        put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],8,0.5,12,1.2,16,3.0,19,6.0]"""))
+                        put("line-color", when {
+                            isTrack -> "#FBBF24"
+                            isMajor -> "#FDE68A"
+                            else -> "#FFFFFF"
+                        })
+                        put("line-opacity", if (isMajor) 0.52 else 0.34)
+                        put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],8,0.6,12,1.4,16,3.2,19,5.5]"""))
                     }
                     tuneRoad(l, newPaint, id)
                     l.put("id", "say-${l.optString("id")}")
@@ -842,6 +909,41 @@ object MapStyleEngine {
             st.put("layers", layers)
             st.toString()
         }.getOrDefault(styleJson)
+    }
+
+    /** Crisp Google-Maps-inspired Arabic Vector Street Style: real 3D buildings, 100% upright Arabic street & shop names at any heading. */
+    private fun buildCrispArabicStreetStyle(nightDim: Boolean): String {
+        val raw = loadLibertyRaw() ?: return BASE_URL
+        val palette = if (nightDim) {
+            Palette(
+                land = "#131C2B",
+                water = "#0B3954",
+                wood = "#163322",
+                grass = "#1A3A28",
+                sand = "#252B25",
+                building = "#1E2B3D",
+                road = "#334155",
+                roadMajor = "#F59E0B",
+                casing = "#0F172A",
+                label = "#F8FAFC",
+                halo = "#0B1220"
+            )
+        } else {
+            Palette(
+                land = "#F5F4F0",
+                water = "#93C5FD",
+                wood = "#B7DFB9",
+                grass = "#CBE8C8",
+                sand = "#EFE6D5",
+                building = "#E5E2DC",
+                road = "#FFFFFF",
+                roadMajor = "#F5B041",
+                casing = "#CBD5E1",
+                label = "#0F172A",
+                halo = "#FFFFFF"
+            )
+        }
+        return applyPalette(raw, palette, borders = false, wadi = "#38BDF8", peaks = true).toString()
     }
 
     private fun sentinelLayer(): String {
@@ -872,35 +974,35 @@ object MapStyleEngine {
             } else custom.url
         }
 
+        // Pure vector base maps (100% upright Arabic labels + 3D buildings + instant Smart Tap)
+        if (id == "google_road") {
+            return buildCrispArabicStreetStyle(nightDim)
+        }
+        if (id == "google_terrain") {
+            return buildThemeStyle("topo", setOf("relief", "contours"))
+        }
+
         val raw = when (id) {
+            // Pure satellite imagery (lyrs=s) WITHOUT upside-down baked text — native upright Arabic vector labels added below!
             "google_hybrid" -> rasterStyle(
                 "google_hybrid",
-                "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}",
-                "Google Satellite Hybrid", 20, nightDim
+                "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+                "Google Satellite + Arabic Vector Labels", 20, nightDim
             )
             "google_sat" -> rasterStyle(
                 "google_sat",
                 "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
                 "Google Satellite", 20, nightDim
             )
-            "google_road" -> rasterStyle(
-                "google_road",
-                "https://mt1.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}",
-                "Google Arabic Streets", 20, nightDim
-            )
-            "google_terrain" -> rasterStyle(
-                "google_terrain",
-                "https://mt1.google.com/vt/lyrs=p&hl=ar&x={x}&y={y}&z={z}",
-                "Google Terrain", 17, nightDim
-            )
+            // Carto nolabels + native upright Arabic vector labels so text never flips upside down when driving South!
             "carto_voyager" -> rasterStyle(
                 "carto_voyager",
-                "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+                "https://basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}@2x.png",
                 "© OpenStreetMap, © CARTO", 19, nightDim
             )
             "carto_dark" -> rasterStyle(
                 "carto_dark",
-                "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+                "https://basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png",
                 "© OpenStreetMap, © CARTO Dark", 19, nightDim = false
             )
             "clarity" -> rasterStyle(
@@ -942,7 +1044,7 @@ object MapStyleEngine {
             "hybrid" -> if (Keys.isSet(Keys.mapTiler)) {
                 "https://api.maptiler.com/maps/hybrid/style.json?key=${Keys.mapTiler}"
             } else {
-                rasterStyle("google_hybrid", "https://mt1.google.com/vt/lyrs=y&hl=ar&x={x}&y={y}&z={z}", "Satellite Hybrid", 20, nightDim)
+                rasterStyle("google_hybrid", "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", "Satellite Hybrid", 20, nightDim)
             }
             "sentinel" -> if (Keys.isSet(Keys.sentinel) && SAFE_SENTINEL_ID_REGEX.matches(Keys.sentinel.trim())) {
                 val sid = Keys.sentinel.trim()
@@ -964,12 +1066,18 @@ object MapStyleEngine {
             )
         }
 
-        // Maps that already include crisp native labels (or pure satellite) return instantly with zero extra work
-        if (!labels || id in setOf("opentopo", "google_hybrid", "google_road", "google_terrain", "google_sat", "carto_voyager", "carto_dark")) return raw
-        if (raw.trimStart().startsWith("{")) return withLabels(raw)
+        // Pure satellite (google_sat) stays clean without labels; all other raster maps get unified 100% upright Arabic vector labels!
+        if (!labels || id in setOf("google_sat", "opentopo")) return raw
+        val isLightRaster = id == "carto_voyager"
+        val drawRoadOverlay = id !in setOf("carto_voyager", "carto_dark")
+        if (raw.trimStart().startsWith("{")) {
+            return withLabels(raw, poiOnly = false, isDarkBase = !isLightRaster, includeRoads = drawRoadOverlay)
+        }
         if (raw.startsWith("http") && (id == "hybrid" || id == "maptiler")) {
             val body = httpGetString(raw)
-            if (!body.isNullOrBlank()) return withLabels(body, poiOnly = id == "hybrid")
+            if (!body.isNullOrBlank()) {
+                return withLabels(body, poiOnly = id == "hybrid", isDarkBase = true, includeRoads = id != "hybrid")
+            }
         }
         return raw
     }

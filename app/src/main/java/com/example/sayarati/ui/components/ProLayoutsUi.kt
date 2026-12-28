@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.HorizontalDivider
@@ -99,7 +100,9 @@ data class ProLayoutState(
     val advisorListening: Boolean,
     val previewBannerOffsetTop: Dp = 0.dp,
     val isVirtualPreviewSimulated: Boolean = false,
-    val hudIdleHidden: Boolean = false
+    val hudIdleHidden: Boolean = false,
+    val hideTopBarForNav: Boolean = false,
+    val hideBottomDock: Boolean = false
 )
 
 data class ProLayoutCallbacks(
@@ -120,7 +123,8 @@ data class ProLayoutCallbacks(
     val onOpenLayers: () -> Unit,
     val onToggleRecordTrail: () -> Unit,
     val onOpenMoreTools: () -> Unit,
-    val onOpenLayoutStudio: () -> Unit
+    val onOpenLayoutStudio: () -> Unit,
+    val onEditHudLayout: () -> Unit = {}
 )
 
 /**
@@ -148,7 +152,8 @@ fun CarPlayProLayoutOverlay(
         modifier = modifier.fillMaxSize()
     ) {
     Box(modifier = Modifier.fillMaxSize().testTag("pro_layout_carplay")) {
-        // 1. Top-Center Sleek Translucent Status & Speed Pill
+        // 1. Top-Center Sleek Translucent Status & Speed Pill (steps aside when NavBanner is active so zero collision!)
+        if (!state.hideTopBarForNav) {
         Surface(
             shape = RoundedCornerShape(999.dp),
             color = hc.surface,
@@ -243,21 +248,10 @@ fun CarPlayProLayoutOverlay(
                 }
             }
         }
+        }
 
-        // 2. Far-Left Large Zoom Capsule (+ / − / 3D) — ideal for non-touch car screen!
-        ProZoomCapsule(
-            is3d = state.is3dMode,
-            onZoomIn = cb.onZoomIn,
-            onZoomOut = cb.onZoomOut,
-            onToggle3d = cb.onToggle3d,
-            zoomInTag = "carplay_zoom_in_btn",
-            zoomOutTag = "carplay_zoom_out_btn",
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = if (state.isLandscapeCar) 108.dp else 12.dp)
-        )
-
-        // 3. Bottom-Center Floating Search / Next-Turn Pill (stays clear of bottom dock in portrait)
+        // 2. Bottom-Center Floating Search / Next-Turn Pill (steps aside cleanly when Identify/Hazard/Preview card is open!)
+        if (!state.hideBottomDock) {
         Surface(
             onClick = cb.onOpenSearch,
             shape = RoundedCornerShape(999.dp),
@@ -304,8 +298,9 @@ fun CarPlayProLayoutOverlay(
                 )
             }
         }
+        }
 
-        // 4. Translucent Midnight Obsidian CarPlay Dock (Anchored at Start/Right in RTL Car Landscape so physical-left OEM launcher never covers it!)
+        // 3. Translucent Midnight Obsidian CarPlay Dock (Unified core bar handles +, -, 3D, Locate, Car & Hazard so dock has zero duplication!)
         if (state.isLandscapeCar) {
             Surface(
                 shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
@@ -328,12 +323,12 @@ fun CarPlayProLayoutOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     CarPlayDockTile(
-                        icon = Icons.Filled.MyLocation,
-                        label = "موقعي",
+                        icon = Icons.Filled.Layers,
+                        label = "الطبقات",
                         accent = SayBlue,
-                        selected = !state.followCarActive,
-                        onClick = cb.onLocateMe,
-                        tag = "carplay_locate_btn"
+                        selected = false,
+                        onClick = cb.onOpenLayers,
+                        tag = "carplay_layers_btn"
                     )
                     CarPlayDockTile(
                         icon = Icons.Filled.AutoAwesome,
@@ -343,14 +338,6 @@ fun CarPlayProLayoutOverlay(
                         isGlowingOrb = true,
                         onClick = cb.onVoiceAdvisor,
                         tag = "carplay_ai_btn"
-                    )
-                    CarPlayDockTile(
-                        icon = Icons.Filled.DirectionsCar,
-                        label = "سيارتي",
-                        accent = Color(0xFF38BDF8),
-                        selected = state.followCarActive,
-                        onClick = cb.onFindCar,
-                        tag = "carplay_find_car_btn"
                     )
                     CarPlayDockTile(
                         icon = Icons.Filled.Videocam,
@@ -371,9 +358,17 @@ fun CarPlayProLayoutOverlay(
                         },
                         tag = "carplay_env_btn"
                     )
+                    CarPlayDockTile(
+                        icon = Icons.Filled.Tune,
+                        label = "تعديل",
+                        accent = Color(0xFF38BDF8),
+                        selected = false,
+                        onClick = cb.onEditHudLayout,
+                        tag = "carplay_edit_hud_btn"
+                    )
                 }
             }
-        } else {
+        } else if (!state.hideBottomDock) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = obsidianBg,
@@ -393,12 +388,12 @@ fun CarPlayProLayoutOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CarPlayDockTile(
-                        icon = Icons.Filled.MyLocation,
-                        label = "موقعي",
+                        icon = Icons.Filled.Layers,
+                        label = "الطبقات",
                         accent = SayBlue,
-                        selected = !state.followCarActive,
-                        onClick = cb.onLocateMe,
-                        tag = "carplay_locate_btn"
+                        selected = false,
+                        onClick = cb.onOpenLayers,
+                        tag = "carplay_layers_btn"
                     )
                     CarPlayDockTile(
                         icon = Icons.Filled.AutoAwesome,
@@ -408,14 +403,6 @@ fun CarPlayProLayoutOverlay(
                         isGlowingOrb = true,
                         onClick = cb.onVoiceAdvisor,
                         tag = "carplay_ai_btn"
-                    )
-                    CarPlayDockTile(
-                        icon = Icons.Filled.DirectionsCar,
-                        label = "سيارتي",
-                        accent = Color(0xFF38BDF8),
-                        selected = state.followCarActive,
-                        onClick = cb.onFindCar,
-                        tag = "carplay_find_car_btn"
                     )
                     CarPlayDockTile(
                         icon = Icons.Filled.Videocam,
@@ -435,6 +422,14 @@ fun CarPlayProLayoutOverlay(
                             cb.onToggleEnvMode(next)
                         },
                         tag = "carplay_env_btn"
+                    )
+                    CarPlayDockTile(
+                        icon = Icons.Filled.Tune,
+                        label = "تعديل",
+                        accent = Color(0xFF38BDF8),
+                        selected = false,
+                        onClick = cb.onEditHudLayout,
+                        tag = "carplay_edit_hud_btn"
                     )
                 }
             }
@@ -534,7 +529,8 @@ fun MbuxSplitProLayoutOverlay(
         modifier = modifier.fillMaxSize()
     ) {
     Box(modifier = Modifier.fillMaxSize().testTag("pro_layout_mbux")) {
-        // 1. Top City/Desert Switcher + More Tools — centered clear of any physical-left Android car launcher dock!
+        // 1. Top City/Desert Switcher + Edit HUD + More Tools (hides cleanly when NavBanner is active!)
+        if (!state.hideTopBarForNav) {
         Row(
             modifier = Modifier
                 .align(if (state.isLandscapeCar) Alignment.TopCenter else Alignment.TopEnd)
@@ -552,6 +548,19 @@ fun MbuxSplitProLayoutOverlay(
                 onSelect = cb.onToggleEnvMode
             )
             Surface(
+                onClick = cb.onEditHudLayout,
+                shape = CircleShape,
+                color = Color(0xAD0B1220),
+                border = BorderStroke(1.dp, Color(0x9938BDF8)),
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("mbux_edit_hud_btn")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Tune, contentDescription = "تعديل الأيقونات", tint = Color(0xFF38BDF8), modifier = Modifier.size(19.dp))
+                }
+            }
+            Surface(
                 onClick = cb.onOpenMoreTools,
                 shape = CircleShape,
                 color = Color(0xAD0B1220),
@@ -565,41 +574,9 @@ fun MbuxSplitProLayoutOverlay(
                 }
             }
         }
-
-        // 2. Slim Translucent Control Rail (+, −, Locate, Find Car)
-        // In Car Landscape, docked cleanly beside the right cockpit panel so a physical-left Android launcher bar NEVER covers it!
-        val controlRailContent: @Composable () -> Unit = {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = Color(0xAD0B1220),
-                border = BorderStroke(1.dp, Color(0x99334155)),
-                shadowElevation = 3.dp
-            ) {
-                Column(
-                    modifier = Modifier.padding(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    ProFocusRailBtn(Icons.Filled.Add, "تكبير", false, cb.onZoomIn, "mbux_zoom_in_btn")
-                    ProFocusRailBtn(Icons.Filled.Remove, "تصغير", false, cb.onZoomOut, "mbux_zoom_out_btn")
-                    HorizontalDivider(modifier = Modifier.width(28.dp), color = Color(0x88334155))
-                    ProFocusRailBtn(Icons.Filled.MyLocation, "موقعي", !state.followCarActive, cb.onLocateMe, "mbux_locate_btn")
-                    ProFocusRailBtn(Icons.Filled.DirectionsCar, "وين سيارتي", state.followCarActive, cb.onFindCar, "mbux_find_car_btn")
-                }
-            }
         }
 
-        if (!state.isLandscapeCar) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 72.dp + state.previewBannerOffsetTop, end = 12.dp)
-            ) {
-                controlRailContent()
-            }
-        }
-
-        // 3. Translucent Carbon-Glass Telemetry Cockpit Panel (Right side in RTL Car Landscape, Bottom on Phone Portrait)
+        // 2. Translucent Carbon-Glass Telemetry Cockpit Panel (Unified editable core bar sits cleanly on screen edge!)
         val panelMod = if (state.isLandscapeCar) {
             Modifier
                 .fillMaxHeight()
@@ -852,20 +829,18 @@ fun MbuxSplitProLayoutOverlay(
         }
 
         if (state.isLandscapeCar) {
-            Row(
+            Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxHeight()
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(start = 10.dp, top = 10.dp + state.previewBannerOffsetTop, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                contentAlignment = Alignment.CenterStart
             ) {
                 telemetryPanel(panelMod)
-                controlRailContent()
             }
-        } else {
+        } else if (!state.hideBottomDock) {
             telemetryPanel(panelMod)
         }
     }
@@ -894,7 +869,8 @@ fun MinimalCleanProLayoutOverlay(
         modifier = modifier.fillMaxSize()
     ) {
     Box(modifier = Modifier.fillMaxSize().testTag("pro_layout_minimal")) {
-        // 1. Single Unified Top Floating Search + Voice + City/Desert + Car Link Bar
+        // 1. Single Unified Top Floating Search + Voice + City/Desert + Car Link Bar (steps aside cleanly when NavBanner is active!)
+        if (!state.hideTopBarForNav) {
         Surface(
             shape = RoundedCornerShape(999.dp),
             color = hc.surface,
@@ -1004,31 +980,10 @@ fun MinimalCleanProLayoutOverlay(
                 }
             }
         }
-
-        // 2. Single Slim Frosted Side Rail (+, −, Locate, Find Car)
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = hc.surface,
-            border = BorderStroke(1.dp, hc.border),
-            shadowElevation = 7.dp,
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 12.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                ProFocusRailBtn(Icons.Filled.Add, "تكبير", false, cb.onZoomIn, "minimal_zoom_in_btn", lightAware = true)
-                ProFocusRailBtn(Icons.Filled.Remove, "تصغير", false, cb.onZoomOut, "minimal_zoom_out_btn", lightAware = true)
-                HorizontalDivider(modifier = Modifier.width(28.dp), color = hc.border)
-                ProFocusRailBtn(Icons.Filled.MyLocation, "موقعي", !state.followCarActive, cb.onLocateMe, "minimal_locate_btn", lightAware = true)
-                ProFocusRailBtn(Icons.Filled.DirectionsCar, "وين سيارتي", state.followCarActive, cb.onFindCar, "minimal_find_car_btn", lightAware = true)
-            }
         }
 
-        // 3. Single Floating Bottom Capsule Dock (4 clean actions + expandable extra tools row)
+        // 2. Single Floating Bottom Capsule Dock (steps aside cleanly when IdentifyBubbleCard / Preview / Hazard bar is open!)
+        if (!state.hideBottomDock) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1056,6 +1011,7 @@ fun MinimalCleanProLayoutOverlay(
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        MinimalToolChip(Icons.Filled.Tune, "تعديل الأيقونات", Color(0xFF38BDF8), cb.onEditHudLayout)
                         MinimalToolChip(Icons.Filled.DarkMode, if (state.nightRoadDimmer) "إلغاء التعتيم" else "تعتيم ليلي", Color(0xFFFBBF24), cb.onToggleNightDimmer)
                         MinimalToolChip(Icons.Filled.Videocam, "الداش كام", SayBlue, cb.onOpenDashcamSetup)
                         MinimalToolChip(Icons.Filled.Style, "الواجهات", SayAccent, cb.onOpenLayoutStudio)
@@ -1093,6 +1049,7 @@ fun MinimalCleanProLayoutOverlay(
                     MinimalDockItem(Icons.Filled.Apps, "الأدوات", hc.textPrimary, { toolsOpen = !toolsOpen }, "minimal_tools_btn")
                 }
             }
+        }
         }
     }
     }

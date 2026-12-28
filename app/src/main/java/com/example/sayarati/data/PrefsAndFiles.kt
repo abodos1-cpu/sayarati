@@ -820,15 +820,15 @@ object AppPrefs {
     // ---- Free-Move & Resizable HUD Layout & Custom Pinned Shortcuts (Car & Phone Independently) ----
     fun defaultHudLayout(phone: Boolean): HudLayoutState = HudLayoutState(
         widgets = mapOf(
-            "coords" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.068f else 0.052f, scale = 1.0f),
-            "top_bar" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.145f else 0.135f, scale = 1.0f),
-            "bottom_bar" to HudAnchor(xFrac = 0.50f, yFrac = 0.93f, scale = 1.0f),
-            "compass" to HudAnchor(xFrac = 0.11f, yFrac = if (phone) 0.22f else 0.21f, scale = 1.0f),
-            "zoom_controls" to HudAnchor(xFrac = 0.90f, yFrac = 0.49f, scale = 1.0f),
-            "side_controls" to HudAnchor(xFrac = 0.10f, yFrac = if (phone) 0.50f else 0.49f, scale = 1.0f),
-            "speed" to HudAnchor(xFrac = 0.15f, yFrac = 0.76f, scale = 1.0f),
-            "hazard_btn" to HudAnchor(xFrac = 0.90f, yFrac = if (phone) 0.74f else 0.72f, scale = 1.0f),
-            "ai_advisor" to HudAnchor(xFrac = 0.89f, yFrac = if (phone) 0.26f else 0.25f, scale = 1.0f)
+            "top_header" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.085f else 0.075f, scale = 1.0f),
+            "coords" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.175f else 0.17f, scale = 1.0f),
+            "top_bar" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.125f else 0.115f, scale = 1.0f),
+            "bottom_bar" to HudAnchor(xFrac = 0.50f, yFrac = if (phone) 0.895f else 0.885f, scale = 1.0f),
+            "compass" to HudAnchor(xFrac = if (phone) 0.11f else 0.24f, yFrac = if (phone) 0.20f else 0.20f, scale = 1.0f),
+            "core_controls" to HudAnchor(xFrac = if (phone) 0.095f else 0.925f, yFrac = if (phone) 0.49f else 0.52f, scale = 1.0f),
+            "side_controls" to HudAnchor(xFrac = if (phone) 0.905f else 0.82f, yFrac = if (phone) 0.54f else 0.56f, scale = 1.0f),
+            "speed" to HudAnchor(xFrac = if (phone) 0.14f else 0.18f, yFrac = if (phone) 0.77f else 0.78f, scale = 1.0f),
+            "ai_advisor" to HudAnchor(xFrac = if (phone) 0.905f else 0.82f, yFrac = if (phone) 0.27f else 0.23f, scale = 1.0f)
         ),
         shortcuts = emptyList()
     )
@@ -837,17 +837,19 @@ object AppPrefs {
         if (phone) _hudLayoutPhone else _hudLayoutCar
 
     private fun hudPrefKey(phone: Boolean): String =
-        if (phone) "hud_layout_phone_v3" else "hud_layout_car_v3"
+        if (phone) "hud_layout_phone_v4" else "hud_layout_car_v4"
 
     private fun hudLegacyPrefKey(phone: Boolean): String =
-        if (phone) "hud_layout_phone_v2" else "hud_layout_car_v2"
+        if (phone) "hud_layout_phone_v3" else "hud_layout_car_v3"
 
     private fun loadHudLayout(phone: Boolean): HudLayoutState {
         val defaults = defaultHudLayout(phone)
         val raw = safeGetString(hudPrefKey(phone), null)
         if (raw == null) {
-            // Migrate any user-pinned shortcuts from v2 cleanly while applying new top-center coords defaults
-            val legacyRaw = safeGetString(hudLegacyPrefKey(phone), null) ?: return defaults
+            // Migrate any user-pinned shortcuts cleanly from v3/v2 while applying fresh non-overlapping v4 widget positions
+            val legacyRaw = safeGetString(hudLegacyPrefKey(phone), null)
+                ?: safeGetString(if (phone) "hud_layout_phone_v2" else "hud_layout_car_v2", null)
+                ?: return defaults
             return runCatching {
                 val root = JSONObject(legacyRaw)
                 val sList = mutableListOf<CustomShortcutPin>()

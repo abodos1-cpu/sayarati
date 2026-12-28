@@ -1014,12 +1014,31 @@ class SayaratiViewModel(
     private fun applyCarFix(lat: Double, lng: Double, src: Pt) {
         val moving = src.spd >= 3
         val navState = _nav.value
-        val (displayLat, displayLng) = if (navState.active && navState.route != null && navState.route.pts.size >= 2) {
-            GpsStabilizer.snapToActiveRoute(lat, lng, src.hdg, navState.route.pts)
-        } else {
-            lat to lng
+        var displayLat = lat
+        var displayLng = lng
+        var displayHdg = src.hdg
+        if (navState.active && navState.route != null && navState.route.pts.size >= 2) {
+            val snapped = GpsStabilizer.snapToActiveRouteDetailed(
+                lat = lat,
+                lng = lng,
+                headingDeg = src.hdg,
+                routePts = navState.route.pts,
+                accuracyM = src.acc,
+                hintIdx = navIdx
+            )
+            displayLat = snapped.lat
+            displayLng = snapped.lng
+            if (snapped.snapped && snapped.segBearingDeg >= 0) displayHdg = snapped.segBearingDeg
+        } else if (src.spd >= 18) {
+            // Free-driving gentle highway centerline lock (prevents parallel service road drift)
+            val roadSnap = SpeedLookup.matchCached(lat, lng, headingDeg = src.hdg.takeIf { it >= 0 }?.toDouble(), speedKmh = src.spd)
+            if (roadSnap != null && roadSnap.snappedLat != null && roadSnap.snappedLng != null && roadSnap.snappedDistM <= 18.0) {
+                val blend = if (roadSnap.snappedDistM <= 11.0) 0.72 else 0.50
+                displayLat = lat + (roadSnap.snappedLat - lat) * blend
+                displayLng = lng + (roadSnap.snappedLng - lng) * blend
+            }
         }
-        mapController.updateCar(displayLat, displayLng, "#2563EB", hdg = src.hdg, moving = moving)
+        mapController.updateCar(displayLat, displayLng, "#2563EB", hdg = displayHdg, moving = moving)
         if (!initialCenteredOnUser) {
             initialCenteredOnUser = true
             mapController.goTo(displayLat, displayLng, 15.0)
@@ -1027,14 +1046,14 @@ class SayaratiViewModel(
         }
         if (navState.active) updateNavProgress(displayLat, displayLng, src.acc)
         checkOffTrailReturnAlert(displayLat, displayLng)
-        checkRoadHazardProximity(displayLat, displayLng, src.spd, if (src.hdg >= 0) src.hdg else mapController.heading.roundToInt())
+        checkRoadHazardProximity(displayLat, displayLng, src.spd, if (displayHdg >= 0) displayHdg else mapController.heading.roundToInt())
         trackContinuousDriving(src.spd)
-        maybePublishConvoyFix(displayLat, displayLng, src.spd, src.hdg)
+        maybePublishConvoyFix(displayLat, displayLng, src.spd, displayHdg)
         mapController.followUpdate(
             mode = _followMode.value,
             lat = displayLat,
             lng = displayLng,
-            heading = if (src.hdg >= 0) src.hdg.toDouble() else mapController.heading,
+            heading = if (displayHdg >= 0) displayHdg.toDouble() else mapController.heading,
             speed = src.spd,
             toNext = if (navState.active) navState.toNext else null,
             navActive = navState.active
@@ -1821,28 +1840,46 @@ class SayaratiViewModel(
             lastPhoneSpeedKmh = fix.speedKmh
 
             val navState = _nav.value
-            val (displayLat, displayLng) = if (navState.active && navState.route != null && navState.route.pts.size >= 2) {
-                GpsStabilizer.snapToActiveRoute(fix.lat, fix.lng, fix.headingDeg, navState.route.pts)
-            } else {
-                fix.lat to fix.lng
+            var displayLat = fix.lat
+            var displayLng = fix.lng
+            var displayHdg = fix.headingDeg
+            if (navState.active && navState.route != null && navState.route.pts.size >= 2) {
+                val snapped = GpsStabilizer.snapToActiveRouteDetailed(
+                    lat = fix.lat,
+                    lng = fix.lng,
+                    headingDeg = fix.headingDeg,
+                    routePts = navState.route.pts,
+                    accuracyM = fix.accuracyM,
+                    hintIdx = navIdx
+                )
+                displayLat = snapped.lat
+                displayLng = snapped.lng
+                if (snapped.snapped && snapped.segBearingDeg >= 0) displayHdg = snapped.segBearingDeg
+            } else if (fix.speedKmh >= 18) {
+                val roadSnap = SpeedLookup.matchCached(fix.lat, fix.lng, headingDeg = fix.headingDeg.takeIf { it >= 0 }?.toDouble(), speedKmh = fix.speedKmh)
+                if (roadSnap != null && roadSnap.snappedLat != null && roadSnap.snappedLng != null && roadSnap.snappedDistM <= 18.0) {
+                    val blend = if (roadSnap.snappedDistM <= 11.0) 0.72 else 0.50
+                    displayLat = fix.lat + (roadSnap.snappedLat - fix.lat) * blend
+                    displayLng = fix.lng + (roadSnap.snappedLng - fix.lng) * blend
+                }
             }
 
-            val pt = Pt(displayLat, displayLng, fix.timestampMs, spd = fix.speedKmh, acc = fix.accuracyM, hdg = fix.headingDeg)
+            val pt = Pt(displayLat, displayLng, fix.timestampMs, spd = fix.speedKmh, acc = fix.accuracyM, hdg = displayHdg)
             _userPos.value = pt
-            pushPhoneMarkerToMap(displayLat, displayLng, fix.headingDeg)
+            pushPhoneMarkerToMap(displayLat, displayLng, displayHdg)
 
             if (!initialCenteredOnUser && !_followCarActive.value) {
                 initialCenteredOnUser = true
                 mapController.goTo(displayLat, displayLng, 15.5)
             }
             if (fromLiveStream) {
-                updateSpeed(displayLat, displayLng, fix.speedKmh, fix.headingDeg)
+                updateSpeed(displayLat, displayLng, fix.speedKmh, displayHdg)
                 if (navState.active) {
                     updateNavProgress(displayLat, displayLng, fix.accuracyM)
                 }
                 checkOffTrailReturnAlert(displayLat, displayLng)
-                checkRoadHazardProximity(displayLat, displayLng, fix.speedKmh, fix.headingDeg)
-                maybePublishConvoyFix(displayLat, displayLng, fix.speedKmh, fix.headingDeg)
+                checkRoadHazardProximity(displayLat, displayLng, fix.speedKmh, displayHdg)
+                maybePublishConvoyFix(displayLat, displayLng, fix.speedKmh, displayHdg)
                 if (AppPrefs.mode.value == AppMode.PHONE && !_followCarActive.value) {
                     val followHdg = when {
                         fix.headingDeg >= 0 && fix.speedKmh >= 4 -> fix.headingDeg.toDouble()
@@ -1919,7 +1956,7 @@ class SayaratiViewModel(
                 }
                 val l = makeListener()
                 phoneSelfListeners.add(l)
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 450L, 0f, l, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 350L, 0f, l, Looper.getMainLooper())
             }
             if (!rawOnly && hasFused && Build.VERSION.SDK_INT >= 31) {
                 val l = makeListener()
@@ -4119,18 +4156,29 @@ class SayaratiViewModel(
         val arrived = remaining < 40.0
         if (arrived && !st.arrived) VoiceEngine.say("وصلت إلى وجهتك بحمد الله", urgent = true)
         if (nextStep != null && !arrived) {
-            for (th in listOf(2000, 1000, 500, 200, 60)) {
-                if (toNext <= th && toNext > th * 0.45) {
-                    val key = "${nextStep.vi}_$th"
-                    if (spokenKeys.add(key)) {
-                        val phrase = if (th == 60) {
-                            nextStep.text
-                        } else {
-                            "بعد ${VoiceEngine.formatArabicDistance(th.toDouble())}، ${nextStep.text}"
+            // Suppress annoying redundant voice prompts when continuing straight on the same highway
+            // (e.g. "استمر للأمام إلى طريق الدائري" while already driving straight on it!).
+            val isBenignStraight = nextStep.icon == "straight" &&
+                !nextStep.text.contains("انعطف") &&
+                !nextStep.text.contains("دوار") &&
+                !nextStep.text.contains("مخرج") &&
+                !nextStep.text.contains("الالتفاف") &&
+                !nextStep.text.contains("ادخل")
+            if (!isBenignStraight) {
+                val thresholds = if (nextStep.icon == "arrive") listOf(500, 200, 60) else listOf(1000, 500, 200, 60)
+                for (th in thresholds) {
+                    if (toNext <= th && toNext > th * 0.45) {
+                        val key = "${nextStep.vi}_$th"
+                        if (spokenKeys.add(key)) {
+                            val phrase = if (th == 60) {
+                                nextStep.text
+                            } else {
+                                "بعد ${VoiceEngine.formatArabicDistance(th.toDouble())}، ${nextStep.text}"
+                            }
+                            VoiceEngine.say(phrase, urgent = th <= 200)
                         }
-                        VoiceEngine.say(phrase, urgent = th <= 200)
+                        break
                     }
-                    break
                 }
             }
         }
@@ -4269,8 +4317,16 @@ class SayaratiViewModel(
         val fallbackHdg = if (AppPrefs.mode.value == AppMode.PHONE) mapController.userHeading else mapController.heading
         val headingDeg = if (hdg >= 0) hdg.toDouble() else fallbackHdg.takeIf { it >= 0.0 }
 
+        val activeRouteRoad = _nav.value.takeIf { it.active }?.next?.roadName?.takeIf { it.isNotBlank() }
+
         // 1. Instant 0ms local road-corridor match on every GPS tick (even at red lights / slow traffic!)
-        val localMatch = SpeedLookup.matchCached(lat, lng, headingDeg = headingDeg, speedKmh = kmh)
+        val localMatch = SpeedLookup.matchCached(
+            lat,
+            lng,
+            headingDeg = headingDeg,
+            speedKmh = kmh,
+            activeRouteRoadName = activeRouteRoad
+        )
         if (localMatch != null) {
             speedCams = localMatch.cameras
             if (localMatch.limit != null) {
@@ -4299,7 +4355,13 @@ class SayaratiViewModel(
             lastSpeedLng = lng
             if (headingDeg != null) lastSpeedHdg = headingDeg
             viewModelScope.launch {
-                val res = SpeedLookup.query(lat, lng, headingDeg = headingDeg, speedKmh = kmh) ?: return@launch
+                val res = SpeedLookup.query(
+                    lat,
+                    lng,
+                    headingDeg = headingDeg,
+                    speedKmh = kmh,
+                    activeRouteRoadName = activeRouteRoad
+                ) ?: return@launch
                 speedCams = res.cameras
                 if (res.limit != null) {
                     offRoadSpeedTicks = 0

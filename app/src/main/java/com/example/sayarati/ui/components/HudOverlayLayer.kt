@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -79,6 +82,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -136,11 +140,13 @@ object HudShortcutCatalog {
     fun byId(id: String): HudShortcutSpec? = all.firstOrNull { it.id == id }
 
     fun displayNameForKey(slotKey: String): String = when (slotKey) {
-        "top_bar" -> "البار العلوي"
-        "bottom_bar" -> "البار السفلي"
+        "top_header" -> "الشريط العلوي (المدينة/البر)"
+        "top_bar" -> "شريط الملاحة العلوي"
+        "bottom_bar" -> "الشريط السفلي"
         "compass" -> "البوصلة"
+        "core_controls" -> "شريط التحكم الأساسي (+ − 3D موقعي سيارتي تحذير)"
         "zoom_controls" -> "أزرار الزوم و 3D"
-        "side_controls" -> "أزرار التحكم"
+        "side_controls" -> "الطبقات والأدوات"
         "coords" -> "إحداثيات الموقع"
         "speed" -> "عداد السرعة"
         "hazard_btn" -> "زر التحذير السريع"
@@ -204,6 +210,11 @@ fun DraggableHudSlot(
     val safeScale = if (scale.isFinite()) scale.coerceIn(0.55f, 1.65f) else 1.0f
 
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val safeTopPx = WindowInsets.statusBars.getTop(density).toFloat() + with(density) { 4.dp.toPx() }
+    val safeBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat() + with(density) { 4.dp.toPx() }
+    val safeEdgePx = with(density) { 4.dp.toPx() }
+
     var slotSize by remember { mutableStateOf(IntSize.Zero) }
     var isDragging by remember { mutableStateOf(false) }
     var isResizing by remember { mutableStateOf(false) }
@@ -220,10 +231,10 @@ fun DraggableHudSlot(
     val visualHalfW = (unscaledW * activeScale) / 2f
     val visualHalfH = (unscaledH * activeScale) / 2f
 
-    val minCx = visualHalfW.coerceAtMost(containerWidthPx / 2f)
-    val maxCx = (containerWidthPx - visualHalfW).coerceAtLeast(minCx)
-    val minCy = visualHalfH.coerceAtMost(containerHeightPx / 2f)
-    val maxCy = (containerHeightPx - visualHalfH).coerceAtLeast(minCy)
+    val minCx = (safeEdgePx + visualHalfW).coerceAtMost(containerWidthPx / 2f)
+    val maxCx = (containerWidthPx - safeEdgePx - visualHalfW).coerceAtLeast(minCx)
+    val minCy = (safeTopPx + visualHalfH).coerceAtMost(containerHeightPx / 2f)
+    val maxCy = (containerHeightPx - safeBottomPx - visualHalfH).coerceAtLeast(minCy)
 
     val clampedCx = rawCenterX.coerceIn(minCx, maxCx)
     val clampedCy = rawCenterY.coerceIn(minCy, maxCy)
@@ -234,6 +245,9 @@ fun DraggableHudSlot(
     // Always read freshest values inside pointerInput without restarting gesture coroutines!
     val curW by rememberUpdatedState(containerWidthPx)
     val curH by rememberUpdatedState(containerHeightPx)
+    val curSafeTop by rememberUpdatedState(safeTopPx)
+    val curSafeBottom by rememberUpdatedState(safeBottomPx)
+    val curSafeEdge by rememberUpdatedState(safeEdgePx)
     val curSize by rememberUpdatedState(slotSize)
     val curScale by rememberUpdatedState(activeScale)
     val curClampedCx by rememberUpdatedState(clampedCx)
@@ -340,10 +354,10 @@ fun DraggableHudSlot(
                                             isDragging = true
                                             val vHalfW = (curSize.width * s) / 2f
                                             val vHalfH = (curSize.height * s) / 2f
-                                            val loX = vHalfW.coerceAtMost(curW / 2f)
-                                            val hiX = (curW - vHalfW).coerceAtLeast(loX)
-                                            val loY = vHalfH.coerceAtMost(curH / 2f)
-                                            val hiY = (curH - vHalfH).coerceAtLeast(loY)
+                                            val loX = (curSafeEdge + vHalfW).coerceAtMost(curW / 2f)
+                                            val hiX = (curW - curSafeEdge - vHalfW).coerceAtLeast(loX)
+                                            val loY = (curSafeTop + vHalfH).coerceAtMost(curH / 2f)
+                                            val hiY = (curH - curSafeBottom - vHalfH).coerceAtLeast(loY)
                                             dragCenterX = (curClampedCx + dx).coerceIn(loX, hiX)
                                             dragCenterY = (curClampedCy + dy).coerceIn(loY, hiY)
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -354,10 +368,10 @@ fun DraggableHudSlot(
                                         change.consume()
                                         val vHalfW = (curSize.width * s) / 2f
                                         val vHalfH = (curSize.height * s) / 2f
-                                        val loX = vHalfW.coerceAtMost(curW / 2f)
-                                        val hiX = (curW - vHalfW).coerceAtLeast(loX)
-                                        val loY = vHalfH.coerceAtMost(curH / 2f)
-                                        val hiY = (curH - vHalfH).coerceAtLeast(loY)
+                                        val loX = (curSafeEdge + vHalfW).coerceAtMost(curW / 2f)
+                                        val hiX = (curW - curSafeEdge - vHalfW).coerceAtLeast(loX)
+                                        val loY = (curSafeTop + vHalfH).coerceAtMost(curH / 2f)
+                                        val hiY = (curH - curSafeBottom - vHalfH).coerceAtLeast(loY)
                                         dragCenterX = (dragCenterX + delta.x * s).coerceIn(loX, hiX)
                                         dragCenterY = (dragCenterY + delta.y * s).coerceIn(loY, hiY)
                                     }
@@ -395,10 +409,10 @@ fun DraggableHudSlot(
                                 val s = curScale
                                 val vHalfW = (curSize.width * s) / 2f
                                 val vHalfH = (curSize.height * s) / 2f
-                                val loX = vHalfW.coerceAtMost(curW / 2f)
-                                val hiX = (curW - vHalfW).coerceAtLeast(loX)
-                                val loY = vHalfH.coerceAtMost(curH / 2f)
-                                val hiY = (curH - vHalfH).coerceAtLeast(loY)
+                                val loX = (curSafeEdge + vHalfW).coerceAtMost(curW / 2f)
+                                val hiX = (curW - curSafeEdge - vHalfW).coerceAtLeast(loX)
+                                val loY = (curSafeTop + vHalfH).coerceAtMost(curH / 2f)
+                                val hiY = (curH - curSafeBottom - vHalfH).coerceAtLeast(loY)
                                 dragCenterX = (dragCenterX + dragAmount.x * s).coerceIn(loX, hiX)
                                 dragCenterY = (dragCenterY + dragAmount.y * s).coerceIn(loY, hiY)
                             },

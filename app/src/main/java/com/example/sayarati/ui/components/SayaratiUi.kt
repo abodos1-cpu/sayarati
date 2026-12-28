@@ -6,7 +6,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Info
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.TurnSlightLeft
 import androidx.compose.material.icons.filled.TurnSlightRight
 import androidx.compose.material.icons.filled.UTurnLeft
 import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -689,6 +693,220 @@ fun ZoomButtons(
 }
 
 /**
+ * Unified, always-attached 6-action Core Control Cluster present across ALL app layouts
+ * (Classic, CarPlay Pro, MBUX Split, Minimal Clean) and freely movable & resizable:
+ *  1. '+' Zoom In
+ *  2. '−' Zoom Out
+ *  3. '2D / 3D' Camera Tilt Toggle
+ *  4. 'تحديد موقعي' Locate Me / Follow Mode
+ *  5. 'تحديد سيارتي' Find My Car
+ *  6. 'التحذير' Quick Road Hazard Report (tap = open hazard picker, long-press = instant drop)
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun UnifiedCoreControlRail(
+    is3d: Boolean,
+    followIcon: ImageVector,
+    followActive: Boolean,
+    followLabel: String,
+    findCarActive: Boolean,
+    hazardExpanded: Boolean,
+    compact: Boolean = false,
+    editMode: Boolean = false,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+    onToggle3d: () -> Unit,
+    onLocateMe: () -> Unit,
+    onFindCar: () -> Unit,
+    onToggleHazard: () -> Unit,
+    onInstantHazardDrop: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hc = rememberHudColors()
+    val btnSize = if (compact) 48.dp else 50.dp
+    val iconSize = if (compact) 21.dp else 23.dp
+    val amberAccent = Color(0xFFF59E0B)
+
+    var zoomInFocused by remember { mutableStateOf(false) }
+    var zoomOutFocused by remember { mutableStateOf(false) }
+    var tiltFocused by remember { mutableStateOf(false) }
+    var locateFocused by remember { mutableStateOf(false) }
+    var carFocused by remember { mutableStateOf(false) }
+    var hazardFocused by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = hc.surface,
+        border = BorderStroke(1.2.dp, hc.border),
+        shadowElevation = 4.dp,
+        modifier = modifier.testTag("unified_core_control_rail")
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // 1. Zoom In (+)
+            Surface(
+                onClick = { if (!editMode) onZoomIn() },
+                shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+                color = if (zoomInFocused) SayAccent.copy(alpha = 0.22f) else Color.Transparent,
+                border = if (zoomInFocused) BorderStroke(2.dp, SayAccent) else null,
+                modifier = Modifier
+                    .size(btnSize)
+                    .onFocusChanged { zoomInFocused = it.isFocused }
+                    .testTag("zoom_in_btn")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = "تكبير الخريطة",
+                        tint = if (zoomInFocused) SayAccent else hc.iconTint,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
+            }
+            HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
+
+            // 2. Zoom Out (−)
+            Surface(
+                onClick = { if (!editMode) onZoomOut() },
+                shape = RoundedCornerShape(0.dp),
+                color = if (zoomOutFocused) SayAccent.copy(alpha = 0.22f) else Color.Transparent,
+                border = if (zoomOutFocused) BorderStroke(2.dp, SayAccent) else null,
+                modifier = Modifier
+                    .size(btnSize)
+                    .onFocusChanged { zoomOutFocused = it.isFocused }
+                    .testTag("zoom_out_btn")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.Remove,
+                        contentDescription = "تصغير الخريطة",
+                        tint = if (zoomOutFocused) SayAccent else hc.iconTint,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
+            }
+            HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
+
+            // 3. 2D / 3D Mode Toggle
+            Surface(
+                onClick = { if (!editMode) onToggle3d() },
+                shape = RoundedCornerShape(10.dp),
+                color = when {
+                    is3d -> SayBlue
+                    tiltFocused -> SayAccent.copy(alpha = 0.22f)
+                    else -> Color.Transparent
+                },
+                border = if (tiltFocused) BorderStroke(2.dp, SayAccent) else null,
+                modifier = Modifier
+                    .size(btnSize)
+                    .onFocusChanged { tiltFocused = it.isFocused }
+                    .testTag("tilt_3d_btn")
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        Icons.Filled.ViewInAr,
+                        contentDescription = if (is3d) "العودة لوضع 2D" else "تفعيل وضع 3D",
+                        tint = if (is3d) Color.White else hc.iconTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = if (is3d) "3D" else "2D",
+                        color = if (is3d) Color.White else hc.textPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
+            }
+            HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
+
+            // 4. Locate Me (تحديد موقعي)
+            Surface(
+                onClick = { if (!editMode) onLocateMe() },
+                shape = RoundedCornerShape(10.dp),
+                color = when {
+                    followActive -> SayBlue
+                    locateFocused -> SayAccent.copy(alpha = 0.22f)
+                    else -> Color.Transparent
+                },
+                border = if (locateFocused) BorderStroke(2.dp, SayAccent) else null,
+                modifier = Modifier
+                    .size(btnSize)
+                    .onFocusChanged { locateFocused = it.isFocused }
+                    .testTag("side_follow_btn")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        followIcon,
+                        contentDescription = followLabel,
+                        tint = if (followActive) Color.White else hc.iconTint,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
+            }
+            HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
+
+            // 5. Find My Car (تحديد سيارتي)
+            Surface(
+                onClick = { if (!editMode) onFindCar() },
+                shape = RoundedCornerShape(10.dp),
+                color = when {
+                    findCarActive -> SayBlue
+                    carFocused -> SayAccent.copy(alpha = 0.22f)
+                    else -> Color.Transparent
+                },
+                border = if (carFocused) BorderStroke(2.dp, SayAccent) else null,
+                modifier = Modifier
+                    .size(btnSize)
+                    .onFocusChanged { carFocused = it.isFocused }
+                    .testTag("side_find_car_btn")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Filled.DirectionsCar,
+                        contentDescription = "تحديد سيارتي",
+                        tint = if (findCarActive) Color.White else hc.iconTint,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
+            }
+            HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
+
+            // 6. Quick Hazard Report (التحذير)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(btnSize)
+                    .clip(RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp))
+                    .background(
+                        when {
+                            hazardExpanded -> amberAccent
+                            hazardFocused -> amberAccent.copy(alpha = 0.26f)
+                            else -> amberAccent.copy(alpha = if (hc.isDark) 0.16f else 0.12f)
+                        }
+                    )
+                    .onFocusChanged { hazardFocused = it.isFocused }
+                    .combinedClickable(
+                        enabled = !editMode,
+                        onClick = onToggleHazard,
+                        onLongClick = onInstantHazardDrop
+                    )
+                    .testTag("quick_hazard_btn")
+            ) {
+                Icon(
+                    Icons.Filled.Warning,
+                    contentDescription = "إرسال تحذير طريق",
+                    tint = if (hazardExpanded) Color(0xFF1F1300) else amberAccent,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
+        }
+    }
+}
+
+/**
  * 100% Transparent Top DDM Coordinates Display (e.g. `N24°45.214  E046°44.627`).
  * Automatically switches between crisp sapphire-navy with white halo on bright day maps
  * and crisp pure-white with dark shadow on night/satellite maps.
@@ -986,6 +1204,7 @@ fun IdentifyBubbleCard(
     onNavigate: () -> Unit,
     onSavePin: () -> Unit,
     onDetails: () -> Unit,
+    onSelectHit: ((IdentifyHit) -> Unit)? = null,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -1111,6 +1330,48 @@ fun IdentifyBubbleCard(
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = hc.textSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            if (hits.size > 1) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    hits.drop(1).take(4).forEach { extraHit ->
+                        Surface(
+                            onClick = { onSelectHit?.invoke(extraHit) ?: onDetails() },
+                            shape = RoundedCornerShape(12.dp),
+                            color = hc.chipBg,
+                            border = BorderStroke(1.dp, hc.border),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    extraHit.icon,
+                                    contentDescription = null,
+                                    tint = extraHit.color,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    extraHit.title,
+                                    color = hc.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

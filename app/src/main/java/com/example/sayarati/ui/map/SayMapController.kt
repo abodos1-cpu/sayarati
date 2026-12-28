@@ -342,10 +342,23 @@ class SayMapController {
     private fun emptyFc(): String = """{"type":"FeatureCollection","features":[]}"""
 
     private fun ensureBaseSourcesAndLayers(s: Style) {
+        // Find first base-map symbol layer so trail & route lines draw cleanly UNDER upright Arabic street/shop names
+        val firstLabelLayerId = s.layers.firstOrNull { layer ->
+            layer is SymbolLayer && !layer.id.startsWith("say-car") && !layer.id.startsWith("say-pin") &&
+                !layer.id.startsWith("say-dest") && !layer.id.startsWith("say-turn") && !layer.id.startsWith("say-convoy")
+        }?.id
+        fun addBelowLabels(layer: org.maplibre.android.style.layers.Layer) {
+            if (firstLabelLayerId != null && s.getLayer(firstLabelLayerId) != null) {
+                s.addLayerBelow(layer, firstLabelLayerId)
+            } else {
+                s.addLayer(layer)
+            }
+        }
+
         // 1. Trail line
         if (s.getSource("say-trail-src") == null) {
             s.addSource(GeoJsonSource("say-trail-src", emptyFc()))
-            s.addLayer(
+            addBelowLabels(
                 LineLayer("say-trail-layer", "say-trail-src").withProperties(
                     PropertyFactory.lineColor("#F97316"),
                     PropertyFactory.lineWidth(5f),
@@ -358,7 +371,7 @@ class SayMapController {
         // 2a. Alternative Navigation Routes (drawn underneath active route)
         if (s.getSource("say-alt-route-src") == null) {
             s.addSource(GeoJsonSource("say-alt-route-src", emptyFc()))
-            s.addLayer(
+            addBelowLabels(
                 LineLayer("say-alt-route-layer", "say-alt-route-src").withProperties(
                     PropertyFactory.lineColor("#64748B"),
                     PropertyFactory.lineWidth(5.5f),
@@ -371,7 +384,7 @@ class SayMapController {
         // 2b. Passed Navigation Route segment (shaded/dimmed behind the vehicle)
         if (s.getSource("say-route-passed-src") == null) {
             s.addSource(GeoJsonSource("say-route-passed-src", emptyFc()))
-            s.addLayer(
+            addBelowLabels(
                 LineLayer("say-route-passed-layer", "say-route-passed-src").withProperties(
                     PropertyFactory.lineColor("#94A3B8"),
                     PropertyFactory.lineWidth(6.5f),
@@ -381,10 +394,10 @@ class SayMapController {
                 )
             )
         }
-        // 2c. Primary Remaining Navigation Route line + high-contrast dark casing (pops cleanly over yellow highways)
+        // 2c. Primary Remaining Navigation Route line + high-contrast dark casing (drawn below street names so labels stay readable!)
         if (s.getSource("say-route-src") == null) {
             s.addSource(GeoJsonSource("say-route-src", emptyFc()))
-            s.addLayer(
+            addBelowLabels(
                 LineLayer("say-route-casing", "say-route-src").withProperties(
                     PropertyFactory.lineColor("#0F172A"),
                     PropertyFactory.lineWidth(14.5f),
@@ -393,7 +406,7 @@ class SayMapController {
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
             )
-            s.addLayer(
+            addBelowLabels(
                 LineLayer("say-route-layer", "say-route-src").withProperties(
                     PropertyFactory.lineColor("#2563EB"),
                     PropertyFactory.lineWidth(9.5f),
@@ -407,7 +420,7 @@ class SayMapController {
         // Free = Vivid Blue (#2563EB), Moderate = Yellow (#FACC15), Heavy = Red (#EF4444), Severe = Deep Red (#991B1B)
         if (s.getSource("say-route-traffic-src") == null) {
             s.addSource(GeoJsonSource("say-route-traffic-src", emptyFc()))
-            s.addLayer(
+            addBelowLabels(
                 LineLayer("say-route-traffic-layer", "say-route-traffic-src").withProperties(
                     PropertyFactory.lineColor(
                         Expression.match(
@@ -2299,7 +2312,10 @@ class SayMapController {
         val m = map ?: return emptyList()
         return runCatching {
             val pt = m.projection.toScreenLocation(LatLng(lat, lng))
-            val box = RectF(pt.x - 32f, pt.y - 32f, pt.x + 32f, pt.y + 32f)
+            // Density-aware touch hitbox (~48dp) so tapping any shop icon or Arabic label hits reliably on both phones & car screens
+            val density = android.content.res.Resources.getSystem().displayMetrics.density.coerceIn(1f, 4f)
+            val pad = (46f * density).coerceIn(56f, 150f)
+            val box = RectF(pt.x - pad, pt.y - pad, pt.x + pad, pt.y + pad)
             val feats = m.queryRenderedFeatures(box)
             if (feats.isEmpty()) return@runCatching emptyList()
 
@@ -2316,26 +2332,35 @@ class SayMapController {
                     ?: prop("name")
                     ?: prop("name:latin")
                     ?: prop("name_en")
+                    ?: prop("brand")
                     ?: prop("ref")
-                val cls = (prop("subclass") ?: prop("class") ?: prop("type") ?: prop("kind") ?: "").lowercase()
+                val cls = (prop("subclass") ?: prop("class") ?: prop("category") ?: prop("type") ?: prop("kind") ?: "").lowercase()
                 val ref = prop("ref")
 
                 // Skip unnamed generic background polygons
                 if (name == null && cls !in setOf(
                         "mosque", "fuel", "hospital", "school", "park", "water", "river",
-                        "building", "aerodrome", "airport", "parking", "motorway", "trunk", "primary"
+                        "aerodrome", "airport", "parking", "motorway", "trunk", "primary"
                     )
                 ) continue
 
                 val (label, icon, colorHex, rank) = when {
-                    cls in setOf("mosque", "place_of_worship") -> Quad("مسجد", Icons.Filled.Mosque, 0xFF0D9488L, 1)
-                    cls == "fuel" -> Quad("محطة وقود", Icons.Filled.LocalGasStation, 0xFFEA580CL, 1)
-                    cls in setOf("hospital", "clinic", "pharmacy", "doctors") -> Quad("مركز صحي / مستشفى", Icons.Filled.LocalHospital, 0xFFDC2626L, 1)
-                    cls in setOf("restaurant", "fast_food") -> Quad("مطعم", Icons.Filled.Restaurant, 0xFFD97706L, 1)
-                    cls == "cafe" -> Quad("مقهى", Icons.Filled.LocalCafe, 0xFF92400EL, 1)
-                    cls in setOf("school", "university", "college") -> Quad("مؤسسة تعليمية", Icons.Filled.School, 0xFF2563EBL, 1)
-                    cls in setOf("supermarket", "mall", "shop", "convenience", "bakery") -> Quad("متجر / تسوق", Icons.Filled.Storefront, 0xFFDB2777L, 1)
-                    cls in setOf("airport", "aerodrome") -> Quad("مطار", Icons.Filled.Flight, 0xFF4F46E5L, 1)
+                    cls in setOf("mosque", "place_of_worship") -> Quad("مسجد", Icons.Filled.Mosque, 0xFF0D9488L, 0)
+                    cls == "fuel" -> Quad("محطة وقود", Icons.Filled.LocalGasStation, 0xFFEA580CL, 0)
+                    cls in setOf("hospital", "clinic", "pharmacy", "doctors", "dentist", "healthcare") -> Quad("مركز صحي / صيدلية", Icons.Filled.LocalHospital, 0xFFDC2626L, 0)
+                    cls in setOf("restaurant", "fast_food", "food_court") -> Quad("مطعم", Icons.Filled.Restaurant, 0xFFD97706L, 0)
+                    cls in setOf("cafe", "coffee", "ice_cream", "bakery", "pastry", "confectionery") -> Quad("مقهى / مخبز", Icons.Filled.LocalCafe, 0xFF92400EL, 0)
+                    cls in setOf("school", "university", "college", "kindergarten") -> Quad("مؤسسة تعليمية", Icons.Filled.School, 0xFF2563EBL, 0)
+                    cls in setOf("bank", "atm") -> Quad("بنك / صراف آلي", Icons.Filled.Place, 0xFF1D4ED8L, 0)
+                    cls in setOf(
+                        "supermarket", "mall", "shop", "convenience", "department_store", "clothes",
+                        "electronics", "mobile_phone", "car_repair", "car_parts", "car", "tyres",
+                        "hairdresser", "barber", "optician", "jewelry", "perfumery", "furniture",
+                        "hardware", "books", "stationery", "laundry", "dry_cleaning", "florist",
+                        "greengrocer", "butcher", "kiosk", "wholesale", "grocery"
+                    ) -> Quad("محل / متجر", Icons.Filled.Storefront, 0xFFDB2777L, 0)
+                    cls in setOf("hotel", "motel", "guest_house", "lodging") -> Quad("فندق / سكن", Icons.Filled.Apartment, 0xFF7C3AEDL, 0)
+                    cls in setOf("airport", "aerodrome") -> Quad("مطار", Icons.Filled.Flight, 0xFF4F46E5L, 0)
                     cls == "parking" -> Quad("موقف سيارات", Icons.Filled.LocalParking, 0xFF2563EBL, 2)
                     cls in setOf("motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "street", "track", "path", "road") ->
                         Quad(
@@ -2348,12 +2373,12 @@ class SayMapController {
                             },
                             Icons.Filled.AddRoad,
                             0xFF475569L,
-                            2
+                            3
                         )
                     cls in setOf("park", "garden", "recreation_ground", "national_park", "protected_area") ->
                         Quad("حديقة / محمية", Icons.Filled.Park, 0xFF16A34AL, 3)
                     cls in setOf("water", "river", "stream", "lake", "pond", "ocean", "sea") ->
-                        Quad("مسطح مائي / وادي", Icons.Filled.Water, 0xFF0284C7L, 3)
+                        Quad("مسطح مائي / وادي", Icons.Filled.Water, 0xFF0284C7L, 4)
                     cls in setOf("peak", "volcano", "mountain", "saddle", "cliff", "sand", "desert", "dune", "wadi", "jabal", "fayad", "rawda") ->
                         Quad("معلم طبيعي", Icons.Filled.Terrain, 0xFF15803DL, 2)
                     cls in setOf("suburb", "neighbourhood", "quarter", "district", "city", "town", "village", "hamlet", "locality") ->
@@ -2369,7 +2394,7 @@ class SayMapController {
                             4
                         )
                     cls == "building" -> Quad("مبنى", Icons.Filled.Apartment, 0xFF64748BL, 5)
-                    name != null -> Quad("معلم على الخريطة", Icons.Filled.Place, 0xFF2563EBL, 3)
+                    name != null -> Quad("محل / معلم", Icons.Filled.Storefront, 0xFF2563EBL, 1)
                     else -> Quad("مبنى", Icons.Filled.Home, 0xFF64748BL, 6)
                 }
 
@@ -2377,24 +2402,25 @@ class SayMapController {
                 val sub = buildList {
                     if (name != null) add(label)
                     if (!ref.isNullOrBlank() && ref != name) add(ref)
-                    add("من الخريطة مباشرة")
+                    add("مباشرة من الخريطة")
                 }.joinToString(" • ")
 
                 val key = "${title.lowercase()}|$label"
                 if (seen.add(key)) {
+                    val namedBonus = if (name != null && rank <= 1) -2.5 else 0.0
                     out.add(
                         IdentifyHit(
                             title = title,
                             sub = sub,
                             icon = icon,
                             color = Color(colorHex),
-                            score = 4.0 + rank * 4.0,
+                            score = 4.0 + rank * 4.5 + namedBonus,
                             lat = lat,
                             lng = lng
                         )
                     )
                 }
-                if (out.size >= 6) break
+                if (out.size >= 8) break
             }
             out.sortedBy { it.score }
         }.getOrDefault(emptyList())

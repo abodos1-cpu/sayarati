@@ -909,8 +909,8 @@ object GeoAndRouting {
             if (place.openingHours.isNotBlank() && place.features.isNotEmpty() && place.popularityPct > 0) {
                 return@withContext place
             }
-            val q = "[out:json][timeout:6];nwr(around:45,${place.lat},${place.lng})[~\"^(amenity|shop|tourism|cuisine|opening_hours|phone)$\"~\".\"];out center tags 8;"
-            val json = raceOverpassFast(q, timeoutMs = 4_200L) ?: return@withContext place
+            val q = "[out:json][timeout:6];nwr(around:75,${place.lat},${place.lng})[~\"^(amenity|shop|tourism|office|craft|healthcare|cuisine|opening_hours|phone|brand|name)$\"~\".\"];out center tags 12;"
+            val json = raceOverpassFast(q, timeoutMs = 4_800L) ?: return@withContext place
             val els = json.optJSONArray("elements") ?: return@withContext place
             var bestTags: JSONObject? = null
             var bestDist = Double.POSITIVE_INFINITY
@@ -2192,8 +2192,8 @@ object SmartIdentify {
 
     private val fastClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
             .writeTimeout(4, TimeUnit.SECONDS)
             .build()
     }
@@ -2211,26 +2211,36 @@ object SmartIdentify {
         fastClient.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
     }.getOrNull()
 
-    private fun fastPostOverpass(query: String): JSONObject? {
+    private suspend fun fastPostOverpass(query: String): JSONObject? = coroutineScope {
         val endpoints = listOf(
             "https://overpass-api.de/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter",
             "https://overpass.private.coffee/api/interpreter"
         )
-        for (ep in endpoints) {
-            val body = FormBody.Builder().add("data", query).build()
-            val req = Request.Builder()
-                .url(ep)
-                .post(body)
-                .header("User-Agent", HttpShared.USER_AGENT)
-                .build()
-            val json = runCatching {
-                fastClient.newCall(req).execute().use { r ->
-                    if (r.isSuccessful) r.body?.string()?.let { JSONObject(it) } else null
-                }
-            }.getOrNull()
-            if (json != null) return json
+        val winner = kotlinx.coroutines.CompletableDeferred<JSONObject?>()
+        val jobs = endpoints.map { ep ->
+            launch(Dispatchers.IO) {
+                val body = FormBody.Builder().add("data", query).build()
+                val req = Request.Builder()
+                    .url(ep)
+                    .post(body)
+                    .header("User-Agent", HttpShared.USER_AGENT)
+                    .build()
+                val json = runCatching {
+                    fastClient.newCall(req).execute().use { r ->
+                        if (r.isSuccessful) r.body?.string()?.let { JSONObject(it) } else null
+                    }
+                }.getOrNull()
+                if (json != null) winner.complete(json)
+            }
         }
-        return null
+        launch(Dispatchers.IO) {
+            jobs.forEach { it.join() }
+            if (!winner.isCompleted) winner.complete(null)
+        }
+        val res = kotlinx.coroutines.withTimeoutOrNull(5_500L) { winner.await() }
+        jobs.forEach { it.cancel() }
+        res
     }
 
     private fun mpp(lat: Double, zoom: Double): Double = 78271.5 * cos(lat * PI / 180.0) / 2.0.pow(zoom)
@@ -2247,17 +2257,35 @@ object SmartIdentify {
         "works" to "مصنع", "petroleum_well" to "بئر نفط", "gas_well" to "بئر غاز"
     )
     private val amenityLabels = mapOf(
-        "mosque" to "مسجد", "place_of_worship" to "دار عبادة", "fuel" to "محطة وقود",
+        "mosque" to "مسجد", "place_of_worship" to "مسجد / دار عبادة", "fuel" to "محطة وقود",
         "restaurant" to "مطعم", "cafe" to "مقهى", "fast_food" to "وجبات سريعة",
+        "ice_cream" to "آيس كريم", "juice" to "عصائر", "food_court" to "ساحة مطاعم",
         "hospital" to "مستشفى", "clinic" to "مركز صحي / عيادة", "pharmacy" to "صيدلية",
-        "school" to "مدرسة", "university" to "جامعة", "bank" to "بنك", "atm" to "صراف آلي",
-        "police" to "مركز شرطة", "parking" to "موقف سيارات", "toilets" to "دورات مياه",
+        "dentist" to "عيادة أسنان", "doctors" to "عيادة طبية", "veterinary" to "عيادة بيطرية",
+        "school" to "مدرسة", "university" to "جامعة", "college" to "كلية", "kindergarten" to "روضة أطفال",
+        "bank" to "بنك", "atm" to "صراف آلي", "bureau_de_change" to "صرافة عملات",
+        "police" to "مركز شرطة", "fire_station" to "الدفاع المدني", "post_office" to "مكتب بريد",
+        "library" to "مكتبة", "marketplace" to "سوق شعبي", "cinema" to "سينما",
+        "parking" to "موقف سيارات", "toilets" to "دورات مياه", "bus_station" to "محطة حافلات",
         "drinking_water" to "ماء شرب", "shelter" to "مظلة / استراحة", "car_wash" to "مغسلة سيارات",
-        "charging_station" to "شاحن سيارات كهربائية"
+        "car_rental" to "تأجير سيارات", "charging_station" to "شاحن سيارات كهربائية"
     )
     private val shopLabels = mapOf(
-        "supermarket" to "سوبرماركت", "convenience" to "بقالة", "car_repair" to "ورشة سيارات",
-        "tyres" to "محل إطارات", "bakery" to "مخبز", "mall" to "مجمع تجاري", "outdoor" to "محل مستلزمات رحلات"
+        "supermarket" to "سوبرماركت", "convenience" to "تموينات / بقالة", "grocery" to "تموينات",
+        "car_repair" to "ورشة سيارات", "car_parts" to "قطع غيار سيارات", "car" to "معرض سيارات",
+        "tyres" to "محل إطارات", "bakery" to "مخبز", "pastry" to "معجنات", "confectionery" to "حلويات",
+        "coffee" to "محمصة قهوة", "tea" to "محل شاي", "mall" to "مجمع تجاري",
+        "department_store" to "متجر شامل", "wholesale" to "محل جملة", "kiosk" to "كشك",
+        "outdoor" to "مستلزمات رحلات", "clothes" to "محل ملابس", "shoes" to "محل أحذية",
+        "tailor" to "خياط", "fabric" to "محل أقمشة", "perfumery" to "محل عطور", "beauty" to "تجميل",
+        "jewelry" to "مجوهرات", "watches" to "ساعات", "optician" to "محل نظارات",
+        "hairdresser" to "حلاق / صالون", "barber" to "حلاق", "electronics" to "إلكترونيات",
+        "mobile_phone" to "محل جوالات", "computer" to "حاسب آلي", "furniture" to "أثاث ومفروشات",
+        "hardware" to "مواد بناء وصحية", "doityourself" to "عدد وأدوات", "paint" to "دهانات",
+        "electrical" to "كهرباء وإضاءة", "greengrocer" to "خضار وفواكه", "butcher" to "ملحمة",
+        "stationery" to "قرطاسية", "books" to "مكتبة", "laundry" to "مغسلة ملابس",
+        "dry_cleaning" to "مغسلة ملابس", "florist" to "محل ورد", "sports" to "أدوات رياضية",
+        "travel_agency" to "سفر وسياحة", "pet" to "مستلزمات حيوانات"
     )
     private val naturalLabels = mapOf(
         "peak" to "قمة جبل", "hill" to "تل", "cliff" to "جرف", "ridge" to "حافة جبلية",
@@ -2430,15 +2458,20 @@ object SmartIdentify {
     }
 
     private fun queryNominatimReverse(lat: Double, lng: Double): List<IdentifyHit>? {
-        val url = "https://nominatim.openstreetmap.org/reverse?lat=$lat&lon=$lng&format=jsonv2&accept-language=ar&addressdetails=1&zoom=18"
+        val url = "https://nominatim.openstreetmap.org/reverse?lat=$lat&lon=$lng&format=jsonv2&accept-language=ar&addressdetails=1&extratags=1&namedetails=1&zoom=18"
         val txt = fastGet(url) ?: return null
         return runCatching {
             val obj = JSONObject(txt)
             if (obj.has("error")) return@runCatching emptyList()
             val out = mutableListOf<IdentifyHit>()
             val addr = obj.optJSONObject("address") ?: JSONObject()
+            val extra = obj.optJSONObject("extratags") ?: JSONObject()
+            val names = obj.optJSONObject("namedetails") ?: JSONObject()
 
-            val placeName = obj.optString("name").trim()
+            val placeName = names.optString("name:ar").trim()
+                .ifBlank { obj.optString("name").trim() }
+                .ifBlank { extra.optString("brand:ar").trim() }
+                .ifBlank { extra.optString("brand").trim() }
             val road = addr.optString("road").ifBlank { addr.optString("pedestrian") }.ifBlank { addr.optString("track") }.trim()
             val neighbourhood = addr.optString("neighbourhood")
                 .ifBlank { addr.optString("suburb") }
@@ -2461,21 +2494,26 @@ object SmartIdentify {
 
             if (placeName.isNotBlank() && placeName != road) {
                 val (ic, col) = when {
-                    type == "mosque" || category == "amenity" && type == "place_of_worship" -> Icons.Filled.Mosque to 0xFF0D9488L
+                    type == "mosque" || (category == "amenity" && type == "place_of_worship") -> Icons.Filled.Mosque to 0xFF0D9488L
                     type == "fuel" -> Icons.Filled.LocalGasStation to 0xFFEA580CL
-                    type in setOf("hospital", "clinic", "pharmacy") -> Icons.Filled.LocalHospital to 0xFFDC2626L
-                    type in setOf("restaurant", "cafe", "fast_food") -> Icons.Filled.Restaurant to 0xFFD97706L
+                    type in setOf("hospital", "clinic", "pharmacy", "dentist") -> Icons.Filled.LocalHospital to 0xFFDC2626L
+                    type in setOf("cafe", "coffee", "bakery") -> Icons.Filled.LocalCafe to 0xFF92400EL
+                    type in setOf("restaurant", "fast_food") -> Icons.Filled.Restaurant to 0xFFD97706L
                     category == "shop" -> Icons.Filled.Storefront to 0xFFDB2777L
                     category == "natural" -> Icons.Filled.Terrain to 0xFF15803DL
                     else -> Icons.Filled.Place to 0xFF2563EBL
                 }
-                val sub = joinNonEmpty(road.takeIf { it.isNotBlank() }, areaSub.takeIf { it.isNotBlank() })
-                out.add(IdentifyHit(placeName, sub, ic, Color(col), 8.0, lat, lng))
+                val kindAr = shopLabels[type] ?: amenityLabels[type]
+                val hours = extra.optString("opening_hours").trim().takeIf { it.isNotBlank() }?.let { "⏰ $it" }
+                val phone = extra.optString("phone").ifBlank { extra.optString("contact:phone") }.trim().takeIf { it.isNotBlank() }?.let { "📞 $it" }
+                val sub = joinNonEmpty(kindAr, road.takeIf { it.isNotBlank() }, areaSub.takeIf { it.isNotBlank() }, hours, phone)
+                val poiBoost = if (category in setOf("shop", "amenity", "tourism", "office", "craft", "healthcare")) 4.0 else 8.0
+                out.add(IdentifyHit(placeName, sub, ic, Color(col), poiBoost, lat, lng))
             }
 
             if (road.isNotBlank()) {
                 val roadSub = areaSub.ifBlank { "طريق / شارع" }
-                out.add(IdentifyHit(road, roadSub, Icons.Filled.AddRoad, Color(0xFF475569), 14.0, lat, lng))
+                out.add(IdentifyHit(road, roadSub, Icons.Filled.AddRoad, Color(0xFF475569), 15.0, lat, lng))
             }
 
             val regionTitle = when {
@@ -2495,7 +2533,7 @@ object SmartIdentify {
     }
 
     private fun queryPhotonReverse(lat: Double, lng: Double): List<IdentifyHit>? {
-        val url = "https://photon.komoot.io/reverse?lat=$lat&lon=$lng&limit=3"
+        val url = "https://photon.komoot.io/reverse?lat=$lat&lon=$lng&limit=6"
         val txt = fastGet(url) ?: return null
         return runCatching {
             val feats = JSONObject(txt).optJSONArray("features") ?: return@runCatching emptyList()
@@ -2507,7 +2545,7 @@ object SmartIdentify {
                 val hl = if (coords != null && coords.length() >= 2) coords.getDouble(1) else lat
                 val hg = if (coords != null && coords.length() >= 2) coords.getDouble(0) else lng
                 val dist = GeoMath.meters(lat, lng, hl, hg)
-                if (dist > 350.0 && i > 0) continue
+                if (dist > 280.0 && i > 0) continue
 
                 val name = p.optString("name").trim()
                 val street = p.optString("street").trim()
@@ -2519,41 +2557,50 @@ object SmartIdentify {
 
                 val title = name.ifBlank { street }.ifBlank { district }.ifBlank { city }
                 if (title.isBlank()) continue
-                val sub = listOf(street, district, city, state)
-                    .filter { it.isNotBlank() && it != title }
-                    .distinct()
-                    .joinToString("، ")
-                    .ifBlank { amenityLabels[osmVal] ?: shopLabels[osmVal] ?: highwayLabels[osmVal] ?: "موقع على الخريطة" }
+                val kindAr = shopLabels[osmVal] ?: amenityLabels[osmVal] ?: highwayLabels[osmVal]
+                val sub = listOfNotNull(
+                    kindAr,
+                    street.takeIf { it.isNotBlank() && it != title },
+                    district.takeIf { it.isNotBlank() && it != title },
+                    city.takeIf { it.isNotBlank() && it != title }
+                ).distinct().joinToString(" • ").ifBlank { "موقع على الخريطة" }
 
                 val (ic, col, rank) = when {
-                    osmVal == "mosque" -> Triple(Icons.Filled.Mosque, 0xFF0D9488L, 1)
-                    osmVal == "fuel" -> Triple(Icons.Filled.LocalGasStation, 0xFFEA580CL, 1)
-                    osmKey == "amenity" -> Triple(Icons.Filled.Place, 0xFF2563EBL, 1)
-                    osmKey == "shop" -> Triple(Icons.Filled.Storefront, 0xFFDB2777L, 1)
-                    osmKey == "highway" -> Triple(Icons.Filled.AddRoad, 0xFF475569L, 2)
+                    osmVal == "mosque" -> Triple(Icons.Filled.Mosque, 0xFF0D9488L, 0)
+                    osmVal == "fuel" -> Triple(Icons.Filled.LocalGasStation, 0xFFEA580CL, 0)
+                    osmVal in setOf("cafe", "coffee", "bakery") -> Triple(Icons.Filled.LocalCafe, 0xFF92400EL, 0)
+                    osmVal in setOf("restaurant", "fast_food") -> Triple(Icons.Filled.Restaurant, 0xFFD97706L, 0)
+                    osmKey == "shop" -> Triple(Icons.Filled.Storefront, 0xFFDB2777L, 0)
+                    osmKey in setOf("amenity", "office", "craft", "healthcare", "tourism") -> Triple(Icons.Filled.Place, 0xFF2563EBL, 0)
+                    osmKey == "highway" -> Triple(Icons.Filled.AddRoad, 0xFF475569L, 3)
                     osmKey == "natural" -> Triple(Icons.Filled.Terrain, 0xFF15803DL, 2)
-                    else -> Triple(Icons.Filled.LocationCity, 0xFF3B82F6L, 3)
+                    else -> Triple(Icons.Filled.LocationCity, 0xFF3B82F6L, 4)
                 }
-                out.add(IdentifyHit(title, sub, ic, Color(col), 10.0 + rank * 4.0 + (dist / 50.0).coerceAtMost(8.0), hl, hg))
+                val base = if (rank == 0 && name.isNotBlank()) 5.0 else 10.0
+                out.add(IdentifyHit(title, sub, ic, Color(col), base + rank * 4.0 + (dist / 35.0).coerceAtMost(8.0), hl, hg))
             }
             out
         }.getOrNull()
     }
 
-    private fun queryOverpassFast(lat: Double, lng: Double, zoom: Double): List<IdentifyHit>? {
+    private suspend fun queryOverpassFast(lat: Double, lng: Double, zoom: Double): List<IdentifyHit>? {
         val m = mpp(lat, zoom)
-        val r = (24.0 * m).coerceIn(15.0, 180.0).roundToInt()
-        // Lightweight single-pass query (NO slow is_in/pivot) — returns in ~0.4-1.5s
-        val q = "[out:json][timeout:4];(" +
-            "nwr(around:$r,$lat,$lng)[\"amenity\"];" +
+        // Minimum 45m radius ensures set-back Saudi shops/cafes along wide boulevards & Ring Road frontage are always found
+        val r = (32.0 * m).coerceIn(45.0, 180.0).roundToInt()
+        val q = "[out:json][timeout:6];(" +
             "nwr(around:$r,$lat,$lng)[\"shop\"];" +
+            "nwr(around:$r,$lat,$lng)[\"amenity\"];" +
+            "nwr(around:$r,$lat,$lng)[\"office\"];" +
+            "nwr(around:$r,$lat,$lng)[\"craft\"];" +
+            "nwr(around:$r,$lat,$lng)[\"healthcare\"];" +
+            "nwr(around:$r,$lat,$lng)[\"tourism\"];" +
+            "nwr(around:$r,$lat,$lng)[\"name\"];" +
             "nwr(around:$r,$lat,$lng)[\"power\"];" +
             "nwr(around:$r,$lat,$lng)[\"man_made\"];" +
             "nwr(around:$r,$lat,$lng)[\"natural\"];" +
-            "nwr(around:$r,$lat,$lng)[\"tourism\"];" +
             "node(around:$r,$lat,$lng)[\"highway\"=\"speed_camera\"];" +
             "way(around:$r,$lat,$lng)[\"highway\"][\"name\"];" +
-            ");out center tags 25;"
+            ");out center tags 35;"
 
         val data = fastPostOverpass(q) ?: return null
         val els = data.optJSONArray("elements") ?: return emptyList()
@@ -2576,7 +2623,9 @@ object SmartIdentify {
                 }
                 else -> continue
             }
-            val hit = classify(tags, type == "node", d / max(1.0, m), hl, hg) ?: continue
+            // Score in meters-normalized units so closer shop beats farther shop even at high zoom
+            val distScore = (d / 12.0).coerceAtMost(14.0)
+            val hit = classify(tags, type == "node", distScore, hl, hg) ?: continue
             val id = "$type${e.optLong("id")}"
             val old = best[id]
             if (old == null || hit.score < old.score) best[id] = hit
@@ -2623,14 +2672,19 @@ object SmartIdentify {
         parts.filter { !it.isNullOrBlank() }.joinToString(" • ").ifEmpty { null }
 
     private fun classify(t: JSONObject, isNode: Boolean, baseScore: Double, lat: Double?, lng: Double?): IdentifyHit? {
-        fun v(k: String): String? = t.optString(k).takeIf { it.isNotBlank() }
-        val name = v("name:ar") ?: v("name") ?: v("name:en")
-        fun hit(title: String, sub: String?, icon: ImageVector, color: Long, rank: Int) =
-            IdentifyHit(title, sub, icon, Color(color), baseScore + 6.0 * rank, if (isNode) lat else null, if (isNode) lng else null)
+        fun v(k: String): String? = t.optString(k).trim().takeIf { it.isNotBlank() }
+        val name = v("name:ar") ?: v("name_ar") ?: v("name") ?: v("brand:ar") ?: v("brand") ?: v("name:en")
+        val brand = (v("brand:ar") ?: v("brand"))?.takeIf { !it.equals(name, ignoreCase = true) }
+        val phone = (v("phone") ?: v("contact:phone"))?.let { "📞 $it" }
+        val hours = v("opening_hours")?.let { "⏰ $it" }
+        val street = v("addr:street") ?: v("addr:district")
+
+        fun hit(title: String, sub: String?, icon: ImageVector, color: Long, rank: Int, namedBonus: Double = 0.0) =
+            IdentifyHit(title, sub, icon, Color(color), baseScore + 5.5 * rank - namedBonus, lat, lng)
 
         v("power")?.let { pw ->
-            val title = powerLabels[pw] ?: "منشأة كهرباء"
-            return hit(title, joinNonEmpty(name, v("operator")), Icons.Filled.Bolt, 0xFFF59E0B, if (isNode) 0 else 1)
+            val kind = powerLabels[pw] ?: "منشأة كهرباء"
+            return hit(name ?: kind, joinNonEmpty(if (name != null) kind else null, v("operator")), Icons.Filled.Bolt, 0xFFF59E0B, if (isNode) 1 else 2)
         }
         v("man_made")?.let { mm ->
             val telecom = mm == "communications_tower" ||
@@ -2639,63 +2693,103 @@ object SmartIdentify {
                 val op = v("operator") ?: v("brand")
                 return hit(if (op == null) "برج اتصالات" else "برج اتصالات $op", name, Icons.Filled.CellTower, 0xFF7C3AED, 0)
             }
+            val kind = manMadeLabels[mm] ?: "منشأة"
             val icon = if ("water" in mm || mm == "storage_tank") Icons.Filled.WaterDrop else Icons.Filled.Construction
-            return hit(manMadeLabels[mm] ?: "منشأة", joinNonEmpty(name, v("operator")), icon, 0xFF475569, if (isNode) 0 else 1)
+            return hit(name ?: kind, joinNonEmpty(if (name != null) kind else null, v("operator")), icon, 0xFF475569, if (isNode) 1 else 2)
         }
         v("amenity")?.let { am ->
-            val icon = when (am) {
-                "mosque", "place_of_worship" -> Icons.Filled.Mosque
-                "fuel" -> Icons.Filled.LocalGasStation
-                "restaurant", "fast_food" -> Icons.Filled.Restaurant
-                "cafe" -> Icons.Filled.LocalCafe
-                "hospital", "clinic" -> Icons.Filled.LocalHospital
-                "pharmacy" -> Icons.Filled.LocalPharmacy
-                "school", "university" -> Icons.Filled.School
-                "bank" -> Icons.Filled.AccountBalance
-                "atm" -> Icons.Filled.Atm
-                "parking" -> Icons.Filled.LocalParking
-                "police" -> Icons.Filled.LocalPolice
-                "drinking_water" -> Icons.Filled.WaterDrop
-                "toilets" -> Icons.Filled.Wc
-                "charging_station" -> Icons.Filled.EvStation
-                else -> Icons.Filled.Place
+            val kind = amenityLabels[am] ?: "خدمة"
+            val (icon, col) = when (am) {
+                "mosque", "place_of_worship" -> Icons.Filled.Mosque to 0xFF0D9488L
+                "fuel" -> Icons.Filled.LocalGasStation to 0xFFEA580CL
+                "restaurant", "fast_food", "food_court" -> Icons.Filled.Restaurant to 0xFFD97706L
+                "cafe", "ice_cream", "juice" -> Icons.Filled.LocalCafe to 0xFF92400EL
+                "hospital", "clinic", "dentist", "doctors" -> Icons.Filled.LocalHospital to 0xFFDC2626L
+                "pharmacy" -> Icons.Filled.LocalPharmacy to 0xFF16A34AL
+                "school", "university", "college", "kindergarten" -> Icons.Filled.School to 0xFF2563EBL
+                "bank" -> Icons.Filled.AccountBalance to 0xFF1D4ED8L
+                "atm" -> Icons.Filled.Atm to 0xFF2563EBL
+                "parking" -> Icons.Filled.LocalParking to 0xFF2563EBL
+                "police" -> Icons.Filled.LocalPolice to 0xFF1E3A8AL
+                "drinking_water" -> Icons.Filled.WaterDrop to 0xFF0284C7L
+                "toilets" -> Icons.Filled.Wc to 0xFF475569L
+                "charging_station" -> Icons.Filled.EvStation to 0xFF16A34AL
+                else -> Icons.Filled.Place to 0xFF2563EBL
             }
-            return hit(amenityLabels[am] ?: "خدمة", joinNonEmpty(name, v("brand")), icon, 0xFF2563EB, if (isNode) 0 else 1)
+            val title = name ?: kind
+            val sub = joinNonEmpty(if (name != null) kind else null, brand, hours, phone, street)
+            return hit(title, sub, icon, col, 0, namedBonus = if (name != null) 4.0 else 0.0)
         }
         v("shop")?.let { sh ->
-            return hit(shopLabels[sh] ?: "محل", joinNonEmpty(name, v("brand")), Icons.Filled.Storefront, 0xFFDB2777, if (isNode) 0 else 1)
+            val kind = shopLabels[sh] ?: "محل تجاري"
+            val title = name ?: kind
+            val sub = joinNonEmpty(if (name != null) kind else null, brand, hours, phone, street)
+            return hit(title, sub, Icons.Filled.Storefront, 0xFFDB2777L, 0, namedBonus = if (name != null) 4.5 else 0.0)
+        }
+        v("healthcare")?.let { hc ->
+            val kind = amenityLabels[hc] ?: "مركز صحي"
+            val title = name ?: kind
+            val sub = joinNonEmpty(if (name != null) kind else null, hours, phone, street)
+            return hit(title, sub, Icons.Filled.LocalHospital, 0xFFDC2626L, 0, namedBonus = if (name != null) 4.0 else 0.0)
+        }
+        v("office")?.let {
+            val kind = "مكتب / شركة"
+            val title = name ?: kind
+            val sub = joinNonEmpty(if (name != null) kind else null, hours, phone, street)
+            return hit(title, sub, Icons.Filled.Apartment, 0xFF2563EBL, 0, namedBonus = if (name != null) 3.5 else 0.0)
+        }
+        v("craft")?.let {
+            val kind = "ورشة / حرفة"
+            val title = name ?: kind
+            val sub = joinNonEmpty(if (name != null) kind else null, hours, phone, street)
+            return hit(title, sub, Icons.Filled.Construction, 0xFFD97706L, 0, namedBonus = if (name != null) 3.5 else 0.0)
         }
         v("tourism")?.let { to ->
+            val kind = when (to) {
+                "camp_site" -> "مخيم"
+                "hotel", "motel" -> "فندق"
+                "attraction" -> "معلم سياحي"
+                "viewpoint" -> "إطلالة"
+                else -> "معلم سياحي"
+            }
             val icon = if (to == "camp_site" || to == "caravan_site") Icons.Filled.HolidayVillage else Icons.Filled.Attractions
-            return hit(if (to == "camp_site") "مخيم" else "معلم سياحي", name, icon, 0xFF0D9488, if (isNode) 0 else 1)
+            return hit(name ?: kind, joinNonEmpty(if (name != null) kind else null, hours, phone), icon, 0xFF0D9488, 0, namedBonus = if (name != null) 3.5 else 0.0)
         }
         v("natural")?.let { na ->
+            val kind = naturalLabels[na] ?: "معلم طبيعي"
             val ele = v("ele")?.let { "ارتفاع $it م" }
             val icon = if (na == "water" || na == "spring") Icons.Filled.Water else Icons.Filled.Terrain
-            return hit(naturalLabels[na] ?: "معلم طبيعي", joinNonEmpty(name, ele), icon, 0xFF15803D, if (isNode) 0 else 4)
+            return hit(name ?: kind, joinNonEmpty(if (name != null) kind else null, ele), icon, 0xFF15803D, if (isNode) 1 else 4, namedBonus = if (name != null) 2.0 else 0.0)
         }
-        v("barrier")?.let { return hit("حاجز", name, Icons.Filled.Fence, 0xFF78716C, 1) }
-        v("aeroway")?.let { return hit("مطار / منشأة جوية", joinNonEmpty(name, v("iata")), Icons.Filled.Flight, 0xFF4F46E5, 1) }
-        v("railway")?.let { return hit("سكة حديد", name, Icons.Filled.Train, 0xFF4F46E5, 2) }
+        v("barrier")?.let { return hit(name ?: "حاجز", if (name != null) "حاجز" else null, Icons.Filled.Fence, 0xFF78716C, 2) }
+        v("aeroway")?.let { return hit(name ?: "مطار / منشأة جوية", joinNonEmpty(if (name != null) "منشأة جوية" else null, v("iata")), Icons.Filled.Flight, 0xFF4F46E5, 1) }
+        v("railway")?.let { return hit(name ?: "سكة حديد", if (name != null) "سكة حديد" else null, Icons.Filled.Train, 0xFF4F46E5, 2) }
         v("building")?.let { bu ->
+            val kind = buildingLabels[bu] ?: "مبنى"
             val icon = if (bu in setOf("apartments", "commercial", "office")) Icons.Filled.Apartment else Icons.Filled.Home
-            return hit(buildingLabels[bu] ?: "مبنى", joinNonEmpty(name, v("addr:street")), icon, 0xFF64748B, 2)
+            if (name == null) return null // Skip unnamed bare building footprints so shops/streets win
+            return hit(name, joinNonEmpty(kind, street, hours, phone), icon, 0xFF64748B, 1, namedBonus = 2.0)
         }
         v("highway")?.let { hw ->
             val ms = v("maxspeed")?.let { "السرعة المسموحة $it" }
             val isCam = hw == "speed_camera"
+            val kind = highwayLabels[hw] ?: "طريق"
             return hit(
-                highwayLabels[hw] ?: "طريق",
-                joinNonEmpty(name, v("ref"), ms),
+                if (isCam) kind else (name ?: kind),
+                joinNonEmpty(if (!isCam && name != null) kind else name, v("ref"), ms),
                 if (isCam) Icons.Filled.Videocam else if (isNode) Icons.Filled.Traffic else Icons.Filled.AddRoad,
                 if (isCam) 0xFFDC2626 else 0xFF475569,
-                if (isNode) 0 else 3
+                if (isCam) 0 else 3
             )
         }
-        v("waterway")?.let { return hit("وادي / مجرى مائي", name, Icons.Filled.Water, 0xFF0284C7, 3) }
-        v("leisure")?.let { return hit("حديقة / منطقة ترفيه", name, Icons.Filled.Park, 0xFF65A30D, 4) }
-        v("landuse")?.let { return hit("منطقة", name, Icons.Filled.Landscape, 0xFF84A04B, 5) }
-        if (v("boundary") == "protected_area") return hit("محمية", name, Icons.Filled.Park, 0xFF16A34A, 5)
+        v("waterway")?.let { return hit(name ?: "وادي / مجرى مائي", if (name != null) "وادي / مجرى مائي" else null, Icons.Filled.Water, 0xFF0284C7, 3) }
+        v("leisure")?.let { return hit(name ?: "حديقة / ترفيه", joinNonEmpty(if (name != null) "حديقة / ترفيه" else null, hours), Icons.Filled.Park, 0xFF65A30D, 2, namedBonus = if (name != null) 2.0 else 0.0) }
+        v("landuse")?.let { return if (name != null) hit(name, "منطقة", Icons.Filled.Landscape, 0xFF84A04B, 4) else null }
+        if (v("boundary") == "protected_area") return hit(name ?: "محمية", if (name != null) "محمية طبيعية" else null, Icons.Filled.Park, 0xFF16A34A, 4)
+        // Catch-all for any named OSM feature not matching the specific keys above
+        if (name != null) {
+            return hit(name, joinNonEmpty(street, hours, phone) ?: "معلم على الخريطة", Icons.Filled.Place, 0xFF2563EBL, 1, namedBonus = 1.5)
+        }
         return null
     }
 }
@@ -2712,7 +2806,12 @@ object SpeedLookup {
         val limit: Int?,
         val cameras: List<Pair<Double, Double>>,
         val roadName: String = "",
-        val fromCache: Boolean = false
+        val fromCache: Boolean = false,
+        val snappedLat: Double? = null,
+        val snappedLng: Double? = null,
+        val snappedBearing: Double? = null,
+        val snappedDistM: Double = Double.POSITIVE_INFINITY,
+        val highway: String = ""
     )
 
     private data class CachedWay(
@@ -2724,6 +2823,7 @@ object SpeedLookup {
         val lanes: Int,
         val isDual: Boolean,
         val isBridgeOrTunnel: Boolean,
+        val isServiceNamed: Boolean,
         val maxspeed: Int?,
         val maxspeedFwd: Int?,
         val maxspeedBwd: Int?,
@@ -2755,7 +2855,6 @@ object SpeedLookup {
     private val LINK_RAMPS = setOf("motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link")
     private val SIDE_OR_SERVICE = setOf("service", "living_street", "residential")
 
-    // Wide 1,100m road corridor + forward lookahead prevents highway driving from ever outrunning the cache
     private const val CACHE_RADIUS_M = 1100
     private const val CACHE_VALID_MOVE_M = 480.0
     private const val CACHE_TTL_MS = 240_000L
@@ -2764,7 +2863,6 @@ object SpeedLookup {
     @Volatile private var fetchInFlight = false
     @Volatile private var lastFailedFetchAtMs = 0L
 
-    // Road-continuity lock & anti-glitch hysteresis
     private val lock = Any()
     private var lastWayId: Long = -1L
     private var lastRoadName: String = ""
@@ -2779,6 +2877,23 @@ object SpeedLookup {
 
     private fun angleDiffDeg(a: Double, b: Double): Double =
         abs(((a - b) % 360.0 + 540.0) % 360.0 - 180.0)
+
+    private fun isServiceRoadName(name: String): Boolean {
+        if (name.isBlank()) return false
+        val l = name.lowercase(Locale.US)
+        return "الفرعي" in name || "فرعي" in name || "خدمة" in name || "الخدمة" in name ||
+            "service" in l || "frontage" in l
+    }
+
+    private fun normalizeRoadKey(name: String): String =
+        name.trim()
+            .replace("طريق ", "")
+            .replace("شارع ", "")
+            .replace("الفرعي", "")
+            .replace("فرعي", "")
+            .replace("  ", " ")
+            .trim()
+            .lowercase(Locale.US)
 
     private fun parseSpeedVal(raw: String?): Int? {
         if (raw.isNullOrBlank()) return null
@@ -2797,18 +2912,24 @@ object SpeedLookup {
 
     /** Calibrated Saudi Traffic Directorate (المرور السعودي) statutory road defaults when OSM lacks explicit maxspeed. */
     private fun saudiDefaultLimit(w: CachedWay): Int? {
+        if (w.isServiceNamed && w.highway !in EXPRESSWAYS) {
+            return when (w.highway) {
+                "primary", "secondary" -> 70
+                else -> 60
+            }
+        }
         return when (w.highway) {
             "motorway" -> 120
             "motorway_link" -> 80
             "trunk" -> when {
+                w.isServiceNamed -> 80
                 w.lanes >= 4 && w.isDual -> 110
-                w.isDual || w.lanes >= 3 || w.ref.isNotEmpty() -> 100
-                else -> 80
+                else -> 100
             }
             "trunk_link" -> 70
             "primary" -> when {
-                w.lanes >= 4 && w.isDual -> 90
-                w.isDual || w.lanes >= 3 -> 80
+                w.lanes >= 3 && w.isDual -> 90
+                w.isDual || w.lanes >= 2 -> 80
                 else -> 70
             }
             "primary_link" -> 60
@@ -2835,16 +2956,17 @@ object SpeedLookup {
         return age <= CACHE_TTL_MS && GeoMath.meters(lat, lng, c.centerLat, c.centerLng) <= CACHE_VALID_MOVE_M
     }
 
-    /** Instant (< 1 ms) local road-corridor speed matching using cached OSM road geometries. */
+    /** Instant (< 1 ms) local road-corridor speed & road-centerline matching using cached OSM road geometries. */
     fun matchCached(
         lat: Double,
         lng: Double,
         headingDeg: Double? = null,
-        speedKmh: Int = 0
+        speedKmh: Int = 0,
+        activeRouteRoadName: String? = null
     ): SpeedData? {
         val c = cache ?: return null
         if (GeoMath.meters(lat, lng, c.centerLat, c.centerLng) > CACHE_RADIUS_M - 60.0) return null
-        return matchAgainst(c, lat, lng, headingDeg, speedKmh, fromCache = true)
+        return matchAgainst(c, lat, lng, headingDeg, speedKmh, fromCache = true, activeRouteRoadName = activeRouteRoadName)
     }
 
     /**
@@ -2855,7 +2977,8 @@ object SpeedLookup {
         lat: Double,
         lng: Double,
         headingDeg: Double? = null,
-        speedKmh: Int = 0
+        speedKmh: Int = 0,
+        activeRouteRoadName: String? = null
     ): SpeedData? = withContext(Dispatchers.IO) {
         val cur = cache
         val now = System.currentTimeMillis()
@@ -2866,7 +2989,6 @@ object SpeedLookup {
         if (needsRefresh && !fetchInFlight && now - lastFailedFetchAtMs > 3_500L) {
             fetchInFlight = true
             try {
-                // Project fetch center 350m ahead along heading when moving fast so cache stays valid > 40 seconds
                 val (fetchLat, fetchLng) = if (headingDeg != null && headingDeg in 0.0..360.0 && speedKmh >= 40) {
                     GeoMath.movePoint(lat, lng, headingDeg, 350.0)
                 } else {
@@ -2894,12 +3016,12 @@ object SpeedLookup {
         if (GeoMath.meters(lat, lng, activeCache.centerLat, activeCache.centerLng) > CACHE_RADIUS_M + 80.0) {
             return@withContext null
         }
-        matchAgainst(activeCache, lat, lng, headingDeg, speedKmh, fromCache = !needsRefresh)
+        matchAgainst(activeCache, lat, lng, headingDeg, speedKmh, fromCache = !needsRefresh, activeRouteRoadName = activeRouteRoadName)
     }
 
     private fun parseCorridor(centerLat: Double, centerLng: Double, data: JSONObject): CorridorCache? {
         val els = data.optJSONArray("elements") ?: return null
-        val ways = ArrayList<CachedWay>(els.length())
+        val rawWays = ArrayList<CachedWay>(els.length())
         val cams = ArrayList<Pair<Double, Double>>()
 
         for (i in 0 until els.length()) {
@@ -2938,7 +3060,6 @@ object SpeedLookup {
             val lanes = tags.optString("lanes").toIntOrNull()
                 ?: tags.optString("lanes:forward").toIntOrNull()
                 ?: 0
-            // Only treat as dual carriageway if explicitly divided, motorway, or multi-lane one-way artery (NOT 1-lane one-way side street!)
             val isDual = tags.optString("dual_carriageway") == "yes" ||
                 hw == "motorway" ||
                 ((oneway == "yes" || oneway == "1") && (lanes >= 2 || hw in setOf("trunk", "primary")))
@@ -2946,17 +3067,19 @@ object SpeedLookup {
             val isBridgeOrTunnel = tags.optString("bridge").equals("yes", true) ||
                 tags.optString("tunnel").equals("yes", true) ||
                 layerInt != 0
+            val roadName = tags.optString("name:ar").ifBlank { tags.optString("name") }
 
-            ways.add(
+            rawWays.add(
                 CachedWay(
                     id = m.optLong("id", -1L),
                     highway = hw,
-                    name = tags.optString("name:ar").ifBlank { tags.optString("name") },
+                    name = roadName,
                     ref = tags.optString("ref").trim(),
                     oneway = oneway,
                     lanes = lanes,
                     isDual = isDual,
                     isBridgeOrTunnel = isBridgeOrTunnel,
+                    isServiceNamed = isServiceRoadName(roadName),
                     maxspeed = parseSpeedVal(tags.optString("maxspeed")),
                     maxspeedFwd = parseSpeedVal(tags.optString("maxspeed:forward")),
                     maxspeedBwd = parseSpeedVal(tags.optString("maxspeed:backward")),
@@ -2970,6 +3093,38 @@ object SpeedLookup {
                 )
             )
         }
+
+        // Corridor consensus: propagate verified explicit maxspeed across untagged sibling segments
+        // of the exact same (highway, isServiceNamed, name/ref) so an untagged 200m bridge segment
+        // on a 100 km/h Ring Road doesn't drop to 80!
+        val consensusByKey = HashMap<String, Int>()
+        for (w in rawWays) {
+            val sp = w.maxspeed ?: w.maxspeedFwd ?: w.maxspeedBwd ?: continue
+            if (w.highway == "motorway" && sp < 80) continue
+            if (w.highway == "trunk" && sp < 60) continue
+            val keys = buildList {
+                if (w.name.isNotBlank()) add("${w.highway}|${w.isServiceNamed}|n:${w.name}")
+                if (w.ref.isNotBlank()) add("${w.highway}|${w.isServiceNamed}|r:${w.ref}")
+            }
+            for (k in keys) {
+                val cur = consensusByKey[k]
+                if (cur == null || sp > cur) consensusByKey[k] = sp
+            }
+        }
+        val ways = if (consensusByKey.isEmpty()) {
+            rawWays
+        } else {
+            rawWays.map { w ->
+                if (w.maxspeed != null || w.maxspeedFwd != null || w.maxspeedBwd != null) {
+                    w
+                } else {
+                    val inherited = (if (w.name.isNotBlank()) consensusByKey["${w.highway}|${w.isServiceNamed}|n:${w.name}"] else null)
+                        ?: (if (w.ref.isNotBlank()) consensusByKey["${w.highway}|${w.isServiceNamed}|r:${w.ref}"] else null)
+                    if (inherited != null) w.copy(maxspeed = inherited) else w
+                }
+            }
+        }
+
         return CorridorCache(
             centerLat = centerLat,
             centerLng = centerLng,
@@ -2985,10 +3140,14 @@ object SpeedLookup {
         lng: Double,
         headingDeg: Double?,
         speedKmh: Int,
-        fromCache: Boolean
+        fromCache: Boolean,
+        activeRouteRoadName: String? = null
     ): SpeedData {
         val now = System.currentTimeMillis()
-        val hasHeading = headingDeg != null && headingDeg in 0.0..360.0 && speedKmh >= 8
+        val hasHeading = headingDeg != null && headingDeg in 0.0..360.0 && speedKmh >= 6
+        val routeNameTrim = activeRouteRoadName?.trim().orEmpty()
+        val routeIsService = isServiceRoadName(routeNameTrim)
+        val routeNormKey = normalizeRoadKey(routeNameTrim)
 
         val prevWayId: Long
         val prevRoadName: String
@@ -3008,7 +3167,6 @@ object SpeedLookup {
                 angleDiffDeg(headingDeg, lastHeadingDeg) >= 26.0
         }
 
-        // First pass: check if any aligned main artery exists nearby (so frontage/service roads can't hijack)
         var hasAlignedExpresswayNearby = false
         var hasAlignedArteryNearby = false
         var prevRoadMinDist = Double.POSITIVE_INFINITY
@@ -3016,6 +3174,8 @@ object SpeedLookup {
         data class Candidate(
             val way: CachedWay,
             val distM: Double,
+            val projLat: Double,
+            val projLng: Double,
             val segBearing: Double,
             val travelingForward: Boolean,
             val alignDiff: Double,
@@ -3024,6 +3184,9 @@ object SpeedLookup {
 
         val candidates = ArrayList<Candidate>(12)
         val padDeg = 0.00055 // ~60m quick bounding-box pre-filter
+        val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.1)
+        val mPerDegLat = 111_320.0
+        val mPerDegLng = 111_320.0 * cosLat
 
         for (w in corridor.ways) {
             if (lat < w.minLat - padDeg || lat > w.maxLat + padDeg ||
@@ -3031,17 +3194,31 @@ object SpeedLookup {
             ) continue
 
             var minDistM = Double.POSITIVE_INFINITY
+            var projLat = lat
+            var projLng = lng
             var segBearing = 0.0
             for (k in 0 until w.pts.size - 1) {
                 val a = w.pts[k]
                 val b = w.pts[k + 1]
-                val d = GeoMath.segDist(lat, lng, a, b)
+                val ax = (a.second - lng) * mPerDegLng
+                val ay = (a.first - lat) * mPerDegLat
+                val bx = (b.second - lng) * mPerDegLng
+                val by = (b.first - lat) * mPerDegLat
+                val dx = bx - ax
+                val dy = by - ay
+                val len2 = dx * dx + dy * dy
+                val t = if (len2 > 1e-6) (-(ax * dx + ay * dy) / len2).coerceIn(0.0, 1.0) else 0.0
+                val px = ax + t * dx
+                val py = ay + t * dy
+                val d = kotlin.math.sqrt(px * px + py * py)
                 if (d < minDistM) {
                     minDistM = d
+                    projLat = a.first + t * (b.first - a.first)
+                    projLng = a.second + t * (b.second - a.second)
                     segBearing = GeoMath.bearing(a.first, a.second, b.first, b.second)
                 }
             }
-            if (minDistM > 42.0) continue
+            if (minDistM > 44.0) continue
 
             val isImplicitOneway = w.highway == "motorway" || w.highway == "motorway_link"
             val isFwdOneway = w.oneway == "yes" || w.oneway == "1" || (isImplicitOneway && w.oneway != "no" && w.oneway != "-1")
@@ -3070,9 +3247,9 @@ object SpeedLookup {
                 }
             }
 
-            if (minDistM <= 28.0 && (!hasHeading || alignDiff <= 32.0)) {
-                if (w.highway in EXPRESSWAYS) hasAlignedExpresswayNearby = true
-                if (w.highway in MAIN_ARTERIES) hasAlignedArteryNearby = true
+            if (minDistM <= 30.0 && (!hasHeading || alignDiff <= 32.0)) {
+                if (w.highway in EXPRESSWAYS && !w.isServiceNamed) hasAlignedExpresswayNearby = true
+                if (w.highway in MAIN_ARTERIES && !w.isServiceNamed) hasAlignedArteryNearby = true
             }
             val isSamePrev = prevFresh && (
                 w.id == prevWayId ||
@@ -3083,7 +3260,7 @@ object SpeedLookup {
                 prevRoadMinDist = minDistM
             }
 
-            candidates.add(Candidate(w, minDistM, segBearing, travelingForward, alignDiff, wrongWay))
+            candidates.add(Candidate(w, minDistM, projLat, projLng, segBearing, travelingForward, alignDiff, wrongWay))
         }
 
         if (candidates.isEmpty()) {
@@ -3106,7 +3283,7 @@ object SpeedLookup {
             val w = c.way
             var score = c.distM
 
-            // 1. Directional & Cross-Street Scoring (reject perpendicular bridges/underpasses/opposite carriageways)
+            // 1. Directional & Cross-Street Scoring
             if (hasHeading) {
                 if (c.wrongWay) {
                     score += 110.0
@@ -3124,47 +3301,61 @@ object SpeedLookup {
                 }
             }
 
-            // 2. Road-Continuity Hysteresis (keeps highway lock in traffic, yet releases cleanly when exiting to a frontage road)
+            // 2. Active Navigation Route Name Lock (keeps Ring Road main carriageway locked even in 10 km/h traffic!)
+            if (routeNormKey.isNotEmpty() && !c.wrongWay && c.distM <= 34.0) {
+                val candNorm = normalizeRoadKey(w.name)
+                val exactMatch = w.name.isNotBlank() && (w.name == routeNameTrim || (candNorm == routeNormKey && w.isServiceNamed == routeIsService))
+                if (exactMatch) {
+                    score -= 16.0
+                } else if (!routeIsService && (w.isServiceNamed || w.highway in SIDE_OR_SERVICE)) {
+                    score += 24.0
+                }
+            }
+
+            // 3. Road-Continuity Hysteresis (prevents parallel service road from hijacking main Ring Road in slow traffic!)
             val isSameRoad = prevFresh && (
                 w.id == prevWayId ||
                     (prevRoadRef.isNotEmpty() && w.ref == prevRoadRef) ||
                     (prevRoadName.isNotEmpty() && w.name == prevRoadName)
                 )
-            if (isSameRoad && !c.wrongWay && c.distM <= 24.0) {
-                score -= if (speedKmh >= 55) 9.5 else 5.5
-            } else if (prevFresh && !clearlyTurned && prevHighway in MAIN_ARTERIES && prevRoadMinDist <= 22.0 && speedKmh >= 58) {
-                if (w.highway in SIDE_OR_SERVICE || w.highway == "tertiary" || w.highway == "unclassified" || w.highway in LINK_RAMPS) {
+            if (isSameRoad && !c.wrongWay && c.distM <= 26.0) {
+                score -= if (speedKmh >= 55) 10.5 else 7.5
+            } else if (prevFresh && !clearlyTurned && prevHighway in EXPRESSWAYS && prevRoadMinDist <= 28.0) {
+                // Even at 10-40 km/h Ring Road congestion, don't jump off an expressway onto a parallel frontage/service road!
+                if (w.isServiceNamed || w.highway in SIDE_OR_SERVICE || w.highway == "tertiary" || w.highway == "unclassified" || w.highway in LINK_RAMPS) {
+                    score += 26.0
+                }
+            } else if (prevFresh && !clearlyTurned && prevHighway in MAIN_ARTERIES && prevRoadMinDist <= 22.0 && speedKmh >= 45) {
+                if (w.isServiceNamed || w.highway in SIDE_OR_SERVICE || w.highway == "tertiary" || w.highway == "unclassified" || w.highway in LINK_RAMPS) {
                     score += 20.0
                 }
             }
 
-            // 3. Speed-Plausibility & Parallel Frontage/Service Road Rejection
+            // 4. Speed-Plausibility & Parallel Frontage/Service Road Rejection
             if (speedKmh >= 85) {
-                if (w.highway in EXPRESSWAYS && c.distM <= 28.0 && (!hasHeading || c.alignDiff <= 28.0)) {
-                    score -= 10.0
-                } else if (hasAlignedExpresswayNearby && w.highway !in EXPRESSWAYS) {
-                    score += 28.0
+                if (w.highway in EXPRESSWAYS && !w.isServiceNamed && c.distM <= 30.0 && (!hasHeading || c.alignDiff <= 28.0)) {
+                    score -= 12.0
+                } else if (hasAlignedExpresswayNearby && (w.highway !in EXPRESSWAYS || w.isServiceNamed)) {
+                    score += 30.0
                 }
             }
-            if (speedKmh >= 68) {
-                if (w.highway in SIDE_OR_SERVICE) score += 50.0
+            if (speedKmh >= 65) {
+                if (w.highway in SIDE_OR_SERVICE || w.isServiceNamed) score += 45.0
                 else if (w.highway in LINK_RAMPS && hasAlignedArteryNearby) score += 22.0
                 else if (w.highway in setOf("tertiary", "unclassified") && hasAlignedArteryNearby) score += 26.0
-                else if (w.highway in MAIN_ARTERIES && c.distM <= 24.0) score -= 7.0
-            } else if (speedKmh >= 52) {
-                if (w.highway in SIDE_OR_SERVICE && hasAlignedArteryNearby) score += 24.0
-                else if (w.highway in MAIN_ARTERIES && c.distM <= 20.0) score -= 4.0
+                else if (w.highway in MAIN_ARTERIES && c.distM <= 26.0) score -= 7.5
+            } else if (speedKmh >= 45) {
+                if ((w.highway in SIDE_OR_SERVICE || w.isServiceNamed) && hasAlignedArteryNearby) score += 24.0
+                else if (w.highway in MAIN_ARTERIES && !w.isServiceNamed && c.distM <= 22.0) score -= 4.5
             }
 
-            // 4. Resolve explicit directional maxspeed -> maxspeed -> advisory -> Saudi statutory default
-            // Note: NO score bonus for having an explicit tag — prevents a tagged 60 km/h service road from stealing an untagged 100/120 highway!
+            // 5. Resolve explicit directional maxspeed -> maxspeed -> advisory -> Saudi statutory default
             val explicitDir = if (c.travelingForward) w.maxspeedFwd else w.maxspeedBwd
             val explicit = explicitDir ?: w.maxspeed
-            // Guard against mis-tagged low limits (< 60) on main motorways or < 50 on trunks
             val sanitizedExplicit = when {
                 explicit == null -> null
-                w.highway == "motorway" && explicit < 60 -> null
-                w.highway == "trunk" && explicit < 50 -> null
+                w.highway == "motorway" && explicit < 80 -> null
+                w.highway == "trunk" && !w.isServiceNamed && explicit < 60 -> null
                 else -> explicit
             }
             val resolvedLimit = sanitizedExplicit ?: w.advisory ?: saudiDefaultLimit(w) ?: continue
@@ -3179,14 +3370,14 @@ object SpeedLookup {
         val winner = bestCand ?: return SpeedData(null, corridor.cameras, "", fromCache)
         val rawLimit = bestLimit ?: return SpeedData(null, corridor.cameras, "", fromCache)
 
-        // 5. Temporal anti-glitch lock: confirm sudden straightaway limit jumps across 2 consecutive ticks
+        // 6. Temporal anti-glitch lock: confirm sudden straightaway limit jumps across 2 consecutive ticks
         val confirmedLimit: Int
         synchronized(lock) {
             val isSuddenStraightSwitch = prevFresh &&
                 prevLimit != null &&
                 rawLimit != prevLimit &&
                 !clearlyTurned &&
-                prevRoadMinDist <= 24.0 &&
+                prevRoadMinDist <= 26.0 &&
                 winner.way.id != prevWayId &&
                 abs(rawLimit - prevLimit) >= 20
 
@@ -3225,6 +3416,17 @@ object SpeedLookup {
             }
         }
 
-        return SpeedData(confirmedLimit, corridor.cameras, winner.way.name, fromCache)
+        val orientedBearing = if (winner.travelingForward) winner.segBearing else (winner.segBearing + 180.0) % 360.0
+        return SpeedData(
+            limit = confirmedLimit,
+            cameras = corridor.cameras,
+            roadName = winner.way.name,
+            fromCache = fromCache,
+            snappedLat = winner.projLat,
+            snappedLng = winner.projLng,
+            snappedBearing = orientedBearing,
+            snappedDistM = winner.distM,
+            highway = winner.way.highway
+        )
     }
 }

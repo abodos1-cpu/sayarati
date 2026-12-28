@@ -199,8 +199,8 @@ object BundledArabicVoicePack {
             return listOf("make_uturn.ogg")
         }
 
-        // Roundabout (+ optional exit ordinal)
-        if (containsAny(text, "دوار", "الدائري", "مسار دائري")) {
+        // Roundabout (+ optional exit ordinal) — NEVER match bare "الدائري" (Saudi Ring Roads like الطريق الدائري الشرقي!)
+        if (containsAny(text, "دوار", "الدوار", "مسار دائري")) {
             val exitOrdinal = extractOrdinalClip(text)
             return when {
                 exitOrdinal != null -> listOf("roundabout.ogg", "take.ogg", "exit.ogg", exitOrdinal)

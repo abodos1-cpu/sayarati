@@ -210,7 +210,7 @@ import com.example.sayarati.ui.components.Nav3dTurnChevronOverlay
 import com.example.sayarati.ui.components.NightRoadDimmerOverlay
 import com.example.sayarati.ui.components.ProLayoutCallbacks
 import com.example.sayarati.ui.components.ProLayoutState
-import com.example.sayarati.ui.components.ZoomButtons
+import com.example.sayarati.ui.components.UnifiedCoreControlRail
 import com.example.sayarati.ui.components.rememberHudColors
 import com.example.sayarati.ui.components.rememberVoiceSearchController
 import com.example.sayarati.ui.map.Car3DOverlay
@@ -771,7 +771,7 @@ fun MainMapScreen(
         ) {
         val activeLayoutStyle = if (layoutPreviewActive) previewLayoutStyle else uiLayoutStyle
         val effectiveLayout = UiLayoutStyle.resolveEffective(activeLayoutStyle, isLandscapeCar)
-        val proLayoutActive = effectiveLayout != UiLayoutStyle.CLASSIC && !hudEditMode && !searchMap.active && !carCockpitMode
+        val proLayoutActive = effectiveLayout != UiLayoutStyle.CLASSIC && !searchMap.active && !carCockpitMode
         val nowLinkMs = System.currentTimeMillis()
         val phoneBtFreshTop = (nowLinkMs - phoneState.lastBtAt) < 25_000L
         val phoneNetFreshTop = (nowLinkMs - phoneState.lastNetAt) < 60_000L
@@ -809,33 +809,64 @@ fun MainMapScreen(
             }
         }
 
-        // 2. Unrestricted Physical-LTR Free-Move & Live-Resize HUD Canvas
-        //    Every icon, bar, zoom control, compass, coords & shortcut can be dragged & resized freely anywhere on screen!
-        HudFreeCanvas(modifier = Modifier.fillMaxSize().zIndex(8f)) {
-            // 3A. Contextual Top Banner (ONLY shown during active Turn-by-Turn Navigation, Trip Preview, BackGuide, or Theft Alarm)
-            val activePreview = previewTrip
-            val activeBackFrom = if (!isPhone) carStatus.pos else userPos
-            val showTopContextBanner = !(searchMap.active && searchMap.alongRoute) && (
-                activePreview != null ||
-                    nav.active || (nav.loading && nav.route == null) ||
-                    (isPhone && phoneState.alarm) ||
-                    (backMode && tripStart != null && activeBackFrom != null)
-                )
+        // Pre-compute contextual overlay visibility so bottom docks in ALL layouts step aside cleanly (zero overlaps!)
+        val advisorVoiceListening = advisorVoiceCtrl.isListening()
+        val showAdvisorErrorCard = !advisorVoiceListening && !advisorState.loading &&
+            advisorState.floatingCard == null && advisorState.error != null && sheet == ActiveSheet.NONE
+        val hasAdvisorOverlay = advisorVoiceListening ||
+            advisorState.loading ||
+            advisorState.floatingCard != null ||
+            showAdvisorErrorCard
+        val hasPrimaryContextualCard = hasAdvisorOverlay ||
+            longDriveMinutes != null ||
+            activeHazardWarning != null ||
+            hazardBarOpen ||
+            selectedHazard != null ||
+            selectedTower != null ||
+            (nav.previewMode && nav.route != null) ||
+            identify.visible
+        val showFasterRouteBanner = nav.active && nav.fasterRoute != null
+        val showSmartCommute = !nav.active && !nav.previewMode && !searchMap.active &&
+            !hasPrimaryContextualCard && smartCommute != null
+        val hasContextualCard = longDriveMinutes != null ||
+            activeHazardWarning != null ||
+            hazardBarOpen ||
+            selectedHazard != null ||
+            selectedTower != null ||
+            (nav.previewMode && nav.route != null) ||
+            identify.visible ||
+            showFasterRouteBanner ||
+            showSmartCommute
+        val activePreview = previewTrip
+        val activeBackFrom = if (!isPhone) carStatus.pos else userPos
+        val showTopContextBanner = !(searchMap.active && searchMap.alongRoute) && (
+            activePreview != null ||
+                nav.active || (nav.loading && nav.route == null) ||
+                (isPhone && phoneState.alarm) ||
+                (backMode && tripStart != null && activeBackFrom != null)
+            )
 
+        // 2. Unrestricted Physical-LTR Free-Move & Live-Resize HUD Canvas
+        //    Every icon, header, bar, compass, coords & shortcut in Classic mode is 100% freely movable & resizable with zero silent overrides!
+        HudFreeCanvas(modifier = Modifier.fillMaxSize().zIndex(15f)) {
+            // 3A. Contextual Top Banner (ONLY shown during active Turn-by-Turn Navigation, Trip Preview, BackGuide, or Theft Alarm)
             if (showTopContextBanner) {
                 val topPos = anchorFor("top_bar")
                 val hc = rememberHudColors()
-                // On wide landscape car head-units, keep the nav banner sleek & corner-docked (~336dp)
-                // so the entire central road view ahead of the 3D car stays 100% unobstructed!
                 val isNavBannerOnly = activePreview == null && (nav.active || (nav.loading && nav.route == null))
                 val smartBannerWidth = if (isLandscapeCar && isNavBannerOnly) {
-                    (screenWidth * 0.42f).coerceIn(290.dp, 350.dp)
+                    (screenWidth * 0.44f).coerceIn(280.dp, 360.dp)
                 } else {
                     barWidth
                 }
                 val isDefaultCenterTop = kotlin.math.abs(topPos.xFrac - 0.50f) < 0.06f
-                val effectiveTopX = if (isLandscapeCar && isNavBannerOnly && isDefaultCenterTop && !hudEditMode) 0.77f else topPos.xFrac
-                val effectiveTopY = if (isLandscapeCar && isNavBannerOnly && topPos.yFrac < 0.14f && !hudEditMode) 0.10f else topPos.yFrac
+                val effectiveTopX = when {
+                    hudEditMode -> topPos.xFrac
+                    isLandscapeCar && isNavBannerOnly && isDefaultCenterTop && proLayoutActive && effectiveLayout == UiLayoutStyle.CARPLAY_PRO -> 0.56f
+                    isLandscapeCar && isNavBannerOnly && isDefaultCenterTop && proLayoutActive && effectiveLayout == UiLayoutStyle.MBUX_SPLIT -> 0.66f
+                    else -> topPos.xFrac
+                }
+                val effectiveTopY = topPos.yFrac
 
                 DraggableHudSlot(
                     slotKey = "top_bar",
@@ -952,305 +983,271 @@ fun MainMapScreen(
             val normBearing = ((camera.bearing % 360.0) + 360.0) % 360.0
             val mapRotatedOffNorth = normBearing > 5.0 && normBearing < 355.0
 
-            // 3A-2. Top-Center Clean Professional Header: City/Desert Switcher + Live GPS/Car Link Pill + 1-Tap Virtual Preview Launcher
-            if (!hudEditMode && !searchFocus && !showTopContextBanner && !suppressClassicHud && !hudIdleHidden) {
+            // 3A-2. Freely Movable & Resizable Top Header: City/Desert Switcher + Live GPS/Car Link Pill + Layout Studio
+            if ((hudEditMode && !suppressClassicHud) || (!searchFocus && !showTopContextBanner && !suppressClassicHud && !hudIdleHidden)) {
                 val badgePos = if (!isPhone) carStatus.pos else userPos
                 val topHeaderHc = rememberHudColors()
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = if (layoutPreviewActive) 104.dp else 8.dp, start = 12.dp, end = 12.dp)
+                val headerPos = anchorFor("top_header")
+                val headerY = if (layoutPreviewActive && !hudEditMode) (headerPos.yFrac + 0.11f).coerceAtMost(0.32f) else headerPos.yFrac
+                DraggableHudSlot(
+                    slotKey = "top_header",
+                    xFrac = headerPos.xFrac,
+                    yFrac = headerY,
+                    scale = headerPos.scale,
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
+                    editMode = hudEditMode,
+                    selected = selectedHudKey == "top_header",
+                    onSelect = { selectSlot("top_header") },
+                    onDirectCustomize = { directCustomizeSlot("top_header") },
+                    onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "top_header", x, y) },
+                    onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "top_header", s) }
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        CityDesertModePill(
-                            mode = drivingEnvMode,
-                            onSelect = { env ->
-                                hudWakeNonce++
-                                vm.setDrivingEnvMode(env)
-                            }
-                        )
-                        LiveLinkStatusPill(
-                            label = sharedLinkLabel,
-                            dotColor = sharedLinkDotColor,
-                            onClick = {
-                                hudWakeNonce++
-                                if (isPhone) vm.findCar() else vm.locateMe()
-                            }
-                        )
-                        if (!layoutPreviewActive) {
-                            Surface(
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CityDesertModePill(
+                                mode = drivingEnvMode,
+                                onSelect = { env ->
+                                    hudWakeNonce++
+                                    if (!hudEditMode) vm.setDrivingEnvMode(env)
+                                }
+                            )
+                            LiveLinkStatusPill(
+                                label = sharedLinkLabel,
+                                dotColor = sharedLinkDotColor,
                                 onClick = {
                                     hudWakeNonce++
-                                    sheet = ActiveSheet.LAYOUT_STUDIO
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                color = topHeaderHc.surface,
-                                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.72f)),
-                                shadowElevation = 5.dp,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("header_layout_studio_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    if (!hudEditMode) {
+                                        if (isPhone) vm.findCar() else vm.locateMe()
+                                    }
+                                }
+                            )
+                            if (!layoutPreviewActive) {
+                                Surface(
+                                    onClick = {
+                                        hudWakeNonce++
+                                        if (!hudEditMode) sheet = ActiveSheet.LAYOUT_STUDIO
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = topHeaderHc.surface,
+                                    border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.72f)),
+                                    shadowElevation = 5.dp,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("header_layout_studio_btn")
                                 ) {
-                                    Icon(
-                                        Icons.Filled.Style,
-                                        contentDescription = "معاينة ومقارنة الواجهات",
-                                        tint = SayAccent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    if (!isCompact) {
-                                        Text(
-                                            text = "الواجهات",
-                                            color = topHeaderHc.textPrimary,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Black,
-                                            maxLines = 1
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Style,
+                                            contentDescription = "معاينة ومقارنة الواجهات",
+                                            tint = SayAccent,
+                                            modifier = Modifier.size(16.dp)
                                         )
+                                        if (!isCompact) {
+                                            Text(
+                                                text = "الواجهات",
+                                                color = topHeaderHc.textPrimary,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Black,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    AnimatedVisibility(
-                        visible = isDesertEnv && !navFocus,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically()
-                    ) {
-                        DesertTelemetryStrip(
-                            lat = badgePos?.lat ?: camera.lat,
-                            lng = badgePos?.lng ?: camera.lng,
-                            solarHint = solarHint,
-                            backModeActive = backMode,
-                            onCopyCoords = { copyText(it, "تم نسخ الإحداثية ✅") },
-                            onOpenDesertGuide = { openDesertGuideAtCurrent() },
-                            onNearestTower = { vm.findNearestTower() },
-                            onToggleBackMode = { vm.toggleBackMode() },
-                            onOpenOfflineMaps = { sheet = ActiveSheet.OFFLINE },
-                            modifier = Modifier.widthIn(max = barWidth)
-                        )
+                        AnimatedVisibility(
+                            visible = isDesertEnv && !navFocus && !hudEditMode,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            DesertTelemetryStrip(
+                                lat = badgePos?.lat ?: camera.lat,
+                                lng = badgePos?.lng ?: camera.lng,
+                                solarHint = solarHint,
+                                backModeActive = backMode,
+                                onCopyCoords = { copyText(it, "تم نسخ الإحداثية ✅") },
+                                onOpenDesertGuide = { openDesertGuideAtCurrent() },
+                                onNearestTower = { vm.findNearestTower() },
+                                onToggleBackMode = { vm.toggleBackMode() },
+                                onOpenOfflineMaps = { sheet = ActiveSheet.OFFLINE },
+                                modifier = Modifier.widthIn(max = barWidth)
+                            )
+                        }
                     }
                 }
             }
 
-            // 3B. Smart Compass — in City mode appears when map rotates off North; always visible in Desert mode (clamped below telemetry strip!)
-            val showSmartCompass = hudEditMode || (!searchFocus && !suppressClassicHud && !hudIdleHidden && (isDesertEnv || mapRotatedOffNorth))
+            // 3B. Smart Compass — 100% respects exact user-saved position (zero forced jumps!)
+            val showSmartCompass = (hudEditMode && !suppressClassicHud) || (!searchFocus && !suppressClassicHud && !hudIdleHidden && (isDesertEnv || mapRotatedOffNorth))
             if (showSmartCompass) {
-            val compassPos = anchorFor("compass")
-            val effectiveCompassY = if (isDesertEnv && !hudEditMode && compassPos.yFrac < 0.22f) 0.23f else compassPos.yFrac
-            DraggableHudSlot(
-                slotKey = "compass",
-                xFrac = compassPos.xFrac,
-                yFrac = effectiveCompassY,
-                scale = if (navFocus) compassPos.scale * 0.80f else compassPos.scale,
-                containerWidthPx = containerW,
-                containerHeightPx = containerH,
-                editMode = hudEditMode,
-                selected = selectedHudKey == "compass",
-                allowLongPressSelect = false,
-                onSelect = { selectSlot("compass") },
-                onDirectCustomize = { directCustomizeSlot("compass") },
-                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "compass", x, y) },
-                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "compass", s) }
-            ) {
-                CompassButton(
-                    bearing = camera.bearing,
-                    compact = isCompact || navFocus,
-                    onResetNorth = { if (!hudEditMode) vm.mapController.resetNorth() },
-                    onOpenProCompass = { if (!hudEditMode) openDesertGuideAtCurrent() }
-                )
-            }
-            }
-
-            // 3B-2. ALWAYS-VISIBLE Zoom Controls (+ / - / 3D) — essential for non-touch car screens, D-pad & rotary knobs!
-            val sidePos = anchorFor("side_controls")
-            val rawZoomPos = anchorFor("zoom_controls")
-            val zoomXResolved = if (!hudEditMode && kotlin.math.abs(rawZoomPos.xFrac - sidePos.xFrac) < 0.16f) {
-                if (sidePos.xFrac < 0.5f) 0.90f else 0.10f
-            } else rawZoomPos.xFrac
-            val zoomYResolved = if (!hudEditMode && rawZoomPos.yFrac < 0.44f) 0.50f else rawZoomPos.yFrac
-            if (hudEditMode || (!searchFocus && !suppressClassicHud && !hudIdleHidden)) {
-            DraggableHudSlot(
-                slotKey = "zoom_controls",
-                xFrac = zoomXResolved,
-                yFrac = zoomYResolved,
-                scale = if (navFocus) rawZoomPos.scale * 0.90f else rawZoomPos.scale,
-                containerWidthPx = containerW,
-                containerHeightPx = containerH,
-                editMode = hudEditMode,
-                selected = selectedHudKey == "zoom_controls",
-                onSelect = { selectSlot("zoom_controls") },
-                onDirectCustomize = { directCustomizeSlot("zoom_controls") },
-                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "zoom_controls", x, y) },
-                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "zoom_controls", s) }
-            ) {
-                ZoomButtons(
-                    is3d = is3dMode || camera.tilt > 5.0,
-                    compact = isCompact && !isLandscapeCar,
-                    onZoomIn = {
-                        hudWakeNonce++
-                        if (!hudEditMode) vm.mapController.zoomIn()
-                    },
-                    onZoomOut = {
-                        hudWakeNonce++
-                        if (!hudEditMode) vm.mapController.zoomOut()
-                    },
-                    onToggle3d = {
-                        hudWakeNonce++
-                        if (!hudEditMode) vm.toggleNavigation3d()
-                    }
-                )
-            }
-            }
-
-            // 3C. Decluttered Side Controls Rail — essential quick actions only (Tesla 3D & Trail Record live neatly in Bottom Dock Tools unless active!)
-            if (hudEditMode || (!searchFocus && !suppressClassicHud && !hudIdleHidden)) {
-            val effectiveSideY = if (!hudEditMode && sidePos.yFrac < 0.46f) 0.52f else sidePos.yFrac
-            val sideHc = rememberHudColors()
-            DraggableHudSlot(
-                slotKey = "side_controls",
-                xFrac = sidePos.xFrac,
-                yFrac = effectiveSideY,
-                scale = if (navFocus) sidePos.scale * 0.86f else sidePos.scale,
-                containerWidthPx = containerW,
-                containerHeightPx = containerH,
-                editMode = hudEditMode,
-                selected = selectedHudKey == "side_controls",
-                onSelect = { selectSlot("side_controls") },
-                onDirectCustomize = { directCustomizeSlot("side_controls") },
-                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "side_controls", x, y) },
-                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "side_controls", s) }
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                val compassPos = anchorFor("compass")
+                DraggableHudSlot(
+                    slotKey = "compass",
+                    xFrac = compassPos.xFrac,
+                    yFrac = compassPos.yFrac,
+                    scale = if (navFocus) compassPos.scale * 0.84f else compassPos.scale,
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
+                    editMode = hudEditMode,
+                    selected = selectedHudKey == "compass",
+                    allowLongPressSelect = true,
+                    onSelect = { selectSlot("compass") },
+                    onDirectCustomize = { directCustomizeSlot("compass") },
+                    onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "compass", x, y) },
+                    onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "compass", s) }
                 ) {
-                    SideBtn(
-                        icon = follow.icon,
-                        contentDescription = if (follow == FollowMode.FREE) "موقعي" else follow.label,
-                        active = follow != FollowMode.FREE,
-                        compact = isCompact,
-                        onClick = {
-                            hudWakeNonce++
-                            if (!hudEditMode) vm.cycleFollow()
-                        },
-                        tag = "side_follow_btn"
+                    CompassButton(
+                        bearing = camera.bearing,
+                        compact = isCompact || navFocus,
+                        onResetNorth = { if (!hudEditMode) vm.mapController.resetNorth() },
+                        onOpenProCompass = { if (!hudEditMode) openDesertGuideAtCurrent() }
                     )
-                    // Always 1-tap Find My Car in Phone Mode (works even while riding inside the car!)
-                    if (!navFocus && isPhone) {
-                        SideBtn(
-                            icon = Icons.Filled.DirectionsCar,
-                            contentDescription = "وين سيارتي",
-                            active = followCarActive,
-                            compact = isCompact,
-                            onClick = {
-                                hudWakeNonce++
-                                if (!hudEditMode) vm.findCar()
-                            },
-                            tag = "side_find_car_btn"
-                        )
-                    }
-                    // Show active live pill only when Trail Recording is running (otherwise accessible cleanly in Bottom Dock Tools)
-                    if (phoneRecording) {
-                        Surface(
-                            onClick = {
-                                hudWakeNonce++
-                                if (!hudEditMode) vm.toggleTrailRecording()
-                            },
-                            shape = CircleShape,
-                            color = SayRed,
-                            border = BorderStroke(1.8.dp, Color.White.copy(alpha = 0.9f)),
-                            shadowElevation = 6.dp,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("side_record_trail_active_btn")
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                }
+            }
+
+            // 3C. Slim Utility Side Controls (Layers + active live badges only — Locate/FindCar/Hazard/Zoom live inside UnifiedCoreControlRail!)
+            val sidePos = anchorFor("side_controls")
+            if ((hudEditMode && !suppressClassicHud) || (!searchFocus && !suppressClassicHud && !hudIdleHidden)) {
+                DraggableHudSlot(
+                    slotKey = "side_controls",
+                    xFrac = sidePos.xFrac,
+                    yFrac = sidePos.yFrac,
+                    scale = if (navFocus) sidePos.scale * 0.88f else sidePos.scale,
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
+                    editMode = hudEditMode,
+                    selected = selectedHudKey == "side_controls",
+                    onSelect = { selectSlot("side_controls") },
+                    onDirectCustomize = { directCustomizeSlot("side_controls") },
+                    onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "side_controls", x, y) },
+                    onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "side_controls", s) }
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (!navFocus || hudEditMode) {
+                            SideBtn(
+                                Icons.Filled.Layers,
+                                "الطبقات",
+                                {
+                                    hudWakeNonce++
+                                    if (!hudEditMode) sheet = ActiveSheet.LAYERS
+                                },
+                                compact = isCompact,
+                                tag = "side_layers_btn"
+                            )
+                        }
+                        if (!navFocus && !isCompact) {
+                            SideBtn(
+                                Icons.Filled.Search,
+                                "بحث",
+                                {
+                                    hudWakeNonce++
+                                    if (!hudEditMode) sheet = ActiveSheet.SEARCH
+                                },
+                                compact = false,
+                                tag = "side_search_btn"
+                            )
+                        }
+                        if (phoneRecording) {
+                            Surface(
+                                onClick = {
+                                    hudWakeNonce++
+                                    if (!hudEditMode) vm.toggleTrailRecording()
+                                },
+                                shape = CircleShape,
+                                color = SayRed,
+                                border = BorderStroke(1.8.dp, Color.White.copy(alpha = 0.9f)),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("side_record_trail_active_btn")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.StopCircle,
-                                    contentDescription = "إيقاف تسجيل المسار",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                                Text(
-                                    text = "إيقاف",
-                                    color = Color.White,
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.Black,
-                                    maxLines = 1
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.StopCircle,
+                                        contentDescription = "إيقاف تسجيل المسار",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Text(
+                                        text = "إيقاف",
+                                        color = Color.White,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
-                    }
-                    // Show active live pill only when Night Road Dimmer is enabled
-                    if (nightRoadDimmer) {
-                        Surface(
-                            onClick = {
-                                hudWakeNonce++
-                                if (!hudEditMode) vm.toggleNightRoadDimmer()
-                            },
-                            shape = CircleShape,
-                            color = Color(0xFF1E293B),
-                            border = BorderStroke(1.6.dp, Color(0xFFFBBF24)),
-                            shadowElevation = 6.dp,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("side_night_dimmer_active_btn")
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                        if (nightRoadDimmer) {
+                            Surface(
+                                onClick = {
+                                    hudWakeNonce++
+                                    if (!hudEditMode) vm.toggleNightRoadDimmer()
+                                },
+                                shape = CircleShape,
+                                color = Color(0xFF1E293B),
+                                border = BorderStroke(1.6.dp, Color(0xFFFBBF24)),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("side_night_dimmer_active_btn")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.DarkMode,
-                                    contentDescription = "إيقاف التعتيم الليلي",
-                                    tint = Color(0xFFFBBF24),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "تعتيم",
-                                    color = Color.White,
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Black,
-                                    maxLines = 1
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DarkMode,
+                                        contentDescription = "إيقاف التعتيم الليلي",
+                                        tint = Color(0xFFFBBF24),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "تعتيم",
+                                        color = Color.White,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
-                    }
-                    if (!navFocus && convoyState.active) {
-                        SideBtn(
-                            icon = Icons.Filled.Groups,
-                            contentDescription = "القافلة (${convoyState.members.size})",
-                            active = true,
-                            compact = isCompact,
-                            onClick = { if (!hudEditMode) sheet = ActiveSheet.CONVOY },
-                            tag = "side_convoy_btn"
-                        )
-                    }
-                    if (!navFocus && !isCompact) {
-                        SideBtn(Icons.Filled.Search, "بحث", { if (!hudEditMode) sheet = ActiveSheet.SEARCH }, compact = false, tag = "side_search_btn")
-                    }
-                    if (!navFocus) {
-                        SideBtn(Icons.Filled.Layers, "الطبقات", { if (!hudEditMode) sheet = ActiveSheet.LAYERS }, compact = isCompact, tag = "side_layers_btn")
+                        if (!navFocus && convoyState.active) {
+                            SideBtn(
+                                icon = Icons.Filled.Groups,
+                                contentDescription = "القافلة (${convoyState.members.size})",
+                                active = true,
+                                compact = isCompact,
+                                onClick = {
+                                    hudWakeNonce++
+                                    if (!hudEditMode) sheet = ActiveSheet.CONVOY
+                                },
+                                tag = "side_convoy_btn"
+                            )
+                        }
                     }
                 }
             }
-            }
 
-            // 3D. Coords Badge — hidden in City mode (Desert mode shows it inside DesertTelemetryStrip); editable in HUD Edit Mode
-            if (hudEditMode) {
+            // 3D. Coords Badge — sits cleanly below HudEditBanner in edit mode with zero overlap!
+            if (hudEditMode && !suppressClassicHud) {
                 val coordsPos = anchorFor("coords")
                 val badgePos = if (!isPhone) carStatus.pos else userPos
                 DraggableHudSlot(
@@ -1276,7 +1273,7 @@ fun MainMapScreen(
                 }
             }
 
-            // 3E. Speed Badge — freely movable & resizable (hidden when Car Cockpit already shows oversized telemetry)
+            // 3E. Speed Badge — freely movable & resizable
             val speedPos = anchorFor("speed")
             val effectiveSpeed = if (hudEditMode && speed.speed < 5 && speed.camDist == null) {
                 speed.copy(speed = 80, limit = speed.limit ?: 120)
@@ -1304,57 +1301,19 @@ fun MainMapScreen(
                 }
             }
 
-            // 3E-2. 1-Tap Quick Road Hazard Button — auto-hides cleanly on idle and wakes on touch!
-            if (hudEditMode || (!searchFocus && !suppressClassicHud && !hudIdleHidden)) {
-            val hazardBtnPos = anchorFor("hazard_btn")
-            DraggableHudSlot(
-                slotKey = "hazard_btn",
-                xFrac = hazardBtnPos.xFrac,
-                yFrac = hazardBtnPos.yFrac,
-                scale = if (navFocus) hazardBtnPos.scale * 0.86f else hazardBtnPos.scale,
-                containerWidthPx = containerW,
-                containerHeightPx = containerH,
-                editMode = hudEditMode,
-                selected = selectedHudKey == "hazard_btn",
-                allowLongPressSelect = false,
-                onSelect = { selectSlot("hazard_btn") },
-                onDirectCustomize = { directCustomizeSlot("hazard_btn") },
-                onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "hazard_btn", x, y) },
-                onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "hazard_btn", s) }
-            ) {
-                QuickHazardFloatingButton(
-                    expanded = hazardBarOpen,
-                    lastType = lastHazardType,
-                    convoyActive = convoyState.active,
-                    compact = isCompact || navFocus,
-                    editMode = hudEditMode,
-                    onToggleBar = {
-                        hudWakeNonce++
-                        hazardBarOpen = !hazardBarOpen
-                    },
-                    onInstantDrop = {
-                        hudWakeNonce++
-                        hazardBarOpen = false
-                        vm.quickDropLastHazard()
-                    }
-                )
-            }
-            }
-
-            // 3E-3. Draggable Floating Smart AI Advisor Button — auto-hides cleanly on idle and wakes on touch!
-            if (hudEditMode || (!searchFocus && !suppressClassicHud && !hudIdleHidden)) {
+            // 3E-2. Draggable Floating Smart AI Advisor Button — 100% respects exact user-saved position!
+            if ((hudEditMode && !suppressClassicHud) || (!searchFocus && !suppressClassicHud && !hudIdleHidden)) {
                 val aiPos = anchorFor("ai_advisor")
-                val effectiveAiY = if (isDesertEnv && !hudEditMode && aiPos.yFrac < 0.26f) 0.27f else aiPos.yFrac
                 DraggableHudSlot(
                     slotKey = "ai_advisor",
                     xFrac = aiPos.xFrac,
-                    yFrac = effectiveAiY,
-                    scale = if (navFocus) aiPos.scale * 0.86f else aiPos.scale,
+                    yFrac = aiPos.yFrac,
+                    scale = if (navFocus) aiPos.scale * 0.88f else aiPos.scale,
                     containerWidthPx = containerW,
                     containerHeightPx = containerH,
                     editMode = hudEditMode,
                     selected = selectedHudKey == "ai_advisor",
-                    allowLongPressSelect = false,
+                    allowLongPressSelect = true,
                     onSelect = { selectSlot("ai_advisor") },
                     onDirectCustomize = { directCustomizeSlot("ai_advisor") },
                     onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "ai_advisor", x, y) },
@@ -1379,13 +1338,13 @@ fun MainMapScreen(
                 }
             }
 
-            // 3F. Thumb-Friendly Decluttered Bottom Drive Dock — auto-hides during Search, Nav, Car Cockpit, Pro Layouts & Auto-Hide Driving!
-            if (hudEditMode || (!searchFocus && !navFocus && !suppressClassicHud && !hudIdleHidden)) {
+            // 3F. Thumb-Friendly Decluttered Bottom Drive Dock — steps aside cleanly when Identify/Hazard/Preview/Nav opens!
+            if ((hudEditMode && !suppressClassicHud) || (!searchFocus && !navFocus && !suppressClassicHud && !hudIdleHidden && !hasContextualCard && !hasAdvisorOverlay)) {
                 val bottomPos = anchorFor("bottom_bar")
                 DraggableHudSlot(
                     slotKey = "bottom_bar",
                     xFrac = bottomPos.xFrac,
-                    yFrac = if (dockToolsExpanded && !hudEditMode) (bottomPos.yFrac - 0.055f).coerceAtLeast(0.78f) else bottomPos.yFrac,
+                    yFrac = if (dockToolsExpanded && !hudEditMode) (bottomPos.yFrac - 0.055f).coerceAtLeast(0.76f) else bottomPos.yFrac,
                     scale = bottomPos.scale,
                     containerWidthPx = containerW,
                     containerHeightPx = containerH,
@@ -1471,68 +1430,106 @@ fun MainMapScreen(
                 }
             }
 
-            // 3G. User-Added Custom Shortcuts — auto-hides during Search, Navigation, Cockpit, Pro Layouts & Auto-Hide!
-            if (hudEditMode || (!searchFocus && !navFocus && !suppressClassicHud && !hudIdleHidden)) {
-            hudLayout.shortcuts.forEach { pin ->
-                val spec = HudShortcutCatalog.byId(pin.id) ?: return@forEach
-                val key = "sc_${pin.id}"
+            // 3G. User-Added Custom Shortcuts — 100% freely movable & resizable anywhere on screen!
+            if ((hudEditMode && !suppressClassicHud) || (!searchFocus && !navFocus && !suppressClassicHud && !hudIdleHidden)) {
+                hudLayout.shortcuts.forEach { pin ->
+                    val spec = HudShortcutCatalog.byId(pin.id) ?: return@forEach
+                    val key = "sc_${pin.id}"
+                    DraggableHudSlot(
+                        slotKey = key,
+                        xFrac = pin.xFrac,
+                        yFrac = pin.yFrac,
+                        scale = pin.scale,
+                        containerWidthPx = containerW,
+                        containerHeightPx = containerH,
+                        editMode = hudEditMode,
+                        selected = selectedHudKey == key,
+                        onSelect = { selectSlot(key) },
+                        onDirectCustomize = { directCustomizeSlot(key) },
+                        onPositionCommitted = { x, y -> AppPrefs.moveHudShortcut(isPhone, pin.id, x, y) },
+                        onScaleCommitted = { s -> AppPrefs.scaleHudShortcut(isPhone, pin.id, s) },
+                        onRemove = {
+                            if (selectedHudKey == key) selectedHudKey = null
+                            AppPrefs.removeHudShortcut(isPhone, pin.id)
+                        }
+                    ) {
+                        FloatingShortcutButton(
+                            spec = spec,
+                            compact = isCompact,
+                            editMode = hudEditMode,
+                            onClick = { triggerCustomShortcut(pin.id) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3H. UNIVERSAL EDITABLE CORE CONTROL RAIL (+ / − / 2D-3D / Locate Me / Find My Car / Quick Hazard)
+        //     Attached cleanly together and freely movable & resizable across ALL app layouts (Classic, CarPlay Pro, MBUX Split, Minimal Clean)!
+        val coreSearchFocus = searchMap.active && !hudEditMode
+        val coreNavFocus = (nav.active || nav.previewMode) && !hudEditMode
+        if (hudEditMode || (!coreSearchFocus && !hudIdleHidden)) {
+            val corePos = anchorFor("core_controls")
+            HudFreeCanvas(modifier = Modifier.fillMaxSize().zIndex(17f)) {
                 DraggableHudSlot(
-                    slotKey = key,
-                    xFrac = pin.xFrac,
-                    yFrac = pin.yFrac,
-                    scale = pin.scale,
+                    slotKey = "core_controls",
+                    xFrac = corePos.xFrac,
+                    yFrac = corePos.yFrac,
+                    scale = if (coreNavFocus && !hudEditMode) corePos.scale * 0.92f else corePos.scale,
                     containerWidthPx = containerW,
                     containerHeightPx = containerH,
                     editMode = hudEditMode,
-                    selected = selectedHudKey == key,
-                    onSelect = { selectSlot(key) },
-                    onDirectCustomize = { directCustomizeSlot(key) },
-                    onPositionCommitted = { x, y -> AppPrefs.moveHudShortcut(isPhone, pin.id, x, y) },
-                    onScaleCommitted = { s -> AppPrefs.scaleHudShortcut(isPhone, pin.id, s) },
-                    onRemove = {
-                        if (selectedHudKey == key) selectedHudKey = null
-                        AppPrefs.removeHudShortcut(isPhone, pin.id)
-                    }
+                    selected = selectedHudKey == "core_controls",
+                    allowLongPressSelect = true,
+                    onSelect = { selectSlot("core_controls") },
+                    onDirectCustomize = { directCustomizeSlot("core_controls") },
+                    onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "core_controls", x, y) },
+                    onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "core_controls", s) }
                 ) {
-                    FloatingShortcutButton(
-                        spec = spec,
-                        compact = isCompact,
+                    UnifiedCoreControlRail(
+                        is3d = is3dMode || camera.tilt > 5.0,
+                        followIcon = follow.icon,
+                        followActive = follow != FollowMode.FREE,
+                        followLabel = if (follow == FollowMode.FREE) "تحديد موقعي" else follow.label,
+                        findCarActive = followCarActive,
+                        hazardExpanded = hazardBarOpen,
+                        compact = isCompact || isLandscapeCar,
                         editMode = hudEditMode,
-                        onClick = { triggerCustomShortcut(pin.id) }
+                        onZoomIn = {
+                            hudWakeNonce++
+                            vm.mapController.zoomIn()
+                        },
+                        onZoomOut = {
+                            hudWakeNonce++
+                            vm.mapController.zoomOut()
+                        },
+                        onToggle3d = {
+                            hudWakeNonce++
+                            vm.toggleNavigation3d()
+                        },
+                        onLocateMe = {
+                            hudWakeNonce++
+                            vm.cycleFollow()
+                        },
+                        onFindCar = {
+                            hudWakeNonce++
+                            if (isPhone) vm.findCar() else vm.locateMe()
+                        },
+                        onToggleHazard = {
+                            hudWakeNonce++
+                            hazardBarOpen = !hazardBarOpen
+                        },
+                        onInstantHazardDrop = {
+                            hudWakeNonce++
+                            hazardBarOpen = false
+                            vm.quickDropLastHazard()
+                        }
                     )
                 }
-            }
             }
         }
 
         // 4. Contextual Floating Cards (Faster Route Alert / Smart Commute / Long-Drive Rest Reminder / Hazard Alert / Drop Bar / Selected Hazard / Route Preview / Smart Identify)
-        val advisorVoiceListening = advisorVoiceCtrl.isListening()
-        val showAdvisorErrorCard = !advisorVoiceListening && !advisorState.loading &&
-            advisorState.floatingCard == null && advisorState.error != null && sheet == ActiveSheet.NONE
-        val hasAdvisorOverlay = advisorVoiceListening ||
-            advisorState.loading ||
-            advisorState.floatingCard != null ||
-            showAdvisorErrorCard
-        val hasPrimaryContextualCard = hasAdvisorOverlay ||
-            longDriveMinutes != null ||
-            activeHazardWarning != null ||
-            hazardBarOpen ||
-            selectedHazard != null ||
-            selectedTower != null ||
-            (nav.previewMode && nav.route != null) ||
-            identify.visible
-        val showFasterRouteBanner = nav.active && nav.fasterRoute != null
-        val showSmartCommute = !nav.active && !nav.previewMode && !searchMap.active &&
-            !hasPrimaryContextualCard && smartCommute != null
-        val hasContextualCard = longDriveMinutes != null ||
-            activeHazardWarning != null ||
-            hazardBarOpen ||
-            selectedHazard != null ||
-            selectedTower != null ||
-            (nav.previewMode && nav.route != null) ||
-            identify.visible ||
-            showFasterRouteBanner ||
-            showSmartCommute
         if (!hudEditMode && hasAdvisorOverlay) {
             val cockpitAtBottom = !isLandscapeCar && (carCockpitMode && !searchMap.active)
             Column(
@@ -1822,29 +1819,40 @@ fun MainMapScreen(
                         offlineOnly = identify.offlineOnly,
                         distanceText = identify.distanceText,
                         onNavigate = {
-                            val la = identify.lat
-                            val lo = identify.lng
+                            val top = identify.hits.firstOrNull()
+                            val la = top?.lat ?: identify.lat
+                            val lo = top?.lng ?: identify.lng
                             if (la != null && lo != null) {
-                                val title = identify.hits.firstOrNull()?.title ?: "موقع محدد"
+                                val title = top?.title ?: "موقع محدد"
                                 vm.clearIdentify()
                                 vm.startNavigation(la, lo, title)
                             }
                         },
                         onSavePin = {
-                            val la = identify.lat
-                            val lo = identify.lng
+                            val top = identify.hits.firstOrNull()
+                            val la = top?.lat ?: identify.lat
+                            val lo = top?.lng ?: identify.lng
                             if (la != null && lo != null) {
-                                val title = identify.hits.firstOrNull()?.title ?: ""
+                                val title = top?.title ?: ""
                                 vm.clearIdentify()
                                 pinDraft = Triple(la, lo, title)
                             }
                         },
                         onDetails = {
-                            val la = identify.lat
-                            val lo = identify.lng
+                            val top = identify.hits.firstOrNull()
+                            val la = top?.lat ?: identify.lat
+                            val lo = top?.lng ?: identify.lng
                             if (la != null && lo != null) {
-                                val topTitle = identify.hits.firstOrNull()?.title ?: "تفاصيل الموقع"
-                                selectedPlace = Place(topTitle, identify.hits.firstOrNull()?.sub ?: "", la, lo)
+                                val topTitle = top?.title ?: "تفاصيل الموقع"
+                                selectedPlace = Place(topTitle, top?.sub ?: "", la, lo)
+                                sheet = ActiveSheet.PLACE
+                            }
+                        },
+                        onSelectHit = { chosen ->
+                            val la = chosen.lat ?: identify.lat
+                            val lo = chosen.lng ?: identify.lng
+                            if (la != null && lo != null) {
+                                selectedPlace = Place(chosen.title, chosen.sub ?: "", la, lo)
                                 sheet = ActiveSheet.PLACE
                             }
                         },
@@ -1936,7 +1944,9 @@ fun MainMapScreen(
                 advisorListening = advisorVoiceCtrl.isListening(),
                 previewBannerOffsetTop = if (layoutPreviewActive) 106.dp else 0.dp,
                 isVirtualPreviewSimulated = layoutPreviewActive && previewSimulateDrive,
-                hudIdleHidden = hudIdleHidden && !layoutPreviewActive
+                hudIdleHidden = hudIdleHidden && !layoutPreviewActive && !hudEditMode,
+                hideTopBarForNav = showTopContextBanner,
+                hideBottomDock = hasContextualCard || hasAdvisorOverlay
             )
             val proCallbacks = ProLayoutCallbacks(
                 onZoomIn = { hudWakeNonce++; vm.mapController.zoomIn() },
@@ -1980,7 +1990,12 @@ fun MainMapScreen(
                 onOpenLayers = { hudWakeNonce++; sheet = ActiveSheet.LAYERS },
                 onToggleRecordTrail = { hudWakeNonce++; vm.toggleTrailRecording() },
                 onOpenMoreTools = { hudWakeNonce++; sheet = ActiveSheet.MORE },
-                onOpenLayoutStudio = { hudWakeNonce++; sheet = ActiveSheet.LAYOUT_STUDIO }
+                onOpenLayoutStudio = { hudWakeNonce++; sheet = ActiveSheet.LAYOUT_STUDIO },
+                onEditHudLayout = {
+                    hudWakeNonce++
+                    hudEditMode = true
+                    selectedHudKey = "core_controls"
+                }
             )
             Box(modifier = Modifier.fillMaxSize().zIndex(14f)) {
                 when (effectiveLayout) {
@@ -2483,7 +2498,7 @@ fun MainMapScreen(
                     PlaceSheetContent(
                         place = p,
                         userOrigin = vm.currentUserOrigin(),
-                        hits = if (identify.lat == p.lat && identify.lng == p.lng) identify.hits else emptyList(),
+                        hits = if (identify.lat != null && identify.lng != null && GeoMath.meters(identify.lat!!, identify.lng!!, p.lat, p.lng) <= 250.0) identify.hits else emptyList(),
                         recommended = recKey in recommendedPlaces,
                         reviews = selectedPlaceReviews,
                         reviewsLoading = reviewsLoading,

@@ -35,8 +35,8 @@ data class StabilizedFix(
  * 3. Stationary drift & heading wobble at red lights or when parked.
  */
 class GpsStabilizer(
-    private val coldStartMaxAccM: Float = 180f,
-    private val lockedMaxAccM: Float = 75f
+    private val coldStartMaxAccM: Float = 160f,
+    private val lockedMaxAccM: Float = 50f
 ) {
     private var initialized = false
     private var estLat = 0.0
@@ -103,14 +103,14 @@ class GpsStabilizer(
         val isNetwork = prov == LocationManager.NETWORK_PROVIDER
         val isRawGps = prov == LocationManager.GPS_PROVIDER
         val isFused = Build.VERSION.SDK_INT >= 31 && prov == LocationManager.FUSED_PROVIDER
-        val isHighTier = isRawGps || (isFused && rawAcc <= 45f)
+        val isHighTier = isRawGps || (isFused && rawAcc <= 40f)
 
         // 1. Freshness & accuracy gate
         if (!initialized) {
             val maxAge = if (allowCoarseColdStart) 240.0 else 30.0
             val maxAcc = if (allowCoarseColdStart) coldStartMaxAccM else lockedMaxAccM
             if (ageSec < -3.0 || ageSec > maxAge || rawAcc > maxAcc) return null
-            if (isNetwork && rawAcc > 120f && !allowCoarseColdStart) return null
+            if (isNetwork && rawAcc > 100f && !allowCoarseColdStart) return null
             return acceptInitial(loc, lat, lng, rawAcc, locNanos, prov, isHighTier, isRawGps)
         }
 
@@ -122,21 +122,22 @@ class GpsStabilizer(
         val sinceHighTierSec = (nowNanos - lastGpsOrFusedNanos) / 1_000_000_000.0
         val sinceRawGpsSec = (nowNanos - lastRawGpsNanos) / 1_000_000_000.0
 
-        // 2. Provider Arbitration (GPS always preferred, Network seamlessly bridges tunnels/garages after 12s)
-        if (isNetwork && lastGpsOrFusedNanos > 0L && sinceHighTierSec < 12.0) {
+        // 2. Provider Arbitration (never let cell/Wi-Fi network fixes hijack highway driving!)
+        val networkGraceSec = if (lastSpeedMps >= 4.0f) 20.0 else 12.0
+        if (isNetwork && lastGpsOrFusedNanos > 0L && sinceHighTierSec < networkGraceSec) {
             return null
         }
-        if (isFused && lastRawGpsNanos > 0L && sinceRawGpsSec < 3.5 && lastRawGpsAcc <= 28f) {
-            if (rawAcc >= lastRawGpsAcc * 0.78f) return null
+        if (isFused && lastRawGpsNanos > 0L && sinceRawGpsSec < 4.0 && lastRawGpsAcc <= 24f) {
+            if (rawAcc >= lastRawGpsAcc * 0.72f) return null
         }
 
         // Dynamic accuracy ceiling: tolerates tinted glass & under-dash car antennas without freezing
         val dtSec = ((locNanos - lastAcceptedElapsedNanos) / 1_000_000_000.0).coerceAtLeast(0.15)
-        val curEstAcc = sqrt(varianceM2).toFloat().coerceIn(3f, 75f)
+        val curEstAcc = sqrt(varianceM2).toFloat().coerceIn(3f, 60f)
         val maxAllowedAcc = when {
             dtSec > 8.0 -> coldStartMaxAccM
             isHighTier -> lockedMaxAccM
-            else -> min(lockedMaxAccM, curEstAcc * 2.0f + 22f)
+            else -> min(lockedMaxAccM, curEstAcc * 1.85f + 18f)
         }
         if (rawAcc > maxAllowedAcc) return null
 
@@ -146,14 +147,14 @@ class GpsStabilizer(
         val effectiveSpeedMps = if (rawSpeedMps >= 0f) max(rawSpeedMps, lastSpeedMps) else lastSpeedMps
 
         val maxPlausibleSpeed = min(68.0, max(42.0, effectiveSpeedMps.toDouble() + 24.0))
-        val allowedJumpM = maxPlausibleSpeed * dtSec + max(20.0, rawAcc * 1.1)
+        val allowedJumpM = maxPlausibleSpeed * dtSec + max(18.0, rawAcc * 1.1)
 
         // Only treat as suspicious stationary jump if the GPS explicitly reports near-zero speed
         val suspiciousStationaryJump =
             lastSpeedMps < 0.8f &&
             rawSpeedMps in 0f..0.5f &&
             dtSec < 5.0 &&
-            jumpM > max(35.0, rawAcc * 1.6) &&
+            jumpM > max(32.0, rawAcc * 1.5) &&
             rawAcc >= curEstAcc * 0.90f
 
         val isImpossibleJump = (dtSec < 18.0 && jumpM > allowedJumpM) || suspiciousStationaryJump
@@ -164,7 +165,6 @@ class GpsStabilizer(
             val pAge = (locNanos - pendingOutlierNanos) / 1_000_000_000.0
             if (pLat != null && pLng != null && pAge in 0.1..10.0) {
                 val consistentDist = GeoMath.meters(pLat, pLng, lat, lng)
-                // Allow moving vehicle displacement between two confirmation fixes (up to ~140 km/h)
                 val confirmRadius = max(45.0, rawAcc * 2.0 + 38.0 * pAge)
                 if (consistentDist <= confirmRadius) {
                     clearPendingOutlier()
@@ -221,22 +221,50 @@ class GpsStabilizer(
             }
         }
 
-        // 5. Speed-Adaptive 2D Kalman Filter (zero-lag highway glide + crisp city turns)
+        // 5. Accuracy-Weighted 2D Kalman Filter + Highway Cross-Track Lateral Damping
         val qMps = when {
-            measuredSpeedMps >= 12f -> 7.6 // Highway: instant crisp tracking
-            measuredSpeedMps >= 3.5f -> 4.8 // City driving: snappy turns
-            else -> 2.3                     // Slow / parking: responsive without drift
+            measuredSpeedMps >= 12f -> 7.4 // Highway: instant crisp along-track tracking
+            measuredSpeedMps >= 3.5f -> 4.6 // City driving: snappy turns
+            else -> 2.2                     // Slow / parking: responsive without drift
         }
         varianceM2 += dtSec * qMps * qMps
-        val clampedAcc = rawAcc.coerceIn(3.0f, 55.0f).toDouble()
+        val clampedAcc = rawAcc.coerceIn(3.0f, 50.0f).toDouble()
         val measVar = clampedAcc * clampedAcc
-        val gain = (varianceM2 / (varianceM2 + measVar)).coerceIn(0.42, 0.96)
+        val minGain = when {
+            rawAcc <= 10f -> 0.48
+            rawAcc <= 18f -> 0.30
+            else -> 0.16
+        }
+        val gain = (varianceM2 / (varianceM2 + measVar)).coerceIn(minGain, 0.96)
 
         val prevEstLat = estLat
         val prevEstLng = estLng
-        estLat += gain * (lat - estLat)
-        estLng += gain * (lng - estLng)
-        varianceM2 = ((1.0 - gain) * varianceM2).coerceIn(9.0, 2500.0)
+
+        // When cruising straight on a highway and GPS accuracy degrades (>9m multipath under bridges/signs),
+        // damp lateral (cross-track) jitter so the car never gets yanked onto the parallel service road!
+        val bearingSteady = loc.hasBearing() && lastHeadingDeg >= 0.0 &&
+            angleDiffDeg(loc.bearing.toDouble(), lastHeadingDeg) < 16.0
+        if (measuredSpeedMps >= 9.0f && bearingSteady && rawAcc > 9.0f) {
+            val cosLat = kotlin.math.cos(Math.toRadians(estLat)).coerceAtLeast(0.15)
+            val mPerDegLat = 111_320.0
+            val mPerDegLng = 111_320.0 * cosLat
+            val dxM = (lng - estLng) * mPerDegLng
+            val dyM = (lat - estLat) * mPerDegLat
+            val hRad = Math.toRadians(lastHeadingDeg)
+            val ux = kotlin.math.sin(hRad)
+            val uy = kotlin.math.cos(hRad)
+            val alongM = dxM * ux + dyM * uy
+            val crossM = dxM * uy - dyM * ux
+            val crossGain = (gain * 0.42).coerceAtLeast(0.10)
+            val stepX = alongM * gain * ux + crossM * crossGain * uy
+            val stepY = alongM * gain * uy - crossM * crossGain * ux
+            estLat += stepY / mPerDegLat
+            estLng += stepX / mPerDegLng
+        } else {
+            estLat += gain * (lat - estLat)
+            estLng += gain * (lng - estLng)
+        }
+        varianceM2 = ((1.0 - gain) * varianceM2).coerceIn(9.0, 2200.0)
 
         // Smooth speed slightly to stop ±2 km/h digital flicker without lag
         val smoothSpeedMps = if (measuredSpeedMps < 0.55f) {
@@ -278,7 +306,6 @@ class GpsStabilizer(
                 normRaw
             } else {
                 val delta = shortestAngleDelta(lastHeadingDeg, normRaw)
-                // Fast turn response when turning sharply or driving fast, gentle smoothing on straightaways
                 val alpha = if (abs(delta) > 30.0 || speedKmh >= 35) 0.66 else 0.48
                 ((lastHeadingDeg + delta * alpha) % 360.0 + 360.0) % 360.0
             }
@@ -343,6 +370,14 @@ class GpsStabilizer(
         )
     }
 
+    data class RouteSnapResult(
+        val lat: Double,
+        val lng: Double,
+        val segBearingDeg: Int,
+        val matchedIdx: Int,
+        val snapped: Boolean
+    )
+
     companion object {
         private fun shortestAngleDelta(fromDeg: Double, toDeg: Double): Double {
             var d = (toDeg - fromDeg) % 360.0
@@ -355,64 +390,111 @@ class GpsStabilizer(
             abs(((a - b) % 360.0 + 540.0) % 360.0 - 180.0)
 
         /**
-         * Gentle road-corridor snapping during active turn-by-turn navigation:
-         * If the vehicle is within [maxSnapDistM] of the active route polyline AND moving in the
-         * same direction as that route segment (within 35°), blend 70% onto the road centerline
-         * so the cursor glides accurately on the highway instead of drifting laterally.
+         * High-precision highway-grade route corridor snapping:
+         * Searches forward progressively around [hintIdx] first (preventing overpasses/service roads
+         * from stealing the lock), uses a dynamic corridor up to 36m for wide 6-lane Ring Roads,
+         * verifies heading alignment (<= 36°), and locks strongly (92% within 18m) onto the centerline.
          */
+        fun snapToActiveRouteDetailed(
+            lat: Double,
+            lng: Double,
+            headingDeg: Int,
+            routePts: List<Pair<Double, Double>>,
+            accuracyM: Int = 12,
+            hintIdx: Int = -1
+        ): RouteSnapResult {
+            if (routePts.size < 2) return RouteSnapResult(lat, lng, headingDeg, -1, false)
+            val maxSnapDistM = max(24.0, min(36.0, accuracyM * 1.45))
+
+            val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.1)
+            val mPerDegLat = 111_320.0
+            val mPerDegLng = 111_320.0 * cosLat
+            val padDeg = (maxSnapDistM / 111_320.0) + 0.00035
+
+            var bestDist = Double.POSITIVE_INFINITY
+            var bestProjLat = lat
+            var bestProjLng = lng
+            var bestSegBearing = -1.0
+            var bestIdx = -1
+
+            fun scanRange(fromIdx: Int, toIdx: Int) {
+                val start = fromIdx.coerceAtLeast(0)
+                val end = toIdx.coerceAtMost(routePts.size - 2)
+                for (i in start..end) {
+                    val a = routePts[i]
+                    val b = routePts[i + 1]
+                    val minLa = min(a.first, b.first) - padDeg
+                    val maxLa = max(a.first, b.first) + padDeg
+                    val minLo = min(a.second, b.second) - padDeg
+                    val maxLo = max(a.second, b.second) + padDeg
+                    if (lat < minLa || lat > maxLa || lng < minLo || lng > maxLo) continue
+
+                    val segBearing = GeoMath.bearing(a.first, a.second, b.first, b.second)
+                    if (headingDeg >= 0 && angleDiffDeg(headingDeg.toDouble(), segBearing) > 38.0) continue
+
+                    val ax = (a.second - lng) * mPerDegLng
+                    val ay = (a.first - lat) * mPerDegLat
+                    val bx = (b.second - lng) * mPerDegLng
+                    val by = (b.first - lat) * mPerDegLat
+                    val dx = bx - ax
+                    val dy = by - ay
+                    val len2 = dx * dx + dy * dy
+                    val t = if (len2 > 1e-6) (-(ax * dx + ay * dy) / len2).coerceIn(0.0, 1.0) else 0.0
+                    val px = ax + t * dx
+                    val py = ay + t * dy
+                    val dist = sqrt(px * px + py * py)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        bestProjLat = a.first + t * (b.first - a.first)
+                        bestProjLng = a.second + t * (b.second - a.second)
+                        bestSegBearing = segBearing
+                        bestIdx = i
+                    }
+                }
+            }
+
+            if (hintIdx in 0 until routePts.size - 1) {
+                scanRange(hintIdx - 4, hintIdx + 55)
+            }
+            if (bestDist > maxSnapDistM) {
+                scanRange(0, routePts.size - 2)
+            }
+
+            if (bestDist > maxSnapDistM || bestSegBearing < 0.0) {
+                return RouteSnapResult(lat, lng, headingDeg, -1, false)
+            }
+            val blend = when {
+                bestDist <= 18.0 -> 0.92
+                bestDist <= 28.0 -> 0.84
+                else -> 0.72
+            }
+            val snappedLat = lat + (bestProjLat - lat) * blend
+            val snappedLng = lng + (bestProjLng - lng) * blend
+            val snappedHdg = if (headingDeg >= 0) {
+                val delta = shortestAngleDelta(headingDeg.toDouble(), bestSegBearing)
+                (((headingDeg + delta * 0.65).roundToInt() % 360) + 360) % 360
+            } else {
+                ((bestSegBearing.roundToInt() % 360) + 360) % 360
+            }
+            return RouteSnapResult(snappedLat, snappedLng, snappedHdg, bestIdx, true)
+        }
+
         fun snapToActiveRoute(
             lat: Double,
             lng: Double,
             headingDeg: Int,
             routePts: List<Pair<Double, Double>>,
-            maxSnapDistM: Double = 16.0
+            maxSnapDistM: Double = 28.0
         ): Pair<Double, Double> {
-            if (routePts.size < 2) return lat to lng
-            var bestDist = Double.POSITIVE_INFINITY
-            var bestProjLat = lat
-            var bestProjLng = lng
-            var bestSegBearing = -1.0
-
-            val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.1)
-            val mPerDegLat = 111_320.0
-            val mPerDegLng = 111_320.0 * cosLat
-
-            for (i in 0 until routePts.size - 1) {
-                val a = routePts[i]
-                val b = routePts[i + 1]
-                // Fast bounding-box pre-check (~50m)
-                val minLa = min(a.first, b.first) - 0.0006
-                val maxLa = max(a.first, b.first) + 0.0006
-                val minLo = min(a.second, b.second) - 0.0006
-                val maxLo = max(a.second, b.second) + 0.0006
-                if (lat < minLa || lat > maxLa || lng < minLo || lng > maxLo) continue
-
-                val ax = (a.second - lng) * mPerDegLng
-                val ay = (a.first - lat) * mPerDegLat
-                val bx = (b.second - lng) * mPerDegLng
-                val by = (b.first - lat) * mPerDegLat
-                val dx = bx - ax
-                val dy = by - ay
-                val len2 = dx * dx + dy * dy
-                val t = if (len2 > 1e-6) (-(ax * dx + ay * dy) / len2).coerceIn(0.0, 1.0) else 0.0
-                val px = ax + t * dx
-                val py = ay + t * dy
-                val dist = sqrt(px * px + py * py)
-                if (dist < bestDist) {
-                    bestDist = dist
-                    bestProjLat = a.first + t * (b.first - a.first)
-                    bestProjLng = a.second + t * (b.second - a.second)
-                    bestSegBearing = GeoMath.bearing(a.first, a.second, b.first, b.second)
-                }
-            }
-
-            if (bestDist > maxSnapDistM || bestSegBearing < 0.0) return lat to lng
-            if (headingDeg >= 0) {
-                val align = angleDiffDeg(headingDeg.toDouble(), bestSegBearing)
-                if (align > 38.0) return lat to lng
-            }
-            val blend = 0.72
-            return (lat + (bestProjLat - lat) * blend) to (lng + (bestProjLng - lng) * blend)
+            val res = snapToActiveRouteDetailed(
+                lat = lat,
+                lng = lng,
+                headingDeg = headingDeg,
+                routePts = routePts,
+                accuracyM = (maxSnapDistM / 1.45).roundToInt().coerceIn(8, 25),
+                hintIdx = -1
+            )
+            return res.lat to res.lng
         }
     }
 }

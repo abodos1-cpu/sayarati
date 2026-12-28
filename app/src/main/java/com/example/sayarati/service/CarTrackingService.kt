@@ -60,9 +60,9 @@ private object CarLocationApi31 {
 
     @SuppressLint("MissingPermission")
     fun requestFusedUpdates(context: Context, lm: LocationManager, listener: LocationListener) {
-        val req = LocationRequest.Builder(750L)
+        val req = LocationRequest.Builder(500L)
             .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
-            .setMinUpdateIntervalMillis(450L)
+            .setMinUpdateIntervalMillis(300L)
             .setMinUpdateDistanceMeters(0f)
             .build()
         lm.requestLocationUpdates(
@@ -175,7 +175,7 @@ class CarTrackingService : Service() {
     @Volatile private var btState = "—"
     @Volatile private var gpsState = "ينتظر إشارة القمر الصناعي…"
     @Volatile private var lastBleAt = 0L
-    private val gpsStabilizer = GpsStabilizer(coldStartMaxAccM = 180f, lockedMaxAccM = 75f)
+    private val gpsStabilizer = GpsStabilizer(coldStartMaxAccM = 160f, lockedMaxAccM = 50f)
 
     // Ignition & Parking Security Telemetry
     @Volatile private var ignitionState: String = "on"
@@ -490,7 +490,7 @@ class CarTrackingService : Service() {
                     lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_xtra_injection", null)
                     lm.sendExtraCommand(LocationManager.GPS_PROVIDER, "force_time_injection", null)
                 }
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 450L, 0f, locListener, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 350L, 0f, locListener, Looper.getMainLooper())
             }
             if (!raw) {
                 if (hasFused && Build.VERSION.SDK_INT >= 31) {
