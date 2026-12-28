@@ -788,90 +788,165 @@ object MapBitmaps {
         return bmp
     }
 
-    fun renderTower(colorHex: String, label: String, withLabel: Boolean): Bitmap {
-        val color = runCatching { Color.parseColor(colorHex) }.getOrDefault(0xFFF97316.toInt())
-        val w = 240; val h = 176
+    /**
+     * Realistic miniature 3D steel lattice telecom tower icon anchored at its ground base:
+     * - Soft dark ground shadow + carrier-colored base ring (with extra golden radar pulse if isNearest)
+     * - Tapered brushed-steel 3D truss structure with X cross-bracing
+     * - Carrier-colored directional antenna sector panels + crisp subtle signal arcs
+     * - Glowing red aviation warning beacon at the mast apex
+     * - Optional compact dark frosted label pill below base
+     */
+    fun renderTower(
+        colorHex: String,
+        label: String,
+        withLabel: Boolean,
+        isNearest: Boolean = false
+    ): Bitmap {
+        val accent = runCatching { Color.parseColor(colorHex) }.getOrDefault(0xFFA855F7.toInt())
+        val w = 188
+        val h = if (withLabel || isNearest) 216 else 172
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val cx = w / 2f
-        val cy = 60f
+        val baseY = 148f
+        val topY = 26f
+        val antennaY = 50f
 
-        // 1. Dark outer contrast shadow halo (makes marker pop on bright sand & bright maps)
-        c.drawCircle(cx, cy + 2f, 45f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = 0xD9050911.toInt()
-        })
-        // 2. Crisp thick pure-white ring (makes marker pop unmistakably on Google Satellite & Night maps)
-        c.drawCircle(cx, cy, 40f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = Color.WHITE
-        })
-        // 3. Vivid operator-colored core circle
-        c.drawCircle(cx, cy, 34.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-        })
-        // Subtle glossy top highlight inside core
-        c.drawArc(
-            RectF(cx - 32f, cy - 32f, cx + 32f, cy + 32f),
-            200f, 140f, false,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.color = 0x55FFFFFF
-                style = Paint.Style.STROKE
-                strokeWidth = 3.5f
-                strokeCap = Paint.Cap.ROUND
-            }
-        )
-
-        fun stroke(col: Int, wd: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        fun strokePaint(col: Int, wd: Float, cap: Paint.Cap = Paint.Cap.ROUND) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = col
             style = Paint.Style.STROKE
             strokeWidth = wd
-            strokeCap = Paint.Cap.ROUND
+            strokeCap = cap
             strokeJoin = Paint.Join.ROUND
         }
 
-        // 4. Bold white lattice antenna mast centered inside the radar badge
-        val apex = cy - 17f
-        val baseY = cy + 20f
-        val half = 12.5f
-        val mast = Path().apply {
-            moveTo(cx, apex); lineTo(cx - half, baseY)
-            moveTo(cx, apex); lineTo(cx + half, baseY)
-            moveTo(cx - half * 0.58f, cy + 3f); lineTo(cx + half * 0.58f, cy + 3f)
-            moveTo(cx - half * 0.85f, cy + 13f); lineTo(cx + half * 0.85f, cy + 13f)
+        // 1. Soft elliptical ground shadow + subtle carrier base halo (zero giant cluttered circle!)
+        if (isNearest) {
+            // Golden/carrier radar focus ring on ground for nearest/selected tower
+            val ringRect = RectF(cx - 46f, baseY - 17f, cx + 46f, baseY + 17f)
+            c.drawOval(ringRect, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = (accent and 0x00FFFFFF) or 0x33000000
+            })
+            c.drawOval(ringRect, strokePaint(0xFFFBBF24.toInt(), 3.6f))
         }
-        c.drawPath(mast, stroke(0x99050911.toInt(), 6.5f))
-        c.drawPath(mast, stroke(Color.WHITE, 4.0f))
+        val groundGlow = RectF(cx - 32f, baseY - 11f, cx + 32f, baseY + 11f)
+        c.drawOval(groundGlow, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x99050911.toInt()
+        })
+        c.drawOval(
+            RectF(cx - 26f, baseY - 8.5f, cx + 26f, baseY + 8.5f),
+            strokePaint((accent and 0x00FFFFFF) or 0xCC000000.toInt(), 2.6f)
+        )
 
-        // 5. Glowing signal waves left & right
-        for (r in listOf(10f, 17.5f)) {
-            val oval = RectF(cx - r, apex - r + 2f, cx + r, apex + r + 2f)
-            c.drawArc(oval, -36f, 72f, false, stroke(Color.WHITE, 3.4f))
-            c.drawArc(oval, 144f, 72f, false, stroke(Color.WHITE, 3.4f))
+        // 2. Subtle directional signal arcs radiating from upper antenna array
+        for ((idx, r) in listOf(18f, 29f).withIndex()) {
+            val alpha = if (idx == 0) 0xE6 else 0x94
+            val waveColor = (accent and 0x00FFFFFF) or (alpha shl 24)
+            val oval = RectF(cx - r, antennaY - r, cx + r, antennaY + r)
+            // Dark halo behind arcs for daylight desert contrast
+            c.drawArc(oval, -34f, 68f, false, strokePaint(0x88050911.toInt(), 5.2f))
+            c.drawArc(oval, 146f, 68f, false, strokePaint(0x88050911.toInt(), 5.2f))
+            // Vivid carrier arcs
+            c.drawArc(oval, -34f, 68f, false, strokePaint(waveColor, 3.0f))
+            c.drawArc(oval, 146f, 68f, false, strokePaint(waveColor, 3.0f))
         }
-        // Bright apex beacon dot
-        c.drawCircle(cx, apex + 1f, 5.2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = 0xFFFEF08A.toInt() })
-        c.drawCircle(cx, apex + 1f, 2.5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE })
 
-        // 6. High-contrast dark-backed pill label below badge (100% readable on Satellite & Desert)
-        if (withLabel && label.isNotEmpty()) {
+        // 3. 3D Steel Lattice Truss Structure (tapered legs + 4-tier X cross-bracing)
+        val halfBot = 24f
+        val halfTop = 6.5f
+        val mastTopY = 42f
+
+        fun xLeft(t: Float): Float = cx - (halfTop + (halfBot - halfTop) * t)
+        fun xRight(t: Float): Float = cx + (halfTop + (halfBot - halfTop) * t)
+        fun yAt(t: Float): Float = mastTopY + (baseY - mastTopY) * t
+
+        val lattice = Path().apply {
+            // Left & right primary legs + subtle center depth spine (gives authentic 3D pyramid look)
+            moveTo(xLeft(0f), yAt(0f)); lineTo(xLeft(1f), yAt(1f))
+            moveTo(xRight(0f), yAt(0f)); lineTo(xRight(1f), yAt(1f))
+            moveTo(cx, topY + 6f); lineTo(cx, baseY - 2f)
+
+            // 4 tiers of X cross-bracing and horizontal struts
+            val tiers = floatArrayOf(0.12f, 0.34f, 0.56f, 0.78f, 0.96f)
+            for (i in 0 until tiers.size - 1) {
+                val t0 = tiers[i]
+                val t1 = tiers[i + 1]
+                // Horizontal bar at t0
+                moveTo(xLeft(t0), yAt(t0)); lineTo(xRight(t0), yAt(t0))
+                // X diagonal bracing
+                moveTo(xLeft(t0), yAt(t0)); lineTo(xRight(t1), yAt(t1))
+                moveTo(xRight(t0), yAt(t0)); lineTo(xLeft(t1), yAt(t1))
+            }
+            // Bottom base strut
+            moveTo(xLeft(0.96f), yAt(0.96f)); lineTo(xRight(0.96f), yAt(0.96f))
+        }
+        // Dark outer outline so thin metallic struts stay crisp on both desert sand and dark satellite
+        c.drawPath(lattice, strokePaint(0xE6070B14.toInt(), 6.8f))
+        // Brushed metallic steel finish (vertical gradient)
+        val steelPaint = strokePaint(0xFFE2E8F0.toInt(), 3.2f).apply {
+            shader = LinearGradient(
+                cx - 18f, mastTopY, cx + 18f, baseY,
+                intArrayOf(0xFFF8FAFC.toInt(), 0xFFCBD5E1.toInt(), 0xFF94A3B8.toInt()),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        c.drawPath(lattice, steelPaint)
+
+        // Metallic plinth footing blocks at the two legs
+        val footPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF334155.toInt() }
+        c.drawRoundRect(RectF(cx - halfBot - 4f, baseY - 4f, cx - halfBot + 5f, baseY + 3f), 2f, 2f, footPaint)
+        c.drawRoundRect(RectF(cx + halfBot - 5f, baseY - 4f, cx + halfBot + 4f, baseY + 3f), 2f, 2f, footPaint)
+
+        // 4. Carrier-colored Cellular Sector Antenna Panels (mounted near upper mast)
+        val boomY = antennaY + 2f
+        c.drawLine(cx - 19f, boomY, cx + 19f, boomY, strokePaint(0xE6070B14.toInt(), 6.5f))
+        c.drawLine(cx - 19f, boomY, cx + 19f, boomY, strokePaint(0xFFE2E8F0.toInt(), 3.2f))
+
+        val panelOffsets = floatArrayOf(-15.5f, 0f, 15.5f)
+        for (dx in panelOffsets) {
+            val pr = RectF(cx + dx - 4.4f, antennaY - 12f, cx + dx + 4.4f, antennaY + 13f)
+            c.drawRoundRect(pr, 3f, 3f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF070B14.toInt() })
+            val inner = RectF(pr).apply { inset(1.4f, 1.4f) }
+            c.drawRoundRect(inner, 2.2f, 2.2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent })
+            // Glossy white edge highlight on each cellular panel
+            c.drawLine(
+                inner.left + 1.4f, inner.top + 2f,
+                inner.left + 1.4f, inner.bottom - 2f,
+                strokePaint(0xAAFFFFFF.toInt(), 1.4f)
+            )
+        }
+
+        // 5. Pinnacle lightning spire + glowing red aviation warning beacon at the very apex
+        c.drawLine(cx, topY + 2f, cx, mastTopY, strokePaint(0xE6070B14.toInt(), 5.6f))
+        c.drawLine(cx, topY + 2f, cx, mastTopY, strokePaint(0xFFF8FAFC.toInt(), 2.8f))
+        // Red beacon outer glow + solid red lens + specular core
+        c.drawCircle(cx, topY, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55EF4444 })
+        c.drawCircle(cx, topY, 6.2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEF4444.toInt() })
+        c.drawCircle(cx - 1.2f, topY - 1.2f, 2.4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFEE2E2.toInt() })
+
+        // 6. Compact frosted label pill below ground base (only when zoomed in or nearest tower)
+        val effectiveLabel = when {
+            isNearest && label.isNotEmpty() -> "★ $label"
+            isNearest -> "★ أقرب برج"
+            else -> label
+        }
+        if ((withLabel || isNearest) && effectiveLabel.isNotEmpty()) {
             val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                this.color = Color.WHITE
-                textSize = 23f
+                color = Color.WHITE
+                textSize = 21f
                 textAlign = Paint.Align.CENTER
                 typeface = Typeface.DEFAULT_BOLD
             }
-            val tw = (tp.measureText(label) + 30f).coerceAtMost(w - 12f)
-            val pillTop = cy + 45f
-            val pillBot = pillTop + 38f
-            val outerRect = RectF(cx - tw / 2f, pillTop, cx + tw / 2f, pillBot)
-            // White outer outline
-            c.drawRoundRect(outerRect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE })
-            // Operator-colored accent border
-            val midRect = RectF(outerRect).apply { inset(2.2f, 2.2f) }
-            c.drawRoundRect(midRect, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
-            // Deep navy-black interior so Arabic/English text has maximum contrast on every map
-            val innerRect = RectF(midRect).apply { inset(2.6f, 2.6f) }
-            c.drawRoundRect(innerRect, 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = 0xF2080E18.toInt() })
-            c.drawText(label, cx, pillTop + 26.5f, tp)
+            val tw = (tp.measureText(effectiveLabel) + 28f).coerceAtMost(w - 10f)
+            val pillTop = baseY + 17f
+            val pillBot = pillTop + 34f
+            val outer = RectF(cx - tw / 2f, pillTop, cx + tw / 2f, pillBot)
+            val borderCol = if (isNearest) 0xFFFBBF24.toInt() else accent
+            c.drawRoundRect(outer, 12f, 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = borderCol })
+            val inner = RectF(outer).apply { inset(2.2f, 2.2f) }
+            c.drawRoundRect(inner, 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xEB090F1B.toInt() })
+            c.drawText(effectiveLabel, cx, pillTop + 24f, tp)
         }
         return bmp
     }

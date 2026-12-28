@@ -67,6 +67,7 @@ import com.example.sayarati.model.Pt
 import com.example.sayarati.model.RoadHazard
 import com.example.sayarati.model.RoadHazardType
 import com.example.sayarati.model.RoutePreference
+import com.example.sayarati.model.Tower
 import com.example.sayarati.model.TripBuilder
 import com.example.sayarati.model.TripRecord
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -363,8 +364,16 @@ class SayaratiViewModel(
     private val _towersMetaRev = MutableStateFlow(0)
     val towersMetaRev: StateFlow<Int> = _towersMetaRev.asStateFlow()
 
-    private val _towerOperatorFilter = MutableStateFlow(0) // 0=All, 1=STC, 3=Mobily, 4=Zain
+    private val _towerOperatorFilter = MutableStateFlow(AppPrefs.towerOperatorFilter.value) // 0=All, 1=STC, 3=Mobily, 4=Zain
     val towerOperatorFilter: StateFlow<Int> = _towerOperatorFilter.asStateFlow()
+
+    private val _selectedTower = MutableStateFlow<Tower?>(null)
+    val selectedTower: StateFlow<Tower?> = _selectedTower.asStateFlow()
+
+    private val _nearestTower = MutableStateFlow<Tower?>(null)
+    val nearestTower: StateFlow<Tower?> = _nearestTower.asStateFlow()
+
+    @Volatile private var lastRenderedTowers: List<Tower> = emptyList()
 
     val liveCellStatus: StateFlow<com.example.sayarati.data.LiveCellStatus> =
         com.example.sayarati.data.LiveCellScanner.status
@@ -2565,7 +2574,13 @@ class SayaratiViewModel(
             if (cfg.has("names")) launch { refreshNames(fetch = false) }
             else mapController.updateNames(emptyList(), cfg.isDarkBase, cfg.themeId)
             if (cfg.has("towers")) launch { refreshTowers() }
-            else mapController.updateTowers(emptyList())
+            else {
+                lastRenderedTowers = emptyList()
+                _selectedTower.value = null
+                _nearestTower.value = null
+                mapController.updateTowers(emptyList())
+                mapController.updateTowerFocus(null, null, null, showGuideLine = false)
+            }
             if (cfg.has("nolabels")) mapController.updateMajorPois(emptyList())
             else launch { refreshMajor(fetch = false) }
         }
@@ -2593,12 +2608,49 @@ class SayaratiViewModel(
     fun setTowerOperatorFilter(net: Int) {
         if (_towerOperatorFilter.value == net) return
         _towerOperatorFilter.value = net
+        AppPrefs.setTowerOperatorFilter(net)
+        // If currently selected tower doesn't match the new carrier filter, clear it cleanly
+        val sel = _selectedTower.value
+        if (sel != null && net != 0 && ((net > 0 && sel.net != net) || (net == -1 && sel.net in setOf(1, 3, 4)))) {
+            _selectedTower.value = null
+        }
         viewModelScope.launch {
             if (!MapStyleEngine.config.value.has("towers")) {
                 MapStyleEngine.setOverlay("towers", true)
             }
             refreshTowers(fetchRemote = false)
             refreshTowers(fetchRemote = true)
+        }
+    }
+
+    fun selectTower(tower: Tower?) {
+        _selectedTower.value = tower
+        syncTowerFocusOnMap()
+    }
+
+    private fun syncTowerFocusOnMap() {
+        val cfg = MapStyleEngine.config.value
+        if (!cfg.has("towers")) {
+            mapController.updateTowerFocus(null, null, null, showGuideLine = false)
+            return
+        }
+        val origin = currentUserOrigin()
+        val isDesert = AppPrefs.drivingEnvMode.value == com.example.sayarati.model.DrivingEnvMode.DESERT
+        val live = liveCellStatus.value
+        val weakSignal = !live.active || live.dbm <= -108
+        val showGuide = _selectedTower.value != null || isDesert || weakSignal
+        mapController.updateTowerFocus(
+            selectedTower = _selectedTower.value,
+            nearestTower = _nearestTower.value,
+            userOrigin = origin,
+            showGuideLine = showGuide
+        )
+    }
+
+    private suspend fun updateNearestTowerFromCache(opFilter: Int) {
+        val origin = currentUserOrigin()
+        _nearestTower.value = origin?.let { (uLat, uLng) ->
+            TowersRepo.nearestCached(uLat, uLng, opFilter)
         }
     }
 
@@ -2613,10 +2665,16 @@ class SayaratiViewModel(
             val e = bounds.longitudeEast
             // 1. Instant 0ms draw from local cache across full visible viewport
             val cached = TowersRepo.inBounds(s, w, n, e, cam.lat, cam.lng, opFilter, limit = 550, fetchRemote = false)
+            lastRenderedTowers = cached
+            updateNearestTowerFromCache(opFilter)
             mapController.updateTowers(cached)
+            syncTowerFocusOnMap()
             if (fetchRemote) {
                 val fresh = TowersRepo.inBounds(s, w, n, e, cam.lat, cam.lng, opFilter, limit = 550, fetchRemote = true)
+                lastRenderedTowers = fresh
+                updateNearestTowerFromCache(opFilter)
                 mapController.updateTowers(fresh)
+                syncTowerFocusOnMap()
             }
         } else {
             val radiusKm = when {
@@ -2625,10 +2683,16 @@ class SayaratiViewModel(
                 else -> 30.0
             }
             val cached = TowersRepo.around(cam.lat, cam.lng, radiusKm, opFilter, limit = 500, fetchRemote = false)
+            lastRenderedTowers = cached
+            updateNearestTowerFromCache(opFilter)
             mapController.updateTowers(cached)
+            syncTowerFocusOnMap()
             if (fetchRemote) {
                 val fresh = TowersRepo.around(cam.lat, cam.lng, radiusKm, opFilter, limit = 500, fetchRemote = true)
+                lastRenderedTowers = fresh
+                updateNearestTowerFromCache(opFilter)
                 mapController.updateTowers(fresh)
+                syncTowerFocusOnMap()
             }
         }
         _towersMetaRev.value++
@@ -2743,9 +2807,14 @@ class SayaratiViewModel(
             if (cachedBest != null) {
                 val d = GeoMath.meters(pos.first, pos.second, cachedBest.lat, cachedBest.lng)
                 val b = GeoMath.bearing(pos.first, pos.second, cachedBest.lat, cachedBest.lng)
+                _nearestTower.value = cachedBest
+                _selectedTower.value = cachedBest
+                clearIdentify()
+                _selectedHazard.value = null
                 pauseFollow()
-                mapController.goTo(cachedBest.lat, cachedBest.lng, 13.0)
+                mapController.goTo(cachedBest.lat, cachedBest.lng, 13.5)
                 refreshTowers(fetchRemote = false)
+                syncTowerFocusOnMap()
                 emitToast("📡 أقرب برج: ${cachedBest.displayLabel} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}")
             } else {
                 emitToast("📡 جاري البحث السريع عن أقرب برج اتصال…")
@@ -2763,8 +2832,11 @@ class SayaratiViewModel(
             ) {
                 val d = GeoMath.meters(pos.first, pos.second, freshBest.lat, freshBest.lng)
                 val b = GeoMath.bearing(pos.first, pos.second, freshBest.lat, freshBest.lng)
+                _nearestTower.value = freshBest
+                _selectedTower.value = freshBest
                 pauseFollow()
-                mapController.goTo(freshBest.lat, freshBest.lng, 13.0)
+                mapController.goTo(freshBest.lat, freshBest.lng, 13.5)
+                syncTowerFocusOnMap()
                 emitToast("📡 أقرب برج محدّث: ${freshBest.displayLabel} — ${GeoMath.fmtDist(d)} باتجاه ${GeoMath.dirName(b)}")
             }
         }
@@ -3122,6 +3194,42 @@ class SayaratiViewModel(
             }
         }
         _selectedHazard.value = null
+
+        // Check if user tapped a Cell Tower cluster (zoom in to unpack) or an individual 3D Cell Tower
+        if (cfg.has("towers") && !_nav.value.active && !srch.active) {
+            val clusterCenter = mapController.queryTowerClusterAt(lat, lng)
+            if (clusterCenter != null) {
+                clearIdentify()
+                pauseFollow()
+                mapController.goTo(clusterCenter.latitude, clusterCenter.longitude, (zoom + 2.2).coerceAtMost(15.2))
+                return
+            }
+            val directTower = mapController.queryTowerAt(lat, lng) ?: run {
+                val tapRadiusM = when {
+                    zoom >= 15.0 -> 55.0
+                    zoom >= 13.0 -> 160.0
+                    zoom >= 11.0 -> 420.0
+                    else -> 900.0
+                }
+                val candidates = buildList {
+                    _nearestTower.value?.let { add(it) }
+                    addAll(lastRenderedTowers)
+                }
+                candidates
+                    .map { it to GeoMath.meters(lat, lng, it.lat, it.lng) }
+                    .filter { it.second <= tapRadiusM }
+                    .minByOrNull { it.second }
+                    ?.first
+            }
+            if (directTower != null) {
+                clearIdentify()
+                selectTower(directTower)
+                return
+            }
+        }
+        if (_selectedTower.value != null) {
+            selectTower(null)
+        }
 
         mapController.updatePicked(lat, lng)
         val carPt = if (AppPrefs.mode.value == AppMode.CAR) CarTrackingService.status.value.pos else _phone.value.car
@@ -4266,13 +4374,21 @@ class SayaratiViewModel(
         val prev = AppPrefs.drivingEnvMode.value
         AppPrefs.setDrivingEnvMode(env)
         if (env == com.example.sayarati.model.DrivingEnvMode.DESERT) {
+            // Smart Visibility: auto-enable 3D cell towers & nearest tower guide in Desert/Kashta mode
+            MapStyleEngine.setOverlay("towers", true)
+            viewModelScope.launch { refreshTowers(fetchRemote = false) }
             refreshConvoyMapPins()
-            emitToast("🏜️ مود البر والكشتة — تذكير: نسّم الكفرات للرمل (15-20 PSI) وشغّل القافلة والبوصلة")
+            emitToast("🏜️ مود البر والكشتة — تم تفعيل أبراج الاتصالات 3D والبوصلة (تذكير: نسّم الكفرات 15-20 PSI)")
         } else {
+            // Smart Visibility: keep City mode spotless by hiding towers unless explicitly requested
+            _selectedTower.value = null
+            MapStyleEngine.setOverlay("towers", false)
+            mapController.updateTowers(emptyList())
+            mapController.updateTowerFocus(null, null, null, showGuideLine = false)
             val inflateHint = if (prev == com.example.sayarati.model.DrivingEnvMode.DESERT) {
                 " • تذكير: لا تنسَ نفخ الكفرات للإسفلت (32-35 PSI)"
             } else ""
-            emitToast("🏙️ مود المدينة — واجهة نظيفة ومركّزة للطرق$inflateHint")
+            emitToast("🏙️ مود المدينة — واجهة نظيفة ومركّزة للطرق بدون زحمة أبراج$inflateHint")
         }
     }
 

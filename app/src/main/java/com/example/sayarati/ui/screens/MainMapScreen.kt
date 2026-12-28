@@ -153,6 +153,7 @@ import com.example.sayarati.ui.components.ActionTile
 import com.example.sayarati.ui.components.AddStopSheetContent
 import com.example.sayarati.ui.components.BackGuide
 import com.example.sayarati.ui.components.CompassButton
+import com.example.sayarati.ui.components.SelectedTowerPopupCard
 import com.example.sayarati.ui.components.CoordsBadge
 import com.example.sayarati.ui.components.DraggableHudSlot
 import com.example.sayarati.ui.components.FasterRouteAlertBanner
@@ -288,6 +289,9 @@ fun MainMapScreen(
     val roadHazards by vm.roadHazards.collectAsState()
     val activeHazardWarning by vm.activeHazardWarning.collectAsState()
     val selectedHazard by vm.selectedHazard.collectAsState()
+    val selectedTower by vm.selectedTower.collectAsState()
+    val nearestTower by vm.nearestTower.collectAsState()
+    val towerOpFilter by vm.towerOperatorFilter.collectAsState()
     val lastHazardType by vm.lastHazardType.collectAsState()
     val updateNotice by AppUpdateMonitor.notice.collectAsState()
     val searchMap by vm.searchMap.collectAsState()
@@ -1486,6 +1490,7 @@ fun MainMapScreen(
             activeHazardWarning != null ||
             hazardBarOpen ||
             selectedHazard != null ||
+            selectedTower != null ||
             (nav.previewMode && nav.route != null) ||
             identify.visible
         val showFasterRouteBanner = nav.active && nav.fasterRoute != null
@@ -1495,6 +1500,7 @@ fun MainMapScreen(
             activeHazardWarning != null ||
             hazardBarOpen ||
             selectedHazard != null ||
+            selectedTower != null ||
             (nav.previewMode && nav.route != null) ||
             identify.visible ||
             showFasterRouteBanner ||
@@ -1749,6 +1755,24 @@ fun MainMapScreen(
                         },
                         onDelete = { vm.deleteRoadHazard(sel.id) },
                         onDismiss = { vm.selectHazard(null) }
+                    )
+                } else if (selectedTower != null) {
+                    val selT = selectedTower ?: return@Column
+                    val nearT = nearestTower
+                    val isNear = nearT != null &&
+                        GeoMath.meters(selT.lat, selT.lng, nearT.lat, nearT.lng) < 40.0
+                    SelectedTowerPopupCard(
+                        tower = selT,
+                        isNearest = isNear,
+                        userOrigin = vm.currentUserOrigin(),
+                        activeOperatorFilter = towerOpFilter,
+                        onSelectOperatorFilter = { vm.setTowerOperatorFilter(it) },
+                        onFindNearest = { vm.findNearestTower() },
+                        onNavigate = {
+                            vm.selectTower(null)
+                            vm.startNavigation(selT.lat, selT.lng, "برج ${selT.displayLabel}")
+                        },
+                        onDismiss = { vm.selectTower(null) }
                     )
                 } else if (nav.previewMode && nav.route != null) {
                     RoutePreviewCard(
@@ -2185,6 +2209,17 @@ fun MainMapScreen(
                         accent = Color(0xFF38BDF8),
                         onClick = { openDesertGuideAtCurrent() },
                         tag = "desert_strip_kashta_radar"
+                    )
+                    DesertStripChip(
+                        label = when (towerOpFilter) {
+                            1 -> "أقرب برج STC 📡"
+                            3 -> "أقرب برج موبايلي 📡"
+                            4 -> "أقرب برج زين 📡"
+                            else -> "أقرب برج 📡"
+                        },
+                        accent = Color(0xFFA855F7),
+                        onClick = { vm.findNearestTower() },
+                        tag = "desert_strip_nearest_tower"
                     )
                     DesertStripChip(
                         label = if (backMode) "أثر العودة ✅" else "ارجع على أثري",

@@ -78,10 +78,12 @@ import org.maplibre.android.offline.OfflineTilePyramidRegionDefinition
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillExtrusionLayer
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.VectorSource
 
@@ -625,30 +627,116 @@ class SayMapController {
                 }
             )
         }
-        // 5. Cell towers (glow halo + high-contrast tactical badge visible on Satellite, Night & Desert maps)
-        if (s.getSource("say-towers-src") == null) {
-            s.addSource(GeoJsonSource("say-towers-src", emptyFc()))
+        // 5. Cell towers: 3D Steel Lattice Towers + Smart Clustering + On-Tap Coverage Ring + Nearest Tower Guide
+        if (s.getSource("say-tower-coverage-src") == null) {
+            s.addSource(GeoJsonSource("say-tower-coverage-src", emptyFc()))
             s.addLayer(
-                CircleLayer("say-towers-glow-layer", "say-towers-src").withProperties(
-                    PropertyFactory.circleRadius(
-                        Expression.interpolate(
-                            Expression.linear(),
-                            Expression.zoom(),
-                            Expression.stop(6, 13f),
-                            Expression.stop(10, 19f),
-                            Expression.stop(13, 24f),
-                            Expression.stop(16, 30f)
-                        )
-                    ),
-                    PropertyFactory.circleColor(Expression.get("color")),
-                    PropertyFactory.circleOpacity(0.24f),
-                    PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(1.5f),
-                    PropertyFactory.circleStrokeOpacity(0.65f)
+                FillLayer("say-tower-coverage-fill", "say-tower-coverage-src").withProperties(
+                    PropertyFactory.fillColor(Expression.get("color")),
+                    PropertyFactory.fillOpacity(0.14f)
                 )
             )
             s.addLayer(
-                SymbolLayer("say-towers-layer", "say-towers-src").withProperties(
+                LineLayer("say-tower-coverage-line", "say-tower-coverage-src").withProperties(
+                    PropertyFactory.lineColor(Expression.get("color")),
+                    PropertyFactory.lineWidth(2.2f),
+                    PropertyFactory.lineOpacity(0.84f),
+                    PropertyFactory.lineDasharray(arrayOf(3.0f, 2.0f))
+                )
+            )
+        }
+        if (s.getSource("say-tower-guide-src") == null) {
+            s.addSource(GeoJsonSource("say-tower-guide-src", emptyFc()))
+            s.addLayer(
+                LineLayer("say-tower-guide-line", "say-tower-guide-src").withProperties(
+                    PropertyFactory.lineColor(Expression.get("color")),
+                    PropertyFactory.lineWidth(2.6f),
+                    PropertyFactory.lineOpacity(0.85f),
+                    PropertyFactory.lineDasharray(arrayOf(2.4f, 2.0f)),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND)
+                )
+            )
+        }
+        if (s.getSource("say-towers-src") == null) {
+            s.addSource(
+                GeoJsonSource(
+                    "say-towers-src",
+                    emptyFc(),
+                    GeoJsonOptions()
+                        .withCluster(true)
+                        .withClusterRadius(56)
+                        .withClusterMaxZoom(13)
+                )
+            )
+            // Smart cluster badges (frosted dark core + luminous step-colored ring — eliminates city clutter!)
+            s.addLayer(
+                CircleLayer("say-towers-cluster-bg", "say-towers-src").apply {
+                    setFilter(Expression.has("point_count"))
+                    setProperties(
+                        PropertyFactory.circleRadius(
+                            Expression.step(
+                                Expression.get("point_count"),
+                                Expression.literal(16.5f),
+                                Expression.stop(15, 20.5f),
+                                Expression.stop(50, 24.5f)
+                            )
+                        ),
+                        PropertyFactory.circleColor("#0B1220"),
+                        PropertyFactory.circleOpacity(0.90f),
+                        PropertyFactory.circleStrokeWidth(2.6f),
+                        PropertyFactory.circleStrokeColor(
+                            Expression.step(
+                                Expression.get("point_count"),
+                                Expression.literal("#A855F7"),
+                                Expression.stop(15, "#06B6D4"),
+                                Expression.stop(50, "#F59E0B")
+                            )
+                        ),
+                        PropertyFactory.circleStrokeOpacity(0.95f)
+                    )
+                }
+            )
+            s.addLayer(
+                SymbolLayer("say-towers-cluster-count", "say-towers-src").apply {
+                    setFilter(Expression.has("point_count"))
+                    setProperties(
+                        PropertyFactory.textField(Expression.get("point_count_abbreviated")),
+                        PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                        PropertyFactory.textSize(12.5f),
+                        PropertyFactory.textColor("#FFFFFF"),
+                        PropertyFactory.textAllowOverlap(true),
+                        PropertyFactory.textIgnorePlacement(true)
+                    )
+                }
+            )
+            // Individual unclustered 3D Steel Lattice Towers standing upright on ground base
+            s.addLayer(
+                SymbolLayer("say-towers-layer", "say-towers-src").apply {
+                    setFilter(Expression.not(Expression.has("point_count")))
+                    setProperties(
+                        PropertyFactory.iconImage(Expression.get("img")),
+                        PropertyFactory.iconSize(
+                            Expression.interpolate(
+                                Expression.linear(),
+                                Expression.zoom(),
+                                Expression.stop(6, 0.44f),
+                                Expression.stop(10, 0.58f),
+                                Expression.stop(13, 0.72f),
+                                Expression.stop(16, 0.90f)
+                            )
+                        ),
+                        PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                        PropertyFactory.iconAllowOverlap(false),
+                        PropertyFactory.iconIgnorePlacement(false),
+                        PropertyFactory.iconPadding(4f)
+                    )
+                }
+            )
+        }
+        if (s.getSource("say-tower-focus-src") == null) {
+            s.addSource(GeoJsonSource("say-tower-focus-src", emptyFc()))
+            s.addLayer(
+                SymbolLayer("say-tower-focus-layer", "say-tower-focus-src").withProperties(
                     PropertyFactory.iconImage(Expression.get("img")),
                     PropertyFactory.iconSize(
                         Expression.interpolate(
@@ -656,11 +744,11 @@ class SayMapController {
                             Expression.zoom(),
                             Expression.stop(6, 0.56f),
                             Expression.stop(10, 0.72f),
-                            Expression.stop(13, 0.88f),
-                            Expression.stop(16, 1.05f)
+                            Expression.stop(13, 0.86f),
+                            Expression.stop(16, 1.02f)
                         )
                     ),
-                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
+                    PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(true)
                 )
@@ -1096,8 +1184,13 @@ class SayMapController {
         }
         when (focusMode) {
             MapFocusMode.NORMAL -> {
-                setVis("say-towers-glow-layer", true)
+                setVis("say-tower-coverage-fill", true)
+                setVis("say-tower-coverage-line", true)
+                setVis("say-tower-guide-line", true)
+                setVis("say-towers-cluster-bg", true)
+                setVis("say-towers-cluster-count", true)
                 setVis("say-towers-layer", true)
+                setVis("say-tower-focus-layer", true)
                 setVis("say-major-dot", true)
                 setVis("say-major-txt", true)
                 setVis("say-names-dot", true)
@@ -1107,8 +1200,13 @@ class SayMapController {
             }
             MapFocusMode.SEARCH -> {
                 // Hide distracting cell towers, micro-landmarks, and hazards so search pins shine cleanly!
-                setVis("say-towers-glow-layer", false)
+                setVis("say-tower-coverage-fill", false)
+                setVis("say-tower-coverage-line", false)
+                setVis("say-tower-guide-line", false)
+                setVis("say-towers-cluster-bg", false)
+                setVis("say-towers-cluster-count", false)
                 setVis("say-towers-layer", false)
+                setVis("say-tower-focus-layer", false)
                 setVis("say-major-dot", false)
                 setVis("say-major-txt", false)
                 setVis("say-names-dot", false)
@@ -1118,8 +1216,13 @@ class SayMapController {
             }
             MapFocusMode.NAVIGATION -> {
                 // Laser focus on the active route, destination, stops, and road hazards — zero tower/POI clutter!
-                setVis("say-towers-glow-layer", false)
+                setVis("say-tower-coverage-fill", false)
+                setVis("say-tower-coverage-line", false)
+                setVis("say-tower-guide-line", false)
+                setVis("say-towers-cluster-bg", false)
+                setVis("say-towers-cluster-count", false)
                 setVis("say-towers-layer", false)
+                setVis("say-tower-focus-layer", false)
                 setVis("say-major-dot", false)
                 setVis("say-major-txt", false)
                 setVis("say-names-dot", false)
@@ -1574,12 +1677,12 @@ class SayMapController {
             setGeoJson("say-towers-src", emptyFc())
             return
         }
-        val withLabel = (map?.cameraPosition?.zoom ?: 0.0) >= 10.5
+        val withLabel = (map?.cameraPosition?.zoom ?: 0.0) >= 12.2
         val feats = JSONArray()
         for (t in towers) {
-            val imgKey = "tw2-${t.net}-${t.gen}-${if (withLabel) 1 else 0}"
+            val imgKey = "tw3-${t.net}-${t.gen}-${if (withLabel) 1 else 0}"
             if (addedTowerImages.add(imgKey)) {
-                runCatching { s.addImage(imgKey, MapBitmaps.renderTower(t.colorHex, t.displayLabel, withLabel)) }
+                runCatching { s.addImage(imgKey, MapBitmaps.renderTower(t.colorHex, t.displayLabel, withLabel, isNearest = false)) }
             }
             feats.put(
                 pointFeature(
@@ -1588,10 +1691,156 @@ class SayMapController {
                     JSONObject()
                         .put("img", imgKey)
                         .put("color", t.colorHex)
+                        .put("lat", t.lat)
+                        .put("lng", t.lng)
+                        .put("net", t.net)
+                        .put("radio", t.radio)
+                        .put("range", t.range)
+                        .put("source", t.source)
                 )
             )
         }
         setGeoJson("say-towers-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
+    }
+
+    /**
+     * Highlights the tapped/nearest tower on top of all symbols, draws a geodesic coverage ring ONLY
+     * when a tower is explicitly selected, and draws a subtle dashed guide line from user origin in
+     * Desert mode or when weak signal / nearest-tower navigation is active.
+     */
+    fun updateTowerFocus(
+        selectedTower: Tower?,
+        nearestTower: Tower?,
+        userOrigin: Pair<Double, Double>?,
+        showGuideLine: Boolean
+    ) {
+        val s = style ?: return
+        val focusTower = selectedTower ?: nearestTower
+        if (focusTower == null) {
+            setGeoJson("say-tower-focus-src", emptyFc())
+            setGeoJson("say-tower-coverage-src", emptyFc())
+            setGeoJson("say-tower-guide-src", emptyFc())
+            return
+        }
+
+        // 1. Highlighted 3D Lattice Focus Tower (always upright & visible above clusters)
+        val focusKey = "tw3-focus-${focusTower.net}-${focusTower.gen}"
+        if (addedTowerImages.add(focusKey)) {
+            runCatching {
+                s.addImage(
+                    focusKey,
+                    MapBitmaps.renderTower(
+                        colorHex = focusTower.colorHex,
+                        label = focusTower.displayLabel,
+                        withLabel = true,
+                        isNearest = true
+                    )
+                )
+            }
+        }
+        val focusFeat = pointFeature(
+            focusTower.lat,
+            focusTower.lng,
+            JSONObject()
+                .put("img", focusKey)
+                .put("color", focusTower.colorHex)
+                .put("lat", focusTower.lat)
+                .put("lng", focusTower.lng)
+                .put("net", focusTower.net)
+                .put("radio", focusTower.radio)
+                .put("range", focusTower.range)
+                .put("source", focusTower.source)
+        )
+        setGeoJson(
+            "say-tower-focus-src",
+            JSONObject().put("type", "FeatureCollection").put("features", JSONArray().put(focusFeat)).toString()
+        )
+
+        // 2. Geodesic coverage radius polygon ONLY for the actively selected tower
+        if (selectedTower != null) {
+            val radiusM = selectedTower.range.takeIf { it > 0 }?.coerceIn(700, 12_000) ?: 3_000
+            setGeoJson("say-tower-coverage-src", buildCoverageCircleGeoJson(selectedTower.lat, selectedTower.lng, radiusM, selectedTower.colorHex))
+        } else {
+            setGeoJson("say-tower-coverage-src", emptyFc())
+        }
+
+        // 3. Subtle dashed compass guide line from user -> nearest/selected tower
+        if (showGuideLine && userOrigin != null) {
+            val distM = GeoMath.meters(userOrigin.first, userOrigin.second, focusTower.lat, focusTower.lng)
+            if (distM in 30.0..180_000.0) {
+                val coords = JSONArray()
+                    .put(JSONArray().put(userOrigin.second).put(userOrigin.first))
+                    .put(JSONArray().put(focusTower.lng).put(focusTower.lat))
+                val lineFeat = JSONObject()
+                    .put("type", "Feature")
+                    .put("properties", JSONObject().put("color", focusTower.colorHex))
+                    .put("geometry", JSONObject().put("type", "LineString").put("coordinates", coords))
+                setGeoJson(
+                    "say-tower-guide-src",
+                    JSONObject().put("type", "FeatureCollection").put("features", JSONArray().put(lineFeat)).toString()
+                )
+            } else {
+                setGeoJson("say-tower-guide-src", emptyFc())
+            }
+        } else {
+            setGeoJson("say-tower-guide-src", emptyFc())
+        }
+    }
+
+    private fun buildCoverageCircleGeoJson(lat: Double, lng: Double, radiusMeters: Int, colorHex: String): String {
+        val steps = 56
+        val earthR = 6_371_000.0
+        val latRad = Math.toRadians(lat)
+        val dLat = radiusMeters / earthR
+        val cosLat = Math.cos(latRad).coerceAtLeast(0.05)
+        val ring = JSONArray()
+        for (i in 0..steps) {
+            val theta = 2.0 * Math.PI * (i.toDouble() / steps)
+            val pLat = lat + Math.toDegrees(dLat * Math.cos(theta))
+            val pLng = lng + Math.toDegrees((dLat * Math.sin(theta)) / cosLat)
+            ring.put(JSONArray().put(pLng).put(pLat))
+        }
+        val poly = JSONObject()
+            .put("type", "Feature")
+            .put("properties", JSONObject().put("color", colorHex))
+            .put("geometry", JSONObject().put("type", "Polygon").put("coordinates", JSONArray().put(ring)))
+        return JSONObject().put("type", "FeatureCollection").put("features", JSONArray().put(poly)).toString()
+    }
+
+    /** Detects whether the user tapped a clustered cell tower badge and returns its center to zoom in. */
+    fun queryTowerClusterAt(lat: Double, lng: Double): LatLng? {
+        val m = map ?: return null
+        return runCatching {
+            val pt = m.projection.toScreenLocation(LatLng(lat, lng))
+            val box = RectF(pt.x - 30f, pt.y - 30f, pt.x + 30f, pt.y + 30f)
+            val feats = m.queryRenderedFeatures(box, "say-towers-cluster-bg", "say-towers-cluster-count")
+            val first = feats.firstOrNull() ?: return@runCatching null
+            val geom = first.geometry()
+            if (geom is org.maplibre.geojson.Point) {
+                LatLng(geom.latitude(), geom.longitude())
+            } else {
+                LatLng(lat, lng)
+            }
+        }.getOrNull()
+    }
+
+    /** Detects whether the user tapped an individual 3D cell tower icon (or the focused nearest tower). */
+    fun queryTowerAt(lat: Double, lng: Double): Tower? {
+        val m = map ?: return null
+        return runCatching {
+            val pt = m.projection.toScreenLocation(LatLng(lat, lng))
+            // Tall vertical box upward from tap point to catch upright 3D lattice mast nicely
+            val box = RectF(pt.x - 32f, pt.y - 44f, pt.x + 32f, pt.y + 24f)
+            val feats = m.queryRenderedFeatures(box, "say-tower-focus-layer", "say-towers-layer")
+            val f = feats.firstOrNull { !it.hasProperty("point_count") && it.hasProperty("net") } ?: return@runCatching null
+            val tLat = runCatching { f.getNumberProperty("lat")?.toDouble() }.getOrNull() ?: return@runCatching null
+            val tLng = runCatching { f.getNumberProperty("lng")?.toDouble() }.getOrNull() ?: return@runCatching null
+            val net = runCatching { f.getNumberProperty("net")?.toInt() }.getOrNull() ?: 0
+            val radio = runCatching { if (f.hasProperty("radio")) f.getStringProperty("radio") else "" }.getOrNull().orEmpty()
+            val range = runCatching { f.getNumberProperty("range")?.toInt() }.getOrNull() ?: 2500
+            val source = runCatching { if (f.hasProperty("source")) f.getStringProperty("source") else "" }.getOrNull().orEmpty()
+            Tower(lat = tLat, lng = tLng, net = net, radio = radio, range = range, source = source)
+        }.getOrNull()
     }
 
     fun updateNames(list: List<NamedPlace>, darkBase: Boolean = false, themeId: String = "sahara") {

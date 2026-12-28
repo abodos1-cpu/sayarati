@@ -243,6 +243,9 @@ object AppPrefs {
     private val _savedCampSpot = MutableStateFlow<ConvoyCampSpot?>(null)
     val savedCampSpot: StateFlow<ConvoyCampSpot?> = _savedCampSpot.asStateFlow()
 
+    private val _towerOperatorFilter = MutableStateFlow(0)
+    val towerOperatorFilter: StateFlow<Int> = _towerOperatorFilter.asStateFlow()
+
     private val _nightRoadDimmer = MutableStateFlow(false)
     val nightRoadDimmer: StateFlow<Boolean> = _nightRoadDimmer.asStateFlow()
 
@@ -362,6 +365,12 @@ object AppPrefs {
             if (!raw.isNullOrBlank()) ConvoyCampSpot.fromJson(JSONObject(raw)) else null
         }.getOrNull()
         _nightRoadDimmer.value = safeGetBoolean("night_road_dimmer_v1", false)
+        _towerOperatorFilter.value = safeGetInt("tower_operator_filter_v1", 0)
+    }
+
+    fun setTowerOperatorFilter(net: Int) {
+        _towerOperatorFilter.value = net
+        editPrefs { putInt("tower_operator_filter_v1", net) }
     }
 
     fun setNightRoadDimmer(enabled: Boolean) {
