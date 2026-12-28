@@ -132,6 +132,50 @@ data class SavedOfflineRegion(
 
 enum class MapFocusMode { NORMAL, SEARCH, NAVIGATION }
 
+data class DynamicCameraTarget(val zoom: Double, val tilt: Double)
+
+object Nav3dCameraMath {
+    /**
+     * Computes dynamic speed- and turn-responsive camera zoom and 3D tilt:
+     * - Highway speeds pull back zoom and soften tilt for long horizon visibility.
+     * - Approaching a turn zooms in and raises 3D tilt to frame the junction & 3D turn chevrons.
+     */
+    fun computeDynamicCamera(
+        speedKmh: Int,
+        distToTurnM: Double?,
+        navActive: Boolean,
+        is3dMode: Boolean
+    ): DynamicCameraTarget {
+        var zoom = when {
+            speedKmh < 15 -> 17.5
+            speedKmh < 40 -> 16.9
+            speedKmh < 70 -> 16.2
+            speedKmh < 100 -> 15.4
+            speedKmh < 125 -> 14.8
+            else -> 14.4
+        }
+        if (navActive && distToTurnM != null) {
+            zoom += when {
+                distToTurnM <= 120.0 -> 1.15
+                distToTurnM <= 260.0 -> 0.75
+                distToTurnM <= 420.0 -> 0.35
+                else -> 0.0
+            }
+        }
+        zoom = zoom.coerceIn(13.5, 18.4)
+        val tilt = if (!is3dMode) {
+            0.0
+        } else when {
+            navActive && distToTurnM != null && distToTurnM <= 180.0 -> 63.0
+            navActive && distToTurnM != null && distToTurnM <= 360.0 -> 58.0
+            speedKmh >= 100 -> 47.0
+            speedKmh >= 65 -> 52.0
+            else -> 56.0
+        }
+        return DynamicCameraTarget(zoom = zoom, tilt = tilt)
+    }
+}
+
 class SayMapController {
     var map: MapLibreMap? = null
         private set
@@ -143,9 +187,7 @@ class SayMapController {
     private val _is3dMode = MutableStateFlow(false)
     val is3dMode: StateFlow<Boolean> = _is3dMode.asStateFlow()
 
-    private val _isTeslaMode = MutableStateFlow(false)
-    val isTeslaMode: StateFlow<Boolean> = _isTeslaMode.asStateFlow()
-    private var was3dBeforeTesla: Boolean = false
+    private var buildingsNearTurnFaded: Boolean = false
 
     private val _car3DFrame = MutableStateFlow(Car3DFrame())
     val car3DFrame: StateFlow<Car3DFrame> = _car3DFrame.asStateFlow()
@@ -1675,23 +1717,16 @@ class SayMapController {
         m.animateCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(cur).bearing(0.0).build()))
     }
 
-    private fun activeTiltTarget(fallbackTilt: Double = 0.0): Double = when {
-        _isTeslaMode.value -> TESLA_3D_TILT
-        _is3dMode.value -> NAV_3D_TILT
-        else -> fallbackTilt
-    }
+    private fun activeTiltTarget(fallbackTilt: Double = 0.0): Double =
+        if (_is3dMode.value) NAV_3D_TILT else fallbackTilt
 
     fun set3dMode(enabled: Boolean) {
         _is3dMode.value = enabled
-        if (!enabled) _isTeslaMode.value = false
+        if (!enabled) buildingsNearTurnFaded = false
         style?.let { sync3dBuildingsOverlay(it) }
         val m = map ?: return
         val cur = m.cameraPosition
-        val nextTilt = when {
-            _isTeslaMode.value -> TESLA_3D_TILT
-            enabled -> NAV_3D_TILT
-            else -> 0.0
-        }
+        val nextTilt = if (enabled) NAV_3D_TILT else 0.0
         m.animateCamera(
             CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder(cur).tilt(nextTilt).build()
@@ -1707,19 +1742,39 @@ class SayMapController {
     }
 
     /**
-     * Ensures real 3D extruded buildings (`fill-extrusion`) are rendered in 3D / Tesla 3D mode
-     * across EVERY base map — including Google Hybrid / Satellite / Road raster styles —
-     * by attaching OpenFreeMap's global vector building footprints underneath our route & car layers.
+     * Smoothly fades 3D building opacity near turns (<180m) so skyscrapers never block turn chevrons.
+     */
+    fun setBuildingsNearTurnFade(nearTurn: Boolean) {
+        if (buildingsNearTurnFaded == nearTurn) return
+        buildingsNearTurnFaded = nearTurn
+        val s = style ?: return
+        if (!s.isFullyLoaded) return
+        val targetOpacity = if (nearTurn) 0.46f else 0.84f
+        runCatching {
+            s.layers.forEach { layer ->
+                if (layer is FillExtrusionLayer) {
+                    layer.setProperties(PropertyFactory.fillExtrusionOpacity(targetOpacity))
+                }
+            }
+        }
+    }
+
+    /**
+     * Ensures real 3D extruded buildings (`fill-extrusion`) render with natural real-world proportions
+     * (small houses/villas low at ~6m, apartments mid-rise, skyscrapers tall with glass-steel shading)
+     * across EVERY base map — including Google Hybrid / Satellite / Road raster styles.
      */
     private fun sync3dBuildingsOverlay(s: Style) {
         if (!s.isFullyLoaded) return
-        val want3d = _isTeslaMode.value || _is3dMode.value
+        val want3d = _is3dMode.value
+        val targetOpacity = if (buildingsNearTurnFaded) 0.46f else 0.84f
         runCatching {
-            val existing = s.getLayer("say-buildings-3d")
-            if (existing != null) {
-                if (s.getSource("say-buildings-vec-src") != null) {
-                    existing.setProperties(
-                        PropertyFactory.visibility(if (want3d) Property.VISIBLE else Property.NONE)
+            val existingExtrusions = s.layers.filterIsInstance<FillExtrusionLayer>()
+            if (existingExtrusions.isNotEmpty()) {
+                existingExtrusions.forEach { lyr ->
+                    lyr.setProperties(
+                        PropertyFactory.visibility(if (want3d) Property.VISIBLE else Property.NONE),
+                        PropertyFactory.fillExtrusionOpacity(targetOpacity)
                     )
                 }
                 return
@@ -1728,20 +1783,18 @@ class SayMapController {
             if (s.getSource("say-buildings-vec-src") == null) {
                 s.addSource(VectorSource("say-buildings-vec-src", "https://tiles.openfreemap.org/planet"))
             }
+            val rawHeightExpr = Expression.toNumber(
+                Expression.coalesce(
+                    Expression.get("render_height"),
+                    Expression.get("height"),
+                    Expression.literal(6.0)
+                )
+            )
             val heightExpr = Expression.interpolate(
                 Expression.linear(),
                 Expression.zoom(),
-                Expression.stop(13.5f, 0.0f),
-                Expression.stop(
-                    14.8f,
-                    Expression.toNumber(
-                        Expression.coalesce(
-                            Expression.get("render_height"),
-                            Expression.get("height"),
-                            Expression.literal(15.0)
-                        )
-                    )
-                )
+                Expression.stop(13.2f, 0.0f),
+                Expression.stop(14.5f, rawHeightExpr)
             )
             val baseExpr = Expression.toNumber(
                 Expression.coalesce(
@@ -1750,12 +1803,21 @@ class SayMapController {
                     Expression.literal(0.0)
                 )
             )
+            val colorExpr = Expression.interpolate(
+                Expression.linear(),
+                rawHeightExpr,
+                Expression.stop(0.0, Expression.color(android.graphics.Color.parseColor("#CBD5E1"))),
+                Expression.stop(10.0, Expression.color(android.graphics.Color.parseColor("#94A3B8"))),
+                Expression.stop(30.0, Expression.color(android.graphics.Color.parseColor("#64748B"))),
+                Expression.stop(70.0, Expression.color(android.graphics.Color.parseColor("#3B82F6"))),
+                Expression.stop(150.0, Expression.color(android.graphics.Color.parseColor("#38BDF8")))
+            )
             val layer = FillExtrusionLayer("say-buildings-3d", "say-buildings-vec-src").apply {
                 sourceLayer = "building"
-                minZoom = 13.5f
+                minZoom = 13.2f
                 setProperties(
-                    PropertyFactory.fillExtrusionColor("#64748B"),
-                    PropertyFactory.fillExtrusionOpacity(0.78f),
+                    PropertyFactory.fillExtrusionColor(colorExpr),
+                    PropertyFactory.fillExtrusionOpacity(targetOpacity),
                     PropertyFactory.fillExtrusionVerticalGradient(true),
                     PropertyFactory.fillExtrusionHeight(heightExpr),
                     PropertyFactory.fillExtrusionBase(baseExpr),
@@ -1770,47 +1832,6 @@ class SayMapController {
         }
     }
 
-    fun setTeslaMode(enabled: Boolean) {
-        if (enabled == _isTeslaMode.value) return
-        if (enabled) {
-            was3dBeforeTesla = _is3dMode.value
-            _isTeslaMode.value = true
-            _is3dMode.value = true
-            style?.let { sync3dBuildingsOverlay(it) }
-            val m = map ?: return
-            val cur = m.cameraPosition
-            val targetZoom = maxOf(cur.zoom, 17.2).coerceAtMost(18.4)
-            m.animateCamera(
-                CameraUpdateFactory.newCameraPosition(
-                    CameraPosition.Builder(cur)
-                        .zoom(targetZoom)
-                        .tilt(TESLA_3D_TILT)
-                        .build()
-                ),
-                480
-            )
-        } else {
-            _isTeslaMode.value = false
-            _is3dMode.value = was3dBeforeTesla
-            style?.let { sync3dBuildingsOverlay(it) }
-            val m = map ?: return
-            val cur = m.cameraPosition
-            val nextTilt = if (was3dBeforeTesla) NAV_3D_TILT else 0.0
-            m.animateCamera(
-                CameraUpdateFactory.newCameraPosition(
-                    CameraPosition.Builder(cur).tilt(nextTilt).build()
-                ),
-                420
-            )
-        }
-    }
-
-    fun toggleTeslaMode(): Boolean {
-        val next = !_isTeslaMode.value
-        setTeslaMode(next)
-        return next
-    }
-
     fun visibleBounds(): LatLngBounds? = runCatching { map?.projection?.visibleRegion?.latLngBounds }.getOrNull()
 
     fun followUpdate(mode: FollowMode, lat: Double, lng: Double, heading: Double?, speed: Int, toNext: Double?, navActive: Boolean) {
@@ -1818,6 +1839,15 @@ class SayMapController {
         val m = map ?: return
         val cam = m.cameraPosition
         val nowMs = android.os.SystemClock.elapsedRealtime()
+        val dynamicTarget = Nav3dCameraMath.computeDynamicCamera(
+            speedKmh = speed,
+            distToTurnM = toNext,
+            navActive = navActive,
+            is3dMode = _is3dMode.value
+        )
+        if (_is3dMode.value) {
+            setBuildingsNearTurnFade(navActive && toNext != null && toNext <= 180.0)
+        }
         var zoom = cam.zoom
         val holdManual = manualZoomTarget != null && nowMs < manualZoomHoldUntilMs
         if (holdManual) {
@@ -1825,24 +1855,10 @@ class SayMapController {
         } else {
             manualZoomTarget = null
             if (mode == FollowMode.AUTO || mode == FollowMode.HEADING) {
-                var z = when {
-                    speed < 15 -> 17.4
-                    speed < 40 -> 16.8
-                    speed < 70 -> 16.1
-                    speed < 100 -> 15.4
-                    else -> 14.8
-                }
-                if (navActive && toNext != null && toNext < 300.0) z += 0.7
-                if (_isTeslaMode.value) z += 0.6
-                z = z.coerceIn(12.0, if (_isTeslaMode.value) 18.4 else 18.2)
-                if (kotlin.math.abs(z - zoom) > 0.3) zoom = z
+                if (kotlin.math.abs(dynamicTarget.zoom - zoom) > 0.25) zoom = dynamicTarget.zoom
             }
         }
-        val desiredTilt = when {
-            _isTeslaMode.value -> TESLA_3D_TILT
-            _is3dMode.value -> NAV_3D_TILT
-            else -> 0.0
-        }
+        val desiredTilt = dynamicTarget.tilt
         val prevLat = lastFollowLat
         val prevLng = lastFollowLng
         val movedM = if (prevLat != null && prevLng != null) GeoMath.meters(prevLat, prevLng, lat, lng) else 999.0
@@ -1896,8 +1912,7 @@ class SayMapController {
     }
 
     companion object {
-        const val NAV_3D_TILT = 58.0
-        const val TESLA_3D_TILT = 60.0
+        const val NAV_3D_TILT = 56.0
 
         fun trafficColorHexFor(severity: TrafficSeverity): String = when (severity) {
             TrafficSeverity.FREE -> "#2563EB"

@@ -1,6 +1,8 @@
 package com.example.sayarati.ui.sheets
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -707,6 +710,81 @@ fun ConvoySheetContent(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    // Offline Safe Desert Trail GPX Sharing & Import for Convoy
+                    val gpxImportLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri != null) {
+                            runCatching {
+                                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            }.getOrNull()?.let { xml ->
+                                vm.importGpxTrailFromXml(xml)
+                            } ?: vm.emitToast("تعذّر قراءة ملف GPX")
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF0E2220),
+                        border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("convoy_gpx_trail_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "🧭 مسار الكشتة الآمن (GPX بدون إنترنت)",
+                                color = SayGreen,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Text(
+                                "شارك مسارك البري الآمن وموقع المخيم لربعك كملف GPX خفيف ليمشوا على نفس الأثر حتى بدون أبراج.",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val name = campNameInput.ifBlank { "مسار قافلة ${st.code}" }
+                                        vm.shareCurrentTrailAsGpx(context, name)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = SayGreen),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("convoy_gpx_export_btn")
+                                ) {
+                                    Icon(Icons.Filled.Share, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("تصدير مساري GPX", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { gpxImportLauncher.launch(arrayOf("*/*")) },
+                                    border = BorderStroke(1.dp, SayGreen),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("convoy_gpx_import_btn")
+                                ) {
+                                    Icon(Icons.Filled.UploadFile, contentDescription = null, tint = SayGreen, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("استيراد GPX", color = SayGreen, fontSize = 11.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
 
                     OutlinedButton(
                         onClick = { vm.leaveConvoy() },

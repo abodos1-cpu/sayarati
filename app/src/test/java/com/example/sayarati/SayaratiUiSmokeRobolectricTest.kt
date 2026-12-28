@@ -14,7 +14,6 @@ import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.service.HumanArabicVoiceService
 import com.example.sayarati.service.VoiceEngine
 import com.example.sayarati.ui.components.SmartAdvisorSheetContent
-import com.example.sayarati.ui.components.TeslaDrivingCockpitPanel
 import com.example.sayarati.ui.screens.AuthScreen
 import com.example.sayarati.ui.screens.MainMapScreen
 import com.example.sayarati.ui.screens.ModePickerScreen
@@ -112,47 +111,66 @@ class SayaratiUiSmokeRobolectricTest {
     }
 
     @Test
-    fun mainMapScreenPhoneModeAndTeslaToggleComposeCleanly() {
+    fun mainMapScreenPhoneModeAndNightDimmerComposeCleanly() {
         val vm = SayaratiViewModel(app, SayaratiFirestoreRepository(app), "ui-test-uid-phone")
-        vm.setTeslaMode(true)
-        composeRule.setContent {
-            SayaratiTheme {
-                MainMapScreen(
-                    vm = vm,
-                    isPhone = true,
-                    onOpenSettings = {},
-                    onOpenQrScanner = {}
-                )
+        AppPrefs.setNightRoadDimmer(true)
+        try {
+            composeRule.setContent {
+                SayaratiTheme {
+                    MainMapScreen(
+                        vm = vm,
+                        isPhone = true,
+                        onOpenSettings = {},
+                        onOpenQrScanner = {}
+                    )
+                }
             }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("night_road_dimmer_overlay").assertIsDisplayed()
+        } finally {
+            AppPrefs.setNightRoadDimmer(false)
         }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("tesla_3d_cockpit_panel").assertIsDisplayed()
-        vm.setTeslaMode(false)
     }
 
     @Test
-    fun teslaDrivingCockpitPanelRendersParkedAndDriving() {
-        composeRule.setContent {
-            SayaratiTheme {
-                TeslaDrivingCockpitPanel(
-                    speedState = SpeedUiState(speed = 0, limit = 100),
-                    nav = NavUiState(),
-                    myLat = 24.7136,
-                    myLng = 46.6753,
-                    headingDeg = 0.0,
-                    isNight = true,
-                    isSunset = false,
-                    isBraking = false,
-                    roadHazards = emptyList(),
-                    convoyMembers = emptyList(),
-                    myUid = "u1",
-                    carLabel = "سيارتي",
-                    onExitTeslaMode = {}
-                )
+    fun nav3dTurnChevronsAndLaneGuidanceComposeCleanly() {
+        composeRule.mainClock.autoAdvance = false
+        try {
+            val step = com.example.sayarati.model.NavStep(
+                text = "انعطف يميناً نحو طريق الملك فهد",
+                icon = "➡",
+                lat = 24.7136,
+                lng = 46.6753
+            )
+            val route = com.example.sayarati.model.NavRoute(
+                pts = listOf(24.7120 to 46.6750, 24.7136 to 46.6753),
+                cum = listOf(0.0, 180.0),
+                steps = listOf(step),
+                distance = 180.0,
+                duration = 25.0
+            )
+            val activeTurnNav = NavUiState(
+                route = route,
+                next = step,
+                toNext = 120.0
+            )
+            composeRule.setContent {
+                SayaratiTheme {
+                    androidx.compose.foundation.layout.Column {
+                        com.example.sayarati.ui.components.LaneGuidanceStrip(nav = activeTurnNav)
+                        com.example.sayarati.ui.components.Nav3dTurnChevronOverlay(
+                            nav = activeTurnNav,
+                            is3dMode = true
+                        )
+                    }
+                }
             }
+            composeRule.mainClock.advanceTimeBy(160L)
+            composeRule.onNodeWithTag("nav_lane_guidance_strip").assertIsDisplayed()
+            composeRule.onNodeWithTag("nav_3d_turn_chevron_overlay").assertIsDisplayed()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
         }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("tesla_3d_cockpit_panel").assertIsDisplayed()
     }
 
     @Test
@@ -328,10 +346,10 @@ class SayaratiUiSmokeRobolectricTest {
     }
 
     @Test
-    fun dashcamSetupSheetAndTeslaDashcamButtonComposeCleanly() {
+    fun dashcamHubSheetComposesCleanly() {
         composeRule.setContent {
             SayaratiTheme {
-                com.example.sayarati.ui.components.DashcamSetupSheetContent(
+                com.example.sayarati.ui.components.DashcamHubSheetContent(
                     current = com.example.sayarati.service.DashcamConfig(
                         source = com.example.sayarati.service.DashcamSourceMode.WIFI_DASHCAM,
                         modelId = "70mai_a810"
@@ -364,7 +382,7 @@ class SayaratiUiSmokeRobolectricTest {
             gpsConnected = true,
             btConnected = true,
             followCarActive = false,
-            isTeslaMode = false,
+            nightRoadDimmer = false,
             isRecordingTrail = false,
             advisorLoading = false,
             advisorListening = false,
@@ -374,7 +392,7 @@ class SayaratiUiSmokeRobolectricTest {
         val noopCb = com.example.sayarati.ui.components.ProLayoutCallbacks(
             onZoomIn = {}, onZoomOut = {}, onToggle3d = {}, onLocateMe = {}, onFindCar = {},
             onOpenSearch = {}, onVoiceAdvisor = {}, onOpenFullAdvisor = {}, onToggleEnvMode = {},
-            onOpenTeslaOrArCamera = {}, onOpenDashcamSetup = {}, onQuickHome = {}, onQuickWork = {},
+            onToggleNightDimmer = {}, onOpenDashcamSetup = {}, onQuickHome = {}, onQuickWork = {},
             onQuickKashta = {}, onOpenLayers = {}, onToggleRecordTrail = {}, onOpenMoreTools = {},
             onOpenLayoutStudio = {}
         )
@@ -438,42 +456,6 @@ class SayaratiUiSmokeRobolectricTest {
         composeRule.onNodeWithTag("layout_comparison_sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("layout_preview_btn_carplay_pro").assertIsDisplayed()
         composeRule.onNodeWithTag("layout_apply_btn_carplay_pro").assertIsDisplayed()
-    }
-
-    @Test
-    fun teslaFsdFullScreenCockpitAndDashcamHubComposeCleanly() {
-        composeRule.mainClock.autoAdvance = false
-        try {
-            composeRule.setContent {
-                SayaratiTheme {
-                    com.example.sayarati.ui.components.TeslaDrivingCockpitPanel(
-                        speedState = SpeedUiState(speed = 65, limit = 80),
-                        nav = NavUiState(),
-                        myLat = 24.7136,
-                        myLng = 46.6753,
-                        headingDeg = 90.0,
-                        isNight = false,
-                        isSunset = false,
-                        isBraking = false,
-                        roadHazards = emptyList(),
-                        convoyMembers = emptyList(),
-                        myUid = "u1",
-                        carLabel = "هافال H9",
-                        onExitTeslaMode = {},
-                        isFullScreen = true
-                    )
-                }
-            }
-            composeRule.mainClock.advanceTimeBy(160L)
-            composeRule.onNodeWithTag("tesla_3d_cockpit_panel").assertIsDisplayed()
-            composeRule.onNodeWithTag("tesla_map_pill_btn").assertIsDisplayed()
-            composeRule.onNodeWithTag("tesla_frosted_trip_card").assertIsDisplayed()
-            composeRule.onNodeWithTag("tesla_translucent_taskbar").assertIsDisplayed()
-            composeRule.onNodeWithTag("tesla_demo_turn_btn").assertIsDisplayed()
-            composeRule.onNodeWithTag("tesla_dashcam_btn").assertIsDisplayed()
-        } finally {
-            composeRule.mainClock.autoAdvance = true
-        }
     }
 
     @Test

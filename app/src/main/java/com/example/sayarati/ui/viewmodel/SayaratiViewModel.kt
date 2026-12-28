@@ -2803,23 +2803,64 @@ class SayaratiViewModel(
         emitToast(if (enabled) "🧭 تم تفعيل وضع 3D ثلاثي الأبعاد" else "🗺️ تم التحويل للوضع العادي 2D")
     }
 
-    fun setTeslaMode(enabled: Boolean) {
-        mapController.setTeslaMode(enabled)
-        if (enabled) {
-            _followCarActive.value = false
-            resumeFollowJob?.cancel()
-            mapController.clearManualZoomOverride()
-            lastActiveFollow = FollowMode.HEADING
-            AppPrefs.followModeIndex = FollowMode.HEADING.ordinal
-            _followMode.value = FollowMode.HEADING
-            emitToast("🚘 تم تفعيل وضع تسلا 3D الافتراضي")
+    fun toggleNightRoadDimmer() {
+        val next = !AppPrefs.nightRoadDimmer.value
+        AppPrefs.setNightRoadDimmer(next)
+        emitToast(if (next) "🌙 تم تفعيل وضع تعتيم السفر الليلي" else "☀️ تم إيقاف التعتيم الليلي")
+    }
+
+    /**
+     * Exports the active or latest recorded desert trail (plus saved camp spot if any) to GPX 1.1
+     * and opens the Android share sheet for offline convoy sharing.
+     */
+    fun shareCurrentTrailAsGpx(context: android.content.Context, trailName: String = "مسار كشتة آمن") {
+        val pts = when {
+            _previewTrip.value != null && _previewTrip.value!!.pts.size >= 2 -> _previewTrip.value!!.pts
+            _trail.value.size >= 2 -> _trail.value
+            localAllTrailPts.size >= 2 -> localAllTrailPts.takeLast(600)
+            else -> emptyList()
+        }
+        if (pts.size < 2) {
+            emitToast("سجّل مساراً أولاً أو افتح رحلة سابقة لتصديرها كملف GPX")
+            return
+        }
+        val camp = _convoy.value.campSpot ?: AppPrefs.savedCampSpot.value
+        val res = com.example.sayarati.data.GpxTrailCodec.writeAndShareGpx(
+            context = context,
+            trailName = trailName,
+            points = pts,
+            campSpot = camp
+        )
+        if (res.isSuccess) {
+            emitToast("📤 تم تجهيز ملف GPX (${pts.size} نقطة) للمشاركة مع القافلة بدون إنترنت ✅")
         } else {
-            emitToast("🗺️ تم إغلاق وضع تسلا 3D")
+            emitToast("تعذّر تصدير ملف GPX: ${res.exceptionOrNull()?.message ?: "خطأ غير متوقع"}")
         }
     }
 
-    fun toggleTeslaMode() {
-        setTeslaMode(!mapController.isTeslaMode.value)
+    /**
+     * Imports a shared GPX desert trail offline, draws it in high-contrast emerald on the map,
+     * optionally imports its camp spot, and fits the map camera to the route.
+     */
+    fun importGpxTrailFromXml(xml: String): Int {
+        val parsed = com.example.sayarati.data.GpxTrailCodec.parseGpx(xml)
+        if (parsed.points.size < 2) {
+            emitToast("ملف GPX لا يحتوي على مسار صالح")
+            return 0
+        }
+        val pts = parsed.points
+        _trail.value = pts
+        mapController.updateTrail(pts, color = "#10B981")
+        parsed.campSpot?.let { camp ->
+            AppPrefs.setSavedCampSpot(camp)
+            _convoy.value = _convoy.value.copy(campSpot = camp)
+            refreshConvoyMapPins()
+        }
+        val boundsPts = pts.map { it.lat to it.lng }
+        mapController.fitConvoyPoints(boundsPts)
+        val campSuffix = if (parsed.campSpot != null) " + موقع المخيم ⛺" else ""
+        emitToast("📥 تم تحميل المسار الآمن «${parsed.name}» (${pts.size} نقطة$campSuffix) — جاهز للمتابعة بدون إنترنت ✅")
+        return pts.size
     }
 
     fun cycleFollow() {

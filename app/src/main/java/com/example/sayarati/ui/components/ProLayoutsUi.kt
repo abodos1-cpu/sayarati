@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GpsFixed
@@ -91,7 +92,7 @@ data class ProLayoutState(
     val gpsConnected: Boolean,
     val btConnected: Boolean,
     val followCarActive: Boolean,
-    val isTeslaMode: Boolean,
+    val nightRoadDimmer: Boolean = false,
     val isRecordingTrail: Boolean,
     val advisorLoading: Boolean,
     val advisorListening: Boolean,
@@ -109,7 +110,7 @@ data class ProLayoutCallbacks(
     val onVoiceAdvisor: () -> Unit,
     val onOpenFullAdvisor: () -> Unit,
     val onToggleEnvMode: (DrivingEnvMode) -> Unit,
-    val onOpenTeslaOrArCamera: () -> Unit,
+    val onToggleNightDimmer: () -> Unit,
     val onOpenDashcamSetup: () -> Unit,
     val onQuickHome: () -> Unit,
     val onQuickWork: () -> Unit,
@@ -345,10 +346,10 @@ fun CarPlayProLayoutOverlay(
                     )
                     CarPlayDockTile(
                         icon = Icons.Filled.Videocam,
-                        label = "كاميرا AR",
+                        label = "الداش كام",
                         accent = SayGreen,
-                        selected = state.isTeslaMode,
-                        onClick = cb.onOpenTeslaOrArCamera,
+                        selected = false,
+                        onClick = cb.onOpenDashcamSetup,
                         tag = "carplay_camera_btn"
                     )
                     CarPlayDockTile(
@@ -410,10 +411,10 @@ fun CarPlayProLayoutOverlay(
                     )
                     CarPlayDockTile(
                         icon = Icons.Filled.Videocam,
-                        label = "كاميرا AR",
+                        label = "الداش كام",
                         accent = SayGreen,
-                        selected = state.isTeslaMode,
-                        onClick = cb.onOpenTeslaOrArCamera,
+                        selected = false,
+                        onClick = cb.onOpenDashcamSetup,
                         tag = "carplay_camera_btn"
                     )
                     CarPlayDockTile(
@@ -803,23 +804,23 @@ fun MbuxSplitProLayoutOverlay(
                         }
                     }
                     Surface(
-                        onClick = cb.onOpenTeslaOrArCamera,
+                        onClick = cb.onToggleNightDimmer,
                         shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF102033),
-                        border = BorderStroke(1.4.dp, Color(0xFF38BDF8)),
+                        color = if (state.nightRoadDimmer) Color(0xFF1E3A5F) else Color(0xFF102033),
+                        border = BorderStroke(1.4.dp, if (state.nightRoadDimmer) Color(0xFFFBBF24) else Color(0xFF38BDF8)),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .testTag("mbux_camera_ar_btn")
+                            .testTag("mbux_night_dimmer_btn")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            Icon(Icons.Filled.Videocam, contentDescription = "كاميرا AR", tint = Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.DarkMode, contentDescription = "تعتيم ليلي", tint = if (state.nightRoadDimmer) Color(0xFFFBBF24) else Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("كاميرا AR", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                            Text(if (state.nightRoadDimmer) "التعتيم مفعل" else "تعتيم ليلي", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
                         }
                     }
                 }
@@ -1006,7 +1007,8 @@ fun MinimalCleanProLayoutOverlay(
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        MinimalToolChip(Icons.Filled.Videocam, "تسلا 3D / AR", SayBlue, cb.onOpenTeslaOrArCamera)
+                        MinimalToolChip(Icons.Filled.DarkMode, if (state.nightRoadDimmer) "إلغاء التعتيم" else "تعتيم ليلي", Color(0xFFFBBF24), cb.onToggleNightDimmer)
+                        MinimalToolChip(Icons.Filled.Videocam, "الداش كام", SayBlue, cb.onOpenDashcamSetup)
                         MinimalToolChip(Icons.Filled.Style, "الواجهات", SayAccent, cb.onOpenLayoutStudio)
                         MinimalToolChip(Icons.Filled.Layers, "الطبقات", Color(0xFF10B981), cb.onOpenLayers)
                         MinimalToolChip(

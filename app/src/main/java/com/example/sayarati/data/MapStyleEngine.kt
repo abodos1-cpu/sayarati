@@ -630,6 +630,30 @@ object MapStyleEngine {
         peaks: Boolean
     ): JSONObject {
         runCatching {
+            val isDarkPalette = p.land.startsWith("#0") || p.land.startsWith("#1") || p.land.startsWith("#2")
+            // Directional viewport light so tall towers & low villas show realistic architectural facets
+            style.put("light", JSONObject().apply {
+                put("anchor", "viewport")
+                put("color", if (isDarkPalette) "#CBD5E1" else "#FFF8EB")
+                put("intensity", if (isDarkPalette) 0.42 else 0.55)
+                put("position", JSONArray(listOf(1.15, 210, 38)))
+            })
+            val naturalHeightExpr = JSONArray(
+                """["interpolate",["linear"],["zoom"],13.2,0,14.5,["coalesce",["to-number",["get","render_height"]],["to-number",["get","height"]],["*",["to-number",["get","levels"]],3.2],6.0]]"""
+            )
+            val naturalBaseExpr = JSONArray(
+                """["coalesce",["to-number",["get","render_min_height"]],["to-number",["get","min_height"]],0]"""
+            )
+            val architecturalColorExpr = if (isDarkPalette) {
+                JSONArray(
+                    """["interpolate",["linear"],["coalesce",["to-number",["get","render_height"]],["to-number",["get","height"]],6],0,"#283548",10,"#334155",26,"#475569",60,"#3B82F6",140,"#38BDF8"]"""
+                )
+            } else {
+                JSONArray(
+                    """["interpolate",["linear"],["coalesce",["to-number",["get","render_height"]],["to-number",["get","height"]],6],0,"#D6D1C7",10,"#C4CDD8",26,"#9EB2C9",60,"#7DA4D4",140,"#5B8EC9"]"""
+                )
+            }
+
             val layers = style.optJSONArray("layers") ?: return style
             var buildingSource: String? = null
             var buildingSourceLayer: String? = null
@@ -638,12 +662,20 @@ object MapStyleEngine {
                 val l = layers.getJSONObject(i)
                 val id = l.optString("id").lowercase(Locale.US)
                 val type = l.optString("type")
-                if (id == "say-buildings-3d" || type == "fill-extrusion") has3dBuildings = true
                 val paint = l.optJSONObject("paint") ?: JSONObject()
                 val layout = l.optJSONObject("layout") ?: JSONObject()
                 if (hasAny(id, listOf("peak"))) l.put("minzoom", 9)
 
                 when (type) {
+                    "fill-extrusion" -> {
+                        has3dBuildings = true
+                        l.put("minzoom", 13.2)
+                        paint.put("fill-extrusion-color", architecturalColorExpr)
+                        paint.put("fill-extrusion-height", naturalHeightExpr)
+                        paint.put("fill-extrusion-base", naturalBaseExpr)
+                        paint.put("fill-extrusion-opacity", 0.86)
+                        paint.put("fill-extrusion-vertical-gradient", true)
+                    }
                     "background" -> paint.put("background-color", p.land)
                     "fill" -> when {
                         hasAny(id, listOf("water")) -> paint.put("fill-color", p.water)
@@ -700,25 +732,19 @@ object MapStyleEngine {
                 l.put("paint", paint)
                 l.put("layout", layout)
             }
-            // Inject real MapLibre 3D extruded buildings (visible at zoom >= 13.5) beneath street/city labels
+            // Inject real MapLibre 3D extruded buildings (natural proportions: villas low, towers tall) beneath labels
             if (!has3dBuildings && !buildingSource.isNullOrBlank() && !buildingSourceLayer.isNullOrBlank()) {
                 val extrudeLayer = JSONObject().apply {
                     put("id", "say-buildings-3d")
                     put("type", "fill-extrusion")
                     put("source", buildingSource)
                     put("source-layer", buildingSourceLayer)
-                    put("minzoom", 13.5)
+                    put("minzoom", 13.2)
                     put("paint", JSONObject().apply {
-                        put("fill-extrusion-color", p.building)
-                        put(
-                            "fill-extrusion-height",
-                            JSONArray("""["interpolate",["linear"],["zoom"],13.5,0,14.8,["coalesce",["get","render_height"],["get","height"],15]]""")
-                        )
-                        put(
-                            "fill-extrusion-base",
-                            JSONArray("""["coalesce",["get","render_min_height"],["get","min_height"],0]""")
-                        )
-                        put("fill-extrusion-opacity", 0.85)
+                        put("fill-extrusion-color", architecturalColorExpr)
+                        put("fill-extrusion-height", naturalHeightExpr)
+                        put("fill-extrusion-base", naturalBaseExpr)
+                        put("fill-extrusion-opacity", 0.86)
                         put("fill-extrusion-vertical-gradient", true)
                     })
                 }

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Explore
@@ -195,15 +196,16 @@ import com.example.sayarati.ui.components.StatusChip
 import com.example.sayarati.ui.components.StatusLine
 import com.example.sayarati.model.UiLayoutStyle
 import com.example.sayarati.ui.components.CarPlayProLayoutOverlay
-import com.example.sayarati.ui.components.DashcamSetupSheetContent
+import com.example.sayarati.ui.components.DashcamHubSheetContent
+import com.example.sayarati.ui.components.LaneGuidanceStrip
 import com.example.sayarati.ui.components.LayoutComparisonSheetContent
 import com.example.sayarati.ui.components.LiveLayoutComparisonBar
 import com.example.sayarati.ui.components.MbuxSplitProLayoutOverlay
 import com.example.sayarati.ui.components.MinimalCleanProLayoutOverlay
+import com.example.sayarati.ui.components.Nav3dTurnChevronOverlay
+import com.example.sayarati.ui.components.NightRoadDimmerOverlay
 import com.example.sayarati.ui.components.ProLayoutCallbacks
 import com.example.sayarati.ui.components.ProLayoutState
-import com.example.sayarati.ui.components.TeslaCockpitMath
-import com.example.sayarati.ui.components.TeslaDrivingCockpitPanel
 import com.example.sayarati.ui.components.ZoomButtons
 import com.example.sayarati.ui.components.rememberHudColors
 import com.example.sayarati.ui.components.rememberVoiceSearchController
@@ -296,28 +298,13 @@ fun MainMapScreen(
     val longDriveMinutes by vm.longDriveMinutes.collectAsState()
     val smartCommute by vm.smartCommute.collectAsState()
     val is3dMode by vm.mapController.is3dMode.collectAsState()
-    val isTeslaMode by vm.mapController.isTeslaMode.collectAsState()
+    val nightRoadDimmer by AppPrefs.nightRoadDimmer.collectAsState()
     val drivingEnvMode by AppPrefs.drivingEnvMode.collectAsState()
     val autoHideHud by AppPrefs.autoHideHud.collectAsState()
     val carCockpitMode by AppPrefs.carCockpitMode.collectAsState()
     val parkingSpot by AppPrefs.parkingSpot.collectAsState()
     val dashcamConfig by AppPrefs.dashcamConfig.collectAsState()
     val uiLayoutStyle by AppPrefs.uiLayoutStyle.collectAsState()
-
-    var prevSpeedKmh by remember { mutableIntStateOf(0) }
-    var isTeslaBraking by remember { mutableStateOf(false) }
-    LaunchedEffect(speed.speed) {
-        val cur = speed.speed
-        val brakingNow = TeslaCockpitMath.detectBraking(prevSpeedKmh, cur)
-        prevSpeedKmh = cur
-        if (brakingNow) {
-            isTeslaBraking = true
-            kotlinx.coroutines.delay(1400L)
-            isTeslaBraking = false
-        } else if (cur > 2) {
-            isTeslaBraking = false
-        }
-    }
 
     val mapVoiceSearch = rememberVoiceSearchController(
         onResult = { spoken -> vm.searchTextOnMap(spoken) },
@@ -345,10 +332,7 @@ fun MainMapScreen(
     BackHandler(enabled = searchMap.active && sheet == ActiveSheet.NONE) {
         vm.clearMapSearch()
     }
-    BackHandler(enabled = isTeslaMode && !searchMap.active && sheet == ActiveSheet.NONE) {
-        vm.setTeslaMode(false)
-    }
-    BackHandler(enabled = carCockpitMode && !isTeslaMode && !searchMap.active && sheet == ActiveSheet.NONE) {
+    BackHandler(enabled = carCockpitMode && !searchMap.active && sheet == ActiveSheet.NONE) {
         AppPrefs.setCarCockpitMode(false)
     }
     var selectedPlace by remember { mutableStateOf<Place?>(null) }
@@ -687,13 +671,39 @@ fun MainMapScreen(
         )
 
         // Subtle non-interactive night driving eye-comfort dimming layer
-        if (isNightUi) {
+        if (isNightUi && !nightRoadDimmer) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.14f))
             )
         }
+
+        // 1c. Night Road Dimmer Mode (1-tap low-glare filter for night highway & desert travel)
+        NightRoadDimmerOverlay(
+            enabled = nightRoadDimmer,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 1d. Tesla-style Glowing 3D Turn Chevrons overlaid directly onto the real 3D MapLibre map
+        Nav3dTurnChevronOverlay(
+            nav = nav,
+            is3dMode = is3dMode && !hudEditMode && !searchMap.active,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(bottom = 110.dp)
+                .zIndex(15f)
+        )
+
+        // 1e. Translucent Multi-Lane Guidance Strip right beneath the top navigation banner
+        LaneGuidanceStrip(
+            nav = nav,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 128.dp, start = 12.dp, end = 12.dp)
+                .zIndex(22f)
+        )
 
         val screenWidth = maxWidth
         val isLandscapeCar = screenWidth > maxHeight && screenWidth >= 560.dp
@@ -729,7 +739,7 @@ fun MainMapScreen(
         ) {
         val activeLayoutStyle = if (layoutPreviewActive) previewLayoutStyle else uiLayoutStyle
         val effectiveLayout = UiLayoutStyle.resolveEffective(activeLayoutStyle, isLandscapeCar)
-        val proLayoutActive = effectiveLayout != UiLayoutStyle.CLASSIC && !hudEditMode && !searchMap.active && !isTeslaMode && !carCockpitMode
+        val proLayoutActive = effectiveLayout != UiLayoutStyle.CLASSIC && !hudEditMode && !searchMap.active && !carCockpitMode
         val nowLinkMs = System.currentTimeMillis()
         val phoneBtFreshTop = (nowLinkMs - phoneState.lastBtAt) < 25_000L
         val phoneNetFreshTop = (nowLinkMs - phoneState.lastNetAt) < 60_000L
@@ -904,7 +914,7 @@ fun MainMapScreen(
 
             val searchFocus = searchMap.active && !hudEditMode
             val navFocus = (nav.active || nav.previewMode) && !hudEditMode
-            val cockpitActive = carCockpitMode && !hudEditMode && !searchMap.active && !isTeslaMode
+            val cockpitActive = carCockpitMode && !hudEditMode && !searchMap.active
             val suppressClassicHud = cockpitActive || proLayoutActive
             val isDesertEnv = drivingEnvMode == DrivingEnvMode.DESERT
             val normBearing = ((camera.bearing % 360.0) + 360.0) % 360.0
@@ -980,7 +990,7 @@ fun MainMapScreen(
                         }
                     }
                     AnimatedVisibility(
-                        visible = isDesertEnv && !navFocus && !isTeslaMode,
+                        visible = isDesertEnv && !navFocus,
                         enter = fadeIn() + expandVertically(),
                         exit = fadeOut() + shrinkVertically()
                     ) {
@@ -1152,33 +1162,33 @@ fun MainMapScreen(
                             }
                         }
                     }
-                    // Show active live pill only when Tesla 3D is active (otherwise accessible cleanly in Bottom Dock Tools)
-                    if (isTeslaMode) {
+                    // Show active live pill only when Night Road Dimmer is enabled
+                    if (nightRoadDimmer) {
                         Surface(
                             onClick = {
                                 hudWakeNonce++
-                                if (!hudEditMode) vm.toggleTeslaMode()
+                                if (!hudEditMode) vm.toggleNightRoadDimmer()
                             },
                             shape = CircleShape,
-                            color = Color(0xFF0284C7),
-                            border = BorderStroke(1.8.dp, Color(0xFF7DD3FC)),
+                            color = Color(0xFF1E293B),
+                            border = BorderStroke(1.6.dp, Color(0xFFFBBF24)),
                             shadowElevation = 6.dp,
                             modifier = Modifier
                                 .size(48.dp)
-                                .testTag("side_tesla_3d_active_btn")
+                                .testTag("side_night_dimmer_active_btn")
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.DirectionsCar,
-                                    contentDescription = "إغلاق وضع تسلا 3D",
-                                    tint = Color.White,
+                                    imageVector = Icons.Filled.DarkMode,
+                                    contentDescription = "إيقاف التعتيم الليلي",
+                                    tint = Color(0xFFFBBF24),
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "تسلا 3D",
+                                    text = "تعتيم",
                                     color = Color.White,
                                     fontSize = 8.sp,
                                     fontWeight = FontWeight.Black,
@@ -1234,12 +1244,12 @@ fun MainMapScreen(
                 }
             }
 
-            // 3E. Speed Badge — freely movable & resizable (hidden when Tesla or Car Cockpit already shows oversized telemetry)
+            // 3E. Speed Badge — freely movable & resizable (hidden when Car Cockpit already shows oversized telemetry)
             val speedPos = anchorFor("speed")
             val effectiveSpeed = if (hudEditMode && speed.speed < 5 && speed.camDist == null) {
                 speed.copy(speed = 80, limit = speed.limit ?: 120)
             } else speed
-            if (!isTeslaMode && !suppressClassicHud && (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null || effectiveSpeed.inAvgSpeedZone)) {
+            if (!suppressClassicHud && (hudEditMode || effectiveSpeed.speed >= 5 || effectiveSpeed.camDist != null || effectiveSpeed.inAvgSpeedZone)) {
                 DraggableHudSlot(
                     slotKey = "speed",
                     xFrac = speedPos.xFrac,
@@ -1337,8 +1347,8 @@ fun MainMapScreen(
                 }
             }
 
-            // 3F. Thumb-Friendly Decluttered Bottom Drive Dock — auto-hides during Search, Nav, Tesla 3D, Car Cockpit, Pro Layouts & Auto-Hide Driving!
-            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode && !suppressClassicHud && !hudIdleHidden)) {
+            // 3F. Thumb-Friendly Decluttered Bottom Drive Dock — auto-hides during Search, Nav, Car Cockpit, Pro Layouts & Auto-Hide Driving!
+            if (hudEditMode || (!searchFocus && !navFocus && !suppressClassicHud && !hudIdleHidden)) {
                 val bottomPos = anchorFor("bottom_bar")
                 DraggableHudSlot(
                     slotKey = "bottom_bar",
@@ -1410,11 +1420,11 @@ fun MainMapScreen(
                                 hudWakeNonce++
                                 if (!hudEditMode) dockToolsExpanded = !dockToolsExpanded
                             },
-                            isTeslaMode = isTeslaMode,
+                            nightRoadDimmer = nightRoadDimmer,
                             isRecordingTrail = phoneRecording,
-                            onToggleTesla = {
+                            onToggleNightDimmer = {
                                 hudWakeNonce++
-                                if (!hudEditMode) vm.toggleTeslaMode()
+                                if (!hudEditMode) vm.toggleNightRoadDimmer()
                             },
                             onToggleRecordTrail = {
                                 hudWakeNonce++
@@ -1429,8 +1439,8 @@ fun MainMapScreen(
                 }
             }
 
-            // 3G. User-Added Custom Shortcuts — auto-hides during Search, Navigation, Tesla 3D, Cockpit, Pro Layouts & Auto-Hide!
-            if (hudEditMode || (!searchFocus && !navFocus && !isTeslaMode && !suppressClassicHud && !hudIdleHidden)) {
+            // 3G. User-Added Custom Shortcuts — auto-hides during Search, Navigation, Cockpit, Pro Layouts & Auto-Hide!
+            if (hudEditMode || (!searchFocus && !navFocus && !suppressClassicHud && !hudIdleHidden)) {
             hudLayout.shortcuts.forEach { pin ->
                 val spec = HudShortcutCatalog.byId(pin.id) ?: return@forEach
                 val key = "sc_${pin.id}"
@@ -1490,7 +1500,7 @@ fun MainMapScreen(
             showFasterRouteBanner ||
             showSmartCommute
         if (!hudEditMode && hasAdvisorOverlay) {
-            val cockpitAtBottom = !isLandscapeCar && ((carCockpitMode && !searchMap.active && !isTeslaMode) || (isTeslaMode && !searchMap.active))
+            val cockpitAtBottom = !isLandscapeCar && (carCockpitMode && !searchMap.active)
             Column(
                 modifier = if (cockpitAtBottom) {
                     Modifier
@@ -1868,7 +1878,7 @@ fun MainMapScreen(
                 gpsConnected = if (!isPhone) carStatus.pos != null else userPos != null,
                 btConnected = if (!isPhone) carStatus.btOk else phoneBtFreshTop,
                 followCarActive = followCarActive,
-                isTeslaMode = isTeslaMode,
+                nightRoadDimmer = nightRoadDimmer,
                 isRecordingTrail = phoneRecording,
                 advisorLoading = advisorState.loading,
                 advisorListening = advisorVoiceCtrl.isListening(),
@@ -1893,7 +1903,7 @@ fun MainMapScreen(
                     sheet = ActiveSheet.AI_ADVISOR
                 },
                 onToggleEnvMode = { env -> hudWakeNonce++; vm.setDrivingEnvMode(env) },
-                onOpenTeslaOrArCamera = { hudWakeNonce++; vm.toggleTeslaMode() },
+                onToggleNightDimmer = { hudWakeNonce++; vm.toggleNightRoadDimmer() },
                 onOpenDashcamSetup = { hudWakeNonce++; sheet = ActiveSheet.DASHCAM },
                 onQuickHome = {
                     hudWakeNonce++
@@ -1947,7 +1957,6 @@ fun MainMapScreen(
                     previewLayoutStyle = style
                     if (style != UiLayoutStyle.CLASSIC) {
                         AppPrefs.setCarCockpitMode(false)
-                        if (isTeslaMode) vm.setTeslaMode(false)
                     }
                 },
                 onToggleSimulateDriving = { previewSimulateDrive = !previewSimulateDrive },
@@ -1963,79 +1972,8 @@ fun MainMapScreen(
             )
         }
 
-        // 4A-2. Tesla FSD Full-Screen / Split-Screen Driving Vision Cockpit (Realistic 3D + Holographic Turn Chevrons + Live Dashcam AR)
-        val livePt = if (!isPhone) carStatus.pos else userPos
-        val liveHeadingDeg = when {
-            livePt != null && livePt.hdg >= 0 -> livePt.hdg.toDouble()
-            else -> camera.bearing.toDouble()
-        }
-        val isSunsetMood = !isNightUi && (solarHint.contains("غروب") || solarHint.contains("مساء"))
-        val showTeslaCockpit = isTeslaMode && !hudEditMode && !searchMap.active
-        val teslaFullScreen = dashcamConfig.fullScreenTesla
-        AnimatedVisibility(
-            visible = showTeslaCockpit,
-            enter = if (teslaFullScreen) fadeIn() else if (isLandscapeCar) fadeIn() + slideInHorizontally { -it / 2 } else fadeIn() + slideInVertically { it / 2 },
-            exit = if (teslaFullScreen) fadeOut() else if (isLandscapeCar) fadeOut() + slideOutHorizontally { -it / 2 } else fadeOut() + slideOutVertically { it / 2 },
-            modifier = when {
-                teslaFullScreen -> Modifier
-                    .fillMaxSize()
-                    .zIndex(21f)
-                isLandscapeCar -> Modifier
-                    .align(Alignment.CenterStart)
-                    .fillMaxHeight()
-                    .width((screenWidth * 0.42f).coerceIn(260.dp, 420.dp))
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
-                    .zIndex(18f)
-                else -> Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height((maxHeight * 0.44f).coerceIn(250.dp, 360.dp))
-                    .navigationBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 10.dp)
-                    .zIndex(18f)
-            }
-        ) {
-            TeslaDrivingCockpitPanel(
-                speedState = speed,
-                nav = nav,
-                myLat = livePt?.lat ?: camera.lat,
-                myLng = livePt?.lng ?: camera.lng,
-                headingDeg = liveHeadingDeg,
-                isNight = isNightUi,
-                isSunset = isSunsetMood,
-                isBraking = isTeslaBraking,
-                roadHazards = roadHazards,
-                convoyMembers = if (convoyState.active) convoyState.members else emptyList(),
-                myUid = vm.currentUserId(),
-                carLabel = AppPrefs.carName,
-                onExitTeslaMode = { vm.setTeslaMode(false) },
-                dashcamConfig = dashcamConfig,
-                onOpenDashcamSetup = { sheet = ActiveSheet.DASHCAM },
-                onUpdateDashcamConfig = { AppPrefs.updateDashcamConfig(it) },
-                isFullScreen = teslaFullScreen,
-                onToggleFullScreen = {
-                    AppPrefs.updateDashcamConfig(dashcamConfig.copy(fullScreenTesla = !teslaFullScreen))
-                },
-                onOpenSearch = { sheet = ActiveSheet.SEARCH },
-                onVoiceAdvisor = {
-                    vm.clearAdvisorError()
-                    advisorVoiceCtrl.start()
-                },
-                onStopNavigation = { vm.stopNavigation() },
-                onToggleDayNight = { vm.cycleDisplayMode() },
-                onZoomIn = { vm.mapController.zoomIn() },
-                onZoomOut = { vm.mapController.zoomOut() },
-                onFindCar = { if (isPhone) vm.findCar() else vm.locateMe() },
-                onOpenMoreTools = { sheet = ActiveSheet.MORE },
-                onOpenLayoutStudio = { sheet = ActiveSheet.LAYOUT_STUDIO },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
         // 4A-3. Oversized Car Head-Unit Cockpit Mode (Landscape-optimized giant buttons & hands-free voice!)
-        val showCarCockpit = carCockpitMode && !hudEditMode && !searchMap.active && !isTeslaMode
+        val showCarCockpit = carCockpitMode && !hudEditMode && !searchMap.active
         AnimatedVisibility(
             visible = showCarCockpit,
             enter = if (isLandscapeCar) fadeIn() + slideInHorizontally { -it / 2 } else fadeIn() + slideInVertically { it / 2 },
@@ -2147,7 +2085,7 @@ fun MainMapScreen(
         // 4C. Live Convoy SOS Floating Rescue Banner (visible on BOTH City & Desert maps!)
         val activeSos = convoyState.latestSosMember
         AnimatedVisibility(
-            visible = activeSos != null && !(isTeslaMode && dashcamConfig.fullScreenTesla) && !hudEditMode,
+            visible = activeSos != null && !hudEditMode,
             enter = fadeIn() + slideInVertically { -it / 2 },
             exit = fadeOut() + slideOutVertically { -it / 2 },
             modifier = Modifier
@@ -2201,9 +2139,9 @@ fun MainMapScreen(
             }
         }
 
-        // 4D. Dedicated Desert Mode Floating Command Strip (1-tap Convoy, Camp, Kashta Weather/Compass, Back Trail)
+        // 4D. Dedicated Desert Mode Floating Command Strip (1-tap Convoy, Camp, Kashta Weather/Compass, Back Trail, Night Dimmer)
         AnimatedVisibility(
-            visible = drivingEnvMode == DrivingEnvMode.DESERT && !(isTeslaMode && dashcamConfig.fullScreenTesla) && !hudEditMode && !carCockpitMode && !layoutPreviewActive,
+            visible = drivingEnvMode == DrivingEnvMode.DESERT && !hudEditMode && !carCockpitMode && !layoutPreviewActive,
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
@@ -2253,6 +2191,12 @@ fun MainMapScreen(
                         accent = if (backMode) SayGreen else Color(0xFFF59E0B),
                         onClick = { vm.toggleBackMode() },
                         tag = "desert_strip_back_trail"
+                    )
+                    DesertStripChip(
+                        label = if (nightRoadDimmer) "تعتيم مفعل 🌙" else "تعتيم ليلي 🌙",
+                        accent = if (nightRoadDimmer) Color(0xFFFBBF24) else Color(0xFF94A3B8),
+                        onClick = { vm.toggleNightRoadDimmer() },
+                        tag = "desert_strip_night_dimmer"
                     )
                     if (convoyState.active || hasCamp) {
                         DesertStripChip(
@@ -2370,6 +2314,7 @@ fun MainMapScreen(
                     convoyMemberCount = convoyState.members.size,
                     displayMode = displayMode,
                     isNightUi = isNightUi,
+                    nightRoadDimmer = nightRoadDimmer,
                     solarHint = solarHint,
                     currentLayoutTitle = uiLayoutStyle.shortLabel,
                     onOpenDesertGuide = { openDesertGuideAtCurrent() },
@@ -2377,10 +2322,13 @@ fun MainMapScreen(
                     onOpenLayoutStudio = { sheet = ActiveSheet.LAYOUT_STUDIO },
                     onOpenDashcamHub = { sheet = ActiveSheet.DASHCAM },
                     onOpenSmartParking = { sheet = ActiveSheet.PARKING },
+                    onToggleNightDimmer = {
+                        vm.toggleNightRoadDimmer()
+                        sheet = ActiveSheet.NONE
+                    },
                     onToggleCarCockpit = {
                         val next = !carCockpitMode
                         AppPrefs.setCarCockpitMode(next)
-                        if (next) vm.setTeslaMode(false)
                         sheet = ActiveSheet.NONE
                         vm.emitToast(if (next) "🚘 تم تفعيل وضع شاشة السيارة الكبير" else "تم إغلاق وضع شاشة السيارة")
                     },
@@ -2666,24 +2614,12 @@ fun MainMapScreen(
                     },
                     onToast = { vm.emitToast(it) }
                 )
-                ActiveSheet.DASHCAM -> DashcamSetupSheetContent(
+                ActiveSheet.DASHCAM -> DashcamHubSheetContent(
                     current = dashcamConfig,
                     onApply = { cfg ->
                         AppPrefs.updateDashcamConfig(cfg)
                         sheet = ActiveSheet.NONE
-                        if (!isTeslaMode) {
-                            vm.setTeslaMode(true)
-                        }
-                        vm.emitToast(
-                            when (cfg.source) {
-                                com.example.sayarati.service.DashcamSourceMode.WIFI_DASHCAM ->
-                                    "تم تشغيل ${com.example.sayarati.service.DashcamCatalog.presetById(cfg.modelId).name} داخل شاشة تسلا AR ✅"
-                                com.example.sayarati.service.DashcamSourceMode.DEVICE_CAMERA ->
-                                    "تم تفعيل كاميرا الواقع المعزز ورصد السيارات ✅"
-                                com.example.sayarati.service.DashcamSourceMode.VIRTUAL_ONLY ->
-                                    "تم تشغيل وضع تسلا الافتراضي 3D الجديد ✅"
-                            }
-                        )
+                        vm.emitToast("تم حفظ إعدادات الداش كام ✅")
                     },
                     onClose = { sheet = ActiveSheet.NONE },
                     onToast = { vm.emitToast(it) }
@@ -2694,7 +2630,6 @@ fun MainMapScreen(
                         previewLayoutStyle = style
                         layoutPreviewActive = true
                         AppPrefs.setCarCockpitMode(false)
-                        if (isTeslaMode) vm.setTeslaMode(false)
                         sheet = ActiveSheet.NONE
                         vm.emitToast("معاينة حية: ${style.titleAr} — جرّب التبديل من الشريط العلوي ✨")
                     },
@@ -2702,7 +2637,6 @@ fun MainMapScreen(
                         AppPrefs.setUiLayoutStyle(style)
                         layoutPreviewActive = false
                         AppPrefs.setCarCockpitMode(false)
-                        if (isTeslaMode) vm.setTeslaMode(false)
                         sheet = ActiveSheet.NONE
                         vm.emitToast("تم اعتماد «${style.titleAr}» ✅")
                     },
@@ -3274,6 +3208,7 @@ private fun MoreMenuSheet(
     convoyMemberCount: Int,
     displayMode: DisplayMode,
     isNightUi: Boolean,
+    nightRoadDimmer: Boolean,
     solarHint: String,
     currentLayoutTitle: String,
     onOpenDesertGuide: () -> Unit,
@@ -3281,6 +3216,7 @@ private fun MoreMenuSheet(
     onOpenLayoutStudio: () -> Unit,
     onOpenDashcamHub: () -> Unit,
     onOpenSmartParking: () -> Unit,
+    onToggleNightDimmer: () -> Unit,
     onToggleCarCockpit: () -> Unit,
     onToggleAutoHideHud: () -> Unit,
     onCycleDisplayMode: () -> Unit,
@@ -3408,6 +3344,14 @@ private fun MoreMenuSheet(
 
     // Section 3: الواجهات والإعدادات
     val uiAndSettingsTiles = listOf(
+        MenuTileSpec(
+            Icons.Filled.DarkMode,
+            "تعتيم السفر الليلي 🌙",
+            if (nightRoadDimmer) "مفعّل — يهدّي إضاءة الشاشة ليلاً" else "تعتيم هادئ للخطوط الطويلة والبر بالليل",
+            active = nightRoadDimmer,
+            activeColor = Color(0xFFFBBF24),
+            onClick = onToggleNightDimmer
+        ),
         MenuTileSpec(
             Icons.Filled.Style,
             "معاينة ومقارنة الواجهات ✨",

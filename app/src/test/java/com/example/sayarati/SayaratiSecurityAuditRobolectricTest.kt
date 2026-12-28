@@ -404,21 +404,23 @@ class SayaratiSecurityAuditRobolectricTest {
         assertEquals(cfg, AppPrefs.dashcamConfig.value)
         assertEquals(cfg, com.example.sayarati.service.DashcamConfig.fromJson(cfg.toJson().toString()))
 
-        // RoadVisionMapper geometry & sky/hood filtering
-        val vehicles = com.example.sayarati.service.RoadVisionMapper.mapBoxesToVehicles(
-            listOf(
-                // Overhead sky sign -> must be filtered out
-                com.example.sayarati.service.NormalizedVisionBox(0.30f, 0.02f, 0.50f, 0.18f, trackingId = 1),
-                // Very close car directly in own lane -> closeWarning == true
-                com.example.sayarati.service.NormalizedVisionBox(0.28f, 0.42f, 0.72f, 0.86f, trackingId = 2),
-                // Distant car in right lane -> positive lateralNorm, no close warning
-                com.example.sayarati.service.NormalizedVisionBox(0.68f, 0.46f, 0.80f, 0.60f, trackingId = 3)
-            )
-        )
-        assertEquals("Sky artifact must be filtered out leaving 2 vehicles", 2, vehicles.size)
-        assertTrue("Closest own-lane vehicle should trigger closeWarning", vehicles.first().closeWarning)
-        assertTrue("Right-lane vehicle should have positive lateralNorm", vehicles[1].lateralNorm > 0.3f)
-        assertFalse("Distant right-lane vehicle should not trigger closeWarning", vehicles[1].closeWarning)
+        // GPX parser rejects invalid coordinates & safely preserves valid desert points
+        val maliciousGpx = """
+            <gpx version="1.1"><trk><name>A &amp; B</name><trkseg>
+              <trkpt lat="999.0" lon="46.5"></trkpt>
+              <trkpt lat="24.7136" lon="46.6753"></trkpt>
+              <trkpt lat="24.7200" lon="46.6800"></trkpt>
+            </trkseg></trk></gpx>
+        """.trimIndent()
+        val parsed = com.example.sayarati.data.GpxTrailCodec.parseGpx(maliciousGpx)
+        assertEquals("A & B", parsed.name)
+        assertEquals("Out-of-bounds GPX coordinates must be discarded", 2, parsed.points.size)
+
+        // Night Road Dimmer preference persists cleanly
+        AppPrefs.setNightRoadDimmer(true)
+        assertTrue(AppPrefs.nightRoadDimmer.value)
+        AppPrefs.setNightRoadDimmer(false)
+        assertFalse(AppPrefs.nightRoadDimmer.value)
     }
 
     @Test

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FiberManualRecord
@@ -347,9 +348,9 @@ fun CleanBottomDriveDock(
     envMode: DrivingEnvMode,
     toolsExpanded: Boolean,
     navTabs: List<SayNavItem>,
-    isTeslaMode: Boolean = false,
+    nightRoadDimmer: Boolean = false,
     isRecordingTrail: Boolean = false,
-    onToggleTesla: (() -> Unit)? = null,
+    onToggleNightDimmer: (() -> Unit)? = null,
     onToggleRecordTrail: (() -> Unit)? = null,
     onOpenLayoutStudio: (() -> Unit)? = null,
     onSearchTap: () -> Unit,
@@ -509,7 +510,7 @@ fun CleanBottomDriveDock(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(top = 2.dp)
                 ) {
-                    if (onToggleTesla != null || onToggleRecordTrail != null || onOpenLayoutStudio != null) {
+                    if (onToggleNightDimmer != null || onToggleRecordTrail != null || onOpenLayoutStudio != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -525,15 +526,15 @@ fun CleanBottomDriveDock(
                                     tag = "dock_layout_studio_btn"
                                 )
                             }
-                            if (onToggleTesla != null) {
+                            if (onToggleNightDimmer != null) {
                                 DockQuickChip(
-                                    icon = Icons.Filled.DirectionsCar,
-                                    label = if (isTeslaMode) "إغلاق تسلا 3D" else "تسلا 3D",
-                                    tint = Color(0xFF38BDF8),
-                                    highlighted = isTeslaMode,
-                                    onClick = onToggleTesla,
+                                    icon = Icons.Filled.DarkMode,
+                                    label = if (nightRoadDimmer) "إلغاء التعتيم" else "تعتيم ليلي",
+                                    tint = Color(0xFFFBBF24),
+                                    highlighted = nightRoadDimmer,
+                                    onClick = onToggleNightDimmer,
                                     modifier = Modifier.weight(1f),
-                                    tag = "tesla_3d_mode_btn"
+                                    tag = "night_dimmer_mode_btn"
                                 )
                             }
                             if (onToggleRecordTrail != null) {

@@ -481,12 +481,8 @@ fun DashcamHubSheetContent(
                                     .height(186.dp)
                                     .testTag("dashcam_hub_inline_player")
                             ) {
-                                DashcamLiveFeedLayer(
+                                InlineDashcamStreamPreview(
                                     config = currentDraftConfig(),
-                                    onVehiclesDetected = {},
-                                    onStatusChanged = { _, _ -> },
-                                    onOpenSetup = { activeTab = 2 },
-                                    onSwitchToDeviceCamera = { source = DashcamSourceMode.DEVICE_CAMERA },
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -1022,3 +1018,42 @@ private fun DashcamMediaPreviewDialog(
         }
     }
 }
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun InlineDashcamStreamPreview(
+    config: DashcamConfig,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val streamUrl = remember(config) {
+        config.customUrl.trim().ifBlank {
+            DashcamCatalog.presetById(config.modelId).candidateUrls.firstOrNull().orEmpty()
+        }
+    }
+    if (streamUrl.isBlank()) {
+        Box(modifier = modifier.background(Color(0xFF040810)), contentAlignment = Alignment.Center) {
+            Text("اختر موديل الداش كام أو أدخل رابط البث", color = SayAmber, fontSize = 12.sp)
+        }
+        return
+    }
+    val player = remember(context, streamUrl) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(streamUrl))
+            prepare()
+            playWhenReady = true
+        }
+    }
+    DisposableEffect(player) {
+        onDispose { runCatching { player.release() } }
+    }
+    Box(modifier = modifier.background(Color.Black)) {
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).also { tv -> player.setVideoTextureView(tv) }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+

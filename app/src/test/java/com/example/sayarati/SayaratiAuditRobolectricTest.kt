@@ -563,70 +563,55 @@ class SayaratiAuditRobolectricTest {
     }
 
     @Test
-    fun teslaCockpitMathAndControllerStateTest() {
-        // 1. Curve bias: heading North (0 deg), route curving East -> positive bias
-        val rightCurvePts = listOf(
-            24.7136 to 46.6753,
-            24.7141 to 46.6754,
-            24.7146 to 46.6761
+    fun nav3dDynamicCameraTurnChevronsAndLaneGuidanceTest() {
+        // 1. Dynamic Auto-Zoom & Tilt: highway pulls back, turn approaches zoom in & tilt steeper in 3D
+        val highway = com.example.sayarati.ui.map.Nav3dCameraMath.computeDynamicCamera(
+            speedKmh = 120, distToTurnM = 2000.0, navActive = true, is3dMode = true
         )
-        val rightBias = com.example.sayarati.ui.components.TeslaCockpitMath.computeRoadCurveBias(
-            lat = 24.7136,
-            lng = 46.6753,
-            headingDeg = 0.0,
-            routePts = rightCurvePts
+        val approachingTurn = com.example.sayarati.ui.map.Nav3dCameraMath.computeDynamicCamera(
+            speedKmh = 60, distToTurnM = 110.0, navActive = true, is3dMode = true
         )
-        assertTrue("Expected positive right curve bias, got $rightBias", rightBias > 0.15f)
-
-        // Heading North (0 deg), route curving West -> negative bias
-        val leftCurvePts = listOf(
-            24.7136 to 46.6753,
-            24.7141 to 46.6752,
-            24.7146 to 46.6745
+        val flat2d = com.example.sayarati.ui.map.Nav3dCameraMath.computeDynamicCamera(
+            speedKmh = 60, distToTurnM = 110.0, navActive = true, is3dMode = false
         )
-        val leftBias = com.example.sayarati.ui.components.TeslaCockpitMath.computeRoadCurveBias(
-            lat = 24.7136,
-            lng = 46.6753,
-            headingDeg = 0.0,
-            routePts = leftCurvePts
+        assertTrue("Approaching turn must zoom in closer than highway", approachingTurn.zoom > highway.zoom + 1.5)
+        assertTrue("Approaching turn in 3D must tilt steeper than highway", approachingTurn.tilt > highway.tilt + 10.0)
+        assertEquals(0.0, flat2d.tilt, 0.001)
+
+        // 2. Tesla-style 3D Turn Chevrons detection
+        assertEquals(
+            com.example.sayarati.ui.components.TurnChevronKind.RIGHT,
+            com.example.sayarati.ui.components.Nav3dGuidanceMath.detectTurnChevron("انعطف يميناً", "➡", 150.0)
         )
-        assertTrue("Expected negative left curve bias, got $leftBias", leftBias < -0.15f)
-
-        // 2. Turn signals
-        assertEquals(1, com.example.sayarati.ui.components.TeslaCockpitMath.detectTurnSignal("انعطف يميناً", "➡", 150.0))
-        assertEquals(-1, com.example.sayarati.ui.components.TeslaCockpitMath.detectTurnSignal("انعطف يساراً", "⬅", 120.0))
-        assertEquals(0, com.example.sayarati.ui.components.TeslaCockpitMath.detectTurnSignal("انعطف يميناً", "➡", 450.0))
-
-        // 3. Real deceleration braking detector
-        assertTrue(com.example.sayarati.ui.components.TeslaCockpitMath.detectBraking(80, 74))
-        assertTrue(com.example.sayarati.ui.components.TeslaCockpitMath.detectBraking(8, 0))
-        assertFalse(com.example.sayarati.ui.components.TeslaCockpitMath.detectBraking(80, 80))
-        assertFalse(com.example.sayarati.ui.components.TeslaCockpitMath.detectBraking(80, 86))
-
-        // 4. Relative ahead projection for real hazards / convoy teammates
-        val aheadPt = GeoMath.movePoint(24.7136, 46.6753, 0.0, 150.0)
-        val projAhead = com.example.sayarati.ui.components.TeslaCockpitMath.projectRelativeAhead(
-            24.7136, 46.6753, 0.0, aheadPt.first, aheadPt.second, 450.0
+        assertEquals(
+            com.example.sayarati.ui.components.TurnChevronKind.LEFT,
+            com.example.sayarati.ui.components.Nav3dGuidanceMath.detectTurnChevron("انعطف يساراً", "⬅", 120.0)
         )
-        assertNotNull("Expected object 150m directly ahead to project cleanly", projAhead)
-        assertTrue(kotlin.math.abs(projAhead!!.first) < 0.1f)
-        assertTrue(projAhead.second in 0.25f..0.42f)
-
-        val behindPt = GeoMath.movePoint(24.7136, 46.6753, 180.0, 100.0)
-        val projBehind = com.example.sayarati.ui.components.TeslaCockpitMath.projectRelativeAhead(
-            24.7136, 46.6753, 0.0, behindPt.first, behindPt.second, 450.0
+        assertEquals(
+            com.example.sayarati.ui.components.TurnChevronKind.ROUNDABOUT,
+            com.example.sayarati.ui.components.Nav3dGuidanceMath.detectTurnChevron("ادخل الدوار", "↻", 200.0)
         )
-        assertNull("Objects behind the vehicle must not be projected ahead", projBehind)
+        assertEquals(
+            com.example.sayarati.ui.components.TurnChevronKind.UTURN,
+            com.example.sayarati.ui.components.Nav3dGuidanceMath.detectTurnChevron("دوران للخلف", "↶", 180.0)
+        )
+        assertEquals(
+            com.example.sayarati.ui.components.TurnChevronKind.NONE,
+            com.example.sayarati.ui.components.Nav3dGuidanceMath.detectTurnChevron("انعطف يميناً", "➡", 700.0)
+        )
 
-        // 5. SayMapController Tesla mode state toggling
+        // 3. Multi-lane guidance within 550m
+        val laneSpec = com.example.sayarati.ui.components.Nav3dGuidanceMath.computeLaneGuidance("خذ المخرج يميناً", "↗", 320.0)
+        assertNotNull("Lane guidance must activate within 550m of exit", laneSpec)
+        assertTrue("Right-most lane must be recommended", laneSpec!!.lanes.last().recommended)
+        assertNull(com.example.sayarati.ui.components.Nav3dGuidanceMath.computeLaneGuidance("خذ المخرج يميناً", "↗", 900.0))
+
+        // 4. SayMapController 3D toggle
         val ctrl = com.example.sayarati.ui.map.SayMapController()
-        assertFalse(ctrl.isTeslaMode.value)
         assertFalse(ctrl.is3dMode.value)
-        assertTrue(ctrl.toggleTeslaMode())
-        assertTrue(ctrl.isTeslaMode.value)
+        assertTrue(ctrl.toggle3d())
         assertTrue(ctrl.is3dMode.value)
-        assertFalse(ctrl.toggleTeslaMode())
-        assertFalse(ctrl.isTeslaMode.value)
+        assertFalse(ctrl.toggle3d())
         assertFalse(ctrl.is3dMode.value)
     }
 
@@ -694,12 +679,21 @@ class SayaratiAuditRobolectricTest {
     }
 
     @Test
-    fun voiceAutoSendAndTeslaFreezeTest() {
-        // 1. Tesla 3D road animation must be strictly 0f when parked (0-1 km/h) and move when driving
-        assertEquals(0f, com.example.sayarati.ui.components.TeslaCockpitMath.roadCyclesPerSecond(0), 0.0001f)
-        assertEquals(0f, com.example.sayarati.ui.components.TeslaCockpitMath.roadCyclesPerSecond(1), 0.0001f)
-        assertTrue(com.example.sayarati.ui.components.TeslaCockpitMath.roadCyclesPerSecond(40) > 1.5f)
-        assertTrue(com.example.sayarati.ui.components.TeslaCockpitMath.roadCyclesPerSecond(120) > 4.0f)
+    fun voiceAutoSendAndGpxTrailRoundTripTest() {
+        // 1. Offline GPX 1.1 desert trail export & import round-trip (with camp waypoint)
+        val pts = listOf(
+            com.example.sayarati.model.Pt(25.2500, 46.6200, 1_700_000_000_000L),
+            com.example.sayarati.model.Pt(25.2550, 46.6280, 1_700_000_060_000L),
+            com.example.sayarati.model.Pt(25.2610, 46.6340, 1_700_000_120_000L)
+        )
+        val camp = com.example.sayarati.model.ConvoyCampSpot("مخيم التنهات", 25.2610, 46.6340, "أبو فهد")
+        val gpx = com.example.sayarati.data.GpxTrailCodec.exportToGpx("درب الروضة الآمن", pts, camp)
+        val imported = com.example.sayarati.data.GpxTrailCodec.parseGpx(gpx)
+        assertEquals("درب الروضة الآمن", imported.name)
+        assertEquals(3, imported.points.size)
+        assertNotNull("Camp waypoint must survive GPX round-trip", imported.campSpot)
+        assertEquals("مخيم التنهات", imported.campSpot!!.name)
+        assertEquals(25.2610, imported.campSpot!!.lat, 0.0005)
 
         // 2. VoiceSilenceDetector learns ambient noise, detects speech, then triggers AUTO_SEND on silence
         val detector = com.example.sayarati.ui.components.VoiceSilenceDetector()

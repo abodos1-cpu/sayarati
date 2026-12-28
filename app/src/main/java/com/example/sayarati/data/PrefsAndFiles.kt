@@ -243,6 +243,9 @@ object AppPrefs {
     private val _savedCampSpot = MutableStateFlow<ConvoyCampSpot?>(null)
     val savedCampSpot: StateFlow<ConvoyCampSpot?> = _savedCampSpot.asStateFlow()
 
+    private val _nightRoadDimmer = MutableStateFlow(false)
+    val nightRoadDimmer: StateFlow<Boolean> = _nightRoadDimmer.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -358,6 +361,12 @@ object AppPrefs {
             val raw = safeGetString("convoy_camp_spot_v1", null)
             if (!raw.isNullOrBlank()) ConvoyCampSpot.fromJson(JSONObject(raw)) else null
         }.getOrNull()
+        _nightRoadDimmer.value = safeGetBoolean("night_road_dimmer_v1", false)
+    }
+
+    fun setNightRoadDimmer(enabled: Boolean) {
+        _nightRoadDimmer.value = enabled
+        editPrefs { putBoolean("night_road_dimmer_v1", enabled) }
     }
 
     fun addCustomConvoyMessage(text: String) {
