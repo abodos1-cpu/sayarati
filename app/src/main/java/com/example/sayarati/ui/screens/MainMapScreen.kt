@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLocationAlt
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Groups
@@ -2142,6 +2144,128 @@ fun MainMapScreen(
             }
         }
 
+        // 4C. Live Convoy SOS Floating Rescue Banner (visible on BOTH City & Desert maps!)
+        val activeSos = convoyState.latestSosMember
+        AnimatedVisibility(
+            visible = activeSos != null && !(isTeslaMode && dashcamConfig.fullScreenTesla) && !hudEditMode,
+            enter = fadeIn() + slideInVertically { -it / 2 },
+            exit = fadeOut() + slideOutVertically { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 92.dp, start = 12.dp, end = 12.dp)
+                .zIndex(24f)
+        ) {
+            if (activeSos != null) {
+                val decodedSos = com.example.sayarati.model.ConvoyProtocolCodec.decode(activeSos.status, activeSos.statusNote)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xF07F1D1D),
+                    border = BorderStroke(1.5.dp, SayRed),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .testTag("map_convoy_sos_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${decodedSos.type.label} • ${activeSos.displayName}",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (decodedSos.cleanNote.isNotBlank()) {
+                                Text("«${decodedSos.cleanNote}»", color = Color(0xFFFECACA), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Button(
+                            onClick = { vm.startNavigation(activeSos.lat, activeSos.lng, activeSos.displayName) },
+                            colors = ButtonDefaults.buttonColors(containerColor = SayRed),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("map_convoy_sos_nav_btn")
+                        ) {
+                            Text("توجيه للإنقاذ", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Black)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4D. Dedicated Desert Mode Floating Command Strip (1-tap Convoy, Camp, Kashta Weather/Compass, Back Trail)
+        AnimatedVisibility(
+            visible = drivingEnvMode == DrivingEnvMode.DESERT && !(isTeslaMode && dashcamConfig.fullScreenTesla) && !hudEditMode && !carCockpitMode && !layoutPreviewActive,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (uiLayoutStyle != UiLayoutStyle.CLASSIC) 74.dp else 86.dp, start = 10.dp, end = 10.dp)
+                .zIndex(21f)
+        ) {
+            val savedCampSpot by AppPrefs.savedCampSpot.collectAsState()
+            val hasCamp = (convoyState.campSpot ?: savedCampSpot) != null
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xD80A1322),
+                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.55f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier.testTag("desert_mode_command_strip")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DesertStripChip(
+                        label = if (convoyState.active) "القافلة (${convoyState.members.size})" else "القافلة 🚙",
+                        accent = if (convoyState.latestSosMember != null) SayRed else SayAccent,
+                        onClick = { sheet = ActiveSheet.CONVOY },
+                        tag = "desert_strip_convoy"
+                    )
+                    DesertStripChip(
+                        label = if (hasCamp) "توجيه للمخيم ⛺" else "ثبّت المخيم ⛺",
+                        accent = if (hasCamp) SayGreen else SayBlue,
+                        onClick = {
+                            if (hasCamp) vm.navigateToCampSpot() else vm.setConvoyCampSpotHere()
+                        },
+                        tag = "desert_strip_camp"
+                    )
+                    DesertStripChip(
+                        label = "رادار الكشتة 🧭",
+                        accent = Color(0xFF38BDF8),
+                        onClick = { openDesertGuideAtCurrent() },
+                        tag = "desert_strip_kashta_radar"
+                    )
+                    DesertStripChip(
+                        label = if (backMode) "أثر العودة ✅" else "ارجع على أثري",
+                        accent = if (backMode) SayGreen else Color(0xFFF59E0B),
+                        onClick = { vm.toggleBackMode() },
+                        tag = "desert_strip_back_trail"
+                    )
+                    if (convoyState.active || hasCamp) {
+                        DesertStripChip(
+                            label = "إظهار الكل",
+                            accent = Color(0xFFA78BFA),
+                            onClick = { vm.fitAllConvoyOnMap() },
+                            tag = "desert_strip_fit_convoy"
+                        )
+                    }
+                }
+            }
+        }
+
         // 5. Tiny Unobtrusive Floating Mini-Pill in HUD Edit Mode (zero instruction banner!)
         if (hudEditMode) {
             Box(
@@ -2242,10 +2366,14 @@ fun MainMapScreen(
                     autoHideHud = autoHideHud,
                     carCockpitMode = carCockpitMode,
                     hasParkingSpot = parkingSpot != null,
+                    convoyActive = convoyState.active,
+                    convoyMemberCount = convoyState.members.size,
                     displayMode = displayMode,
                     isNightUi = isNightUi,
                     solarHint = solarHint,
                     currentLayoutTitle = uiLayoutStyle.shortLabel,
+                    onOpenDesertGuide = { openDesertGuideAtCurrent() },
+                    onOpenConvoy = { sheet = ActiveSheet.CONVOY },
                     onOpenLayoutStudio = { sheet = ActiveSheet.LAYOUT_STUDIO },
                     onOpenDashcamHub = { sheet = ActiveSheet.DASHCAM },
                     onOpenSmartParking = { sheet = ActiveSheet.PARKING },
@@ -2375,7 +2503,8 @@ fun MainMapScreen(
                     onNavigateToMember = { m ->
                         sheet = ActiveSheet.NONE
                         vm.startNavigation(m.lat, m.lng, m.displayName)
-                    }
+                    },
+                    onOpenDesertGuide = { openDesertGuideAtCurrent() }
                 )
                 ActiveSheet.DESERT_GUIDE -> {
                     val target = desertGuideTarget ?: Triple(camera.lat, camera.lng, "موقعك الحالي")
@@ -2386,7 +2515,15 @@ fun MainMapScreen(
                         locationLabel = target.third,
                         carLat = linkedCar?.lat,
                         carLng = linkedCar?.lng,
-                        carName = if (linkedCar != null) phoneState.carName else null
+                        carName = if (linkedCar != null) phoneState.carName else null,
+                        campSpot = convoyState.campSpot,
+                        onSetCampHere = { vm.setConvoyCampSpotHere() },
+                        onNavigateToCamp = {
+                            sheet = ActiveSheet.NONE
+                            vm.navigateToCampSpot()
+                        },
+                        onToggleBackTrail = { vm.toggleBackMode() },
+                        backTrailActive = backMode
                     )
                 }
                 ActiveSheet.SHORTCUT_PICKER -> ShortcutPickerSheetContent(
@@ -3099,6 +3236,31 @@ private fun WildMenuSheet(
 }
 
 @Composable
+private fun DesertStripChip(
+    label: String,
+    accent: Color,
+    onClick: () -> Unit,
+    tag: String
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(13.dp),
+        color = accent.copy(alpha = 0.22f),
+        border = BorderStroke(1.1.dp, accent.copy(alpha = 0.78f)),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag(tag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
+        ) {
+            Text(label, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+        }
+    }
+}
+
+@Composable
 private fun MoreMenuSheet(
     isPhone: Boolean,
     isCompact: Boolean,
@@ -3108,10 +3270,14 @@ private fun MoreMenuSheet(
     autoHideHud: Boolean,
     carCockpitMode: Boolean,
     hasParkingSpot: Boolean,
+    convoyActive: Boolean,
+    convoyMemberCount: Int,
     displayMode: DisplayMode,
     isNightUi: Boolean,
     solarHint: String,
     currentLayoutTitle: String,
+    onOpenDesertGuide: () -> Unit,
+    onOpenConvoy: () -> Unit,
     onOpenLayoutStudio: () -> Unit,
     onOpenDashcamHub: () -> Unit,
     onOpenSmartParking: () -> Unit,
@@ -3139,97 +3305,45 @@ private fun MoreMenuSheet(
         DisplayMode.DAY -> "نهاري دائماً ☀️"
         DisplayMode.NIGHT -> "ليلي دائماً 🌙"
     }
-    val tiles = buildList {
+
+    // Section 1: البر والكشتة والقافلة
+    val kashtaTiles = listOf(
+        MenuTileSpec(
+            Icons.Filled.Explore,
+            "مركز الكشتة والطقس 🧭",
+            "رادار 6 ساعات وأسبوع • شب النار • القبلة والصلاة",
+            active = true,
+            activeColor = Color(0xFF38BDF8),
+            onClick = onOpenDesertGuide
+        ),
+        MenuTileSpec(
+            Icons.Filled.Groups,
+            if (convoyActive) "القافلة ($convoyMemberCount متصل) 🚙" else "القافلة ومجموعات الكشتة",
+            "خريطة المدينة والبر • غرزت/تعطلت • رسائل سريعة",
+            active = convoyActive,
+            activeColor = SayGreen,
+            onClick = onOpenConvoy
+        ),
+        MenuTileSpec(
+            Icons.Filled.LocalParking,
+            "مواقف سيارتي الذكي 🅿️",
+            if (hasParkingSpot) "موقفك محفوظ — اضغط للتوجيه أو الصورة" else "احفظ الموقف بالصورة والعمود + بلوتوث",
+            active = hasParkingSpot,
+            activeColor = SayBlue,
+            onClick = onOpenSmartParking
+        )
+    )
+
+    // Section 2: القيادة والأمان والداش كام
+    val safetyTiles = buildList {
         add(
             MenuTileSpec(
                 Icons.Filled.Videocam,
                 "تطبيق الداش كام المدمج 📹",
-                "ربط مباشر 70mai A810 • بث LIVE ومعرض الصور والفيديو",
+                "ربط 70mai A810 • بث LIVE ومعرض الصور والفيديو",
                 active = true,
                 activeColor = Color(0xFF38BDF8),
                 onClick = onOpenDashcamHub
-            )
-        )
-        add(
-            MenuTileSpec(
-                Icons.Filled.Style,
-                "معاينة ومقارنة الواجهات ✨",
-                "الحالي: $currentLayoutTitle • جرّب CarPlay و MBUX وصافية",
-                active = true,
-                activeColor = SayAccent,
-                onClick = onOpenLayoutStudio
-            )
-        )
-        add(
-            MenuTileSpec(
-                Icons.Filled.LocalParking,
-                "مواقف سيارتي الذكي 🅿️",
-                if (hasParkingSpot) "موقفك محفوظ — اضغط للتوجيه أو الصورة" else "احفظ الموقف بالصورة والعمود + بلوتوث",
-                active = hasParkingSpot,
-                activeColor = SayBlue,
-                onClick = onOpenSmartParking
-            )
-        )
-        add(
-            MenuTileSpec(
-                Icons.Filled.DirectionsCar,
-                "وضع شاشة السيارة الكبير",
-                if (carCockpitMode) "مفعّل — أزرار ضخمة للقيادة" else "واجهة قيادة أفقية بدون لمس",
-                active = carCockpitMode,
-                activeColor = SayAccent,
-                onClick = onToggleCarCockpit
-            )
-        )
-        add(
-            MenuTileSpec(
-                Icons.Filled.AutoAwesome,
-                "خريطة نظيفة تلقائياً",
-                if (autoHideHud) "إخفاء الأزرار الثانوية أثناء القيادة" else "إظهار جميع الأزرار دائماً",
-                active = autoHideHud,
-                activeColor = SayGreen,
-                onClick = onToggleAutoHideHud
-            )
-        )
-        add(
-            MenuTileSpec(
-                Icons.Filled.WbSunny,
-                "الوضع الليلي / النهاري",
-                displaySub,
-                active = true,
-                activeColor = if (isNightUi) SayBlue else SayAccent,
-                onClick = onCycleDisplayMode
-            )
-        )
-        add(
-            MenuTileSpec(
-                Icons.Filled.OpenWith,
-                "ترتيب الشاشة والاختصارات",
-                "حرّك أي أيقونة وأضف اختصارات بحرية",
-                active = true,
-                activeColor = SayAccent,
-                onClick = onEditHudLayout
-            )
-        )
-        if (isPhone && paired) {
-            add(
-                MenuTileSpec(
-                    Icons.Outlined.Shield,
-                    "الحارس التلقائي",
-                    if (autoGuardOnPark) "ينبّهك عند التشغيل والحركة" else "يدوي فقط",
-                    active = autoGuardOnPark,
-                    activeColor = SayRed,
-                    onClick = onToggleAutoGuard
-                )
-            )
-        }
-        add(
-            MenuTileSpec(
-                Icons.Filled.SystemUpdate,
-                "تحديث التطبيق",
-                "الإصدار ${BuildConfig.VERSION_NAME}",
-                active = true,
-                activeColor = SayGreen,
-                onClick = onCheckUpdate
             )
         )
         add(
@@ -3244,15 +3358,6 @@ private fun MoreMenuSheet(
         )
         add(
             MenuTileSpec(
-                Icons.Filled.Share,
-                "مشاركة موقعي",
-                "بطاقة مرتبة للواتساب",
-                activeColor = SayBlue,
-                onClick = onShareLocation
-            )
-        )
-        add(
-            MenuTileSpec(
                 Icons.Filled.Hub,
                 "شبكة الأمان / SMS",
                 "AirTag مجاني + طوارئ SMS",
@@ -3260,6 +3365,27 @@ private fun MoreMenuSheet(
                 onClick = onMesh
             )
         )
+        add(
+            MenuTileSpec(
+                Icons.Filled.Share,
+                "مشاركة موقعي",
+                "بطاقة مرتبة للواتساب",
+                activeColor = SayBlue,
+                onClick = onShareLocation
+            )
+        )
+        if (isPhone && paired) {
+            add(
+                MenuTileSpec(
+                    Icons.Outlined.Shield,
+                    "الحارس التلقائي",
+                    if (autoGuardOnPark) "ينبّهك عند التشغيل والحركة" else "يدوي فقط",
+                    active = autoGuardOnPark,
+                    activeColor = SayRed,
+                    onClick = onToggleAutoGuard
+                )
+            )
+        }
         add(
             MenuTileSpec(
                 if (isPhone) Icons.Filled.QrCodeScanner else Icons.Filled.QrCode2,
@@ -3278,33 +3404,119 @@ private fun MoreMenuSheet(
                 )
             )
         }
-        add(MenuTileSpec(Icons.Filled.Sync, "مزامنة الآن", "الأماكن والرحلات بين الجهازين", onClick = onSync))
-        add(MenuTileSpec(Icons.Filled.Palette, "شكل السيارة", "الموديل واللون والشفافية", onClick = onLook))
-        add(MenuTileSpec(Icons.Filled.Tune, "تخصيص الشريط", "ترتيب الأزرار السفلية", onClick = onTabs))
-        add(MenuTileSpec(Icons.Filled.GpsFixed, "مصدر GPS", "أقمار فقط أو مدمج", onClick = onGpsSource))
-        add(
-            MenuTileSpec(
-                Icons.Filled.LightMode,
-                "إبقاء الشاشة",
-                if (awakeAlways) "شغالة دائماً" else "أثناء الملاحة فقط",
-                active = awakeAlways,
-                activeColor = SayBlue,
-                onClick = onToggleAwake
-            )
-        )
-        add(MenuTileSpec(Icons.Filled.Key, "المفاتيح والوضع", "تبديل وضع السيارة/الجوال", onClick = onSettings))
-        add(MenuTileSpec(Icons.Filled.Info, "عن التطبيق", "سيارتي ${BuildConfig.VERSION_NAME}", onClick = onAbout))
     }
+
+    // Section 3: الواجهات والإعدادات
+    val uiAndSettingsTiles = listOf(
+        MenuTileSpec(
+            Icons.Filled.Style,
+            "معاينة ومقارنة الواجهات ✨",
+            "الحالي: $currentLayoutTitle • CarPlay و MBUX وصافية",
+            active = true,
+            activeColor = SayAccent,
+            onClick = onOpenLayoutStudio
+        ),
+        MenuTileSpec(
+            Icons.Filled.DirectionsCar,
+            "وضع شاشة السيارة الكبير",
+            if (carCockpitMode) "مفعّل — أزرار ضخمة للقيادة" else "واجهة قيادة أفقية بدون لمس",
+            active = carCockpitMode,
+            activeColor = SayAccent,
+            onClick = onToggleCarCockpit
+        ),
+        MenuTileSpec(
+            Icons.Filled.AutoAwesome,
+            "خريطة نظيفة تلقائياً",
+            if (autoHideHud) "إخفاء الأزرار الثانوية أثناء القيادة" else "إظهار جميع الأزرار دائماً",
+            active = autoHideHud,
+            activeColor = SayGreen,
+            onClick = onToggleAutoHideHud
+        ),
+        MenuTileSpec(
+            Icons.Filled.WbSunny,
+            "الوضع الليلي / النهاري",
+            displaySub,
+            active = true,
+            activeColor = if (isNightUi) SayBlue else SayAccent,
+            onClick = onCycleDisplayMode
+        ),
+        MenuTileSpec(
+            Icons.Filled.OpenWith,
+            "ترتيب الشاشة والاختصارات",
+            "حرّك أي أيقونة وأضف اختصارات بحرية",
+            active = true,
+            activeColor = SayAccent,
+            onClick = onEditHudLayout
+        ),
+        MenuTileSpec(Icons.Filled.Palette, "شكل السيارة", "الموديل واللون والشفافية", onClick = onLook),
+        MenuTileSpec(Icons.Filled.Tune, "تخصيص الشريط", "ترتيب الأزرار السفلية", onClick = onTabs),
+        MenuTileSpec(Icons.Filled.Sync, "مزامنة الآن", "الأماكن والرحلات بين الجهازين", onClick = onSync),
+        MenuTileSpec(Icons.Filled.GpsFixed, "مصدر GPS", "أقمار فقط أو مدمج", onClick = onGpsSource),
+        MenuTileSpec(
+            Icons.Filled.LightMode,
+            "إبقاء الشاشة",
+            if (awakeAlways) "شغالة دائماً" else "أثناء الملاحة فقط",
+            active = awakeAlways,
+            activeColor = SayBlue,
+            onClick = onToggleAwake
+        ),
+        MenuTileSpec(
+            Icons.Filled.SystemUpdate,
+            "تحديث التطبيق",
+            "الإصدار ${BuildConfig.VERSION_NAME}",
+            active = true,
+            activeColor = SayGreen,
+            onClick = onCheckUpdate
+        ),
+        MenuTileSpec(Icons.Filled.Key, "المفاتيح والوضع", "تبديل وضع السيارة/الجوال", onClick = onSettings),
+        MenuTileSpec(Icons.Filled.Info, "عن التطبيق", "سيارتي ${BuildConfig.VERSION_NAME}", onClick = onAbout)
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(16.dp)
+            .testTag("more_menu_grouped_sheet"),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("المزيد والإعدادات", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
-        ResponsiveMenuGrid(isCompact = isCompact, tiles = tiles)
+        Text(
+            "المزيد والإعدادات",
+            color = Color.White,
+            fontSize = 19.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Center
+        )
+
+        MoreSectionHeader("🏜️ البر والكشتة والقافلة", SayGreen)
+        ResponsiveMenuGrid(isCompact = isCompact, tiles = kashtaTiles)
+
+        MoreSectionHeader("🛡️ القيادة والأمان والداش كام", Color(0xFF38BDF8))
+        ResponsiveMenuGrid(isCompact = isCompact, tiles = safetyTiles)
+
+        MoreSectionHeader("✨ الواجهات والإعدادات", SayAccent)
+        ResponsiveMenuGrid(isCompact = isCompact, tiles = uiAndSettingsTiles)
     }
 }
+
+@Composable
+private fun MoreSectionHeader(title: String, accent: Color) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 4.dp, height = 16.dp)
+                .background(accent, RoundedCornerShape(999.dp))
+        )
+        Text(title, color = accent, fontSize = 13.5.sp, fontWeight = FontWeight.Black)
+    }
+}
+

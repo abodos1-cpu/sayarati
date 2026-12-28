@@ -25,7 +25,52 @@ data class HourlyWeatherSlot(
     val tempC: Int,
     val rainProb: Int,
     val windKmh: Int,
-    val icon: String
+    val icon: String,
+    val windGustsKmh: Int = windKmh,
+    val windDirDeg: Int = 0,
+    val windDirArabic: String = "شمالية",
+    val feelsLikeC: Int = tempC
+)
+
+data class DailyWeatherSlot(
+    val dayLabelArabic: String,
+    val dateIso: String,
+    val tempMaxC: Int,
+    val tempMinC: Int,
+    val rainProbPct: Int,
+    val windMaxKmh: Int,
+    val windDirDeg: Int,
+    val windDirArabic: String,
+    val icon: String,
+    val description: String,
+    val campScore: Int
+)
+
+data class FireAndCampAdvice(
+    val windFromDeg: Int,
+    val windFromArabic: String,
+    val smokeBlowsToDeg: Int,
+    val smokeBlowsToArabic: String,
+    val tentBackDeg: Int,
+    val tentOpeningDeg: Int,
+    val tentOpeningArabic: String,
+    val firePitDeg: Int,
+    val firePitArabic: String,
+    val fireSafetyLabel: String,
+    val fireSafetyAdvice: String,
+    val isHighWindHazard: Boolean,
+    val windShiftWarning: String?,
+    val campSuitabilityScore: Int,
+    val campVerdict: String,
+    val valleyFloodWarning: String?,
+    val nightColdWarning: String?
+)
+
+data class MoonPhaseInfo(
+    val illuminationPct: Int,
+    val phaseNameArabic: String,
+    val emoji: String,
+    val stargazingHint: String
 )
 
 data class DesertWeather(
@@ -41,7 +86,9 @@ data class DesertWeather(
     val description: String,
     val icon: String,
     val isDay: Boolean,
-    val upcoming: List<HourlyWeatherSlot> = emptyList()
+    val upcoming: List<HourlyWeatherSlot> = emptyList(),
+    val windGustsKmh: Int = windKmh,
+    val weekly: List<DailyWeatherSlot> = emptyList()
 )
 
 data class SolarAndPrayerTimes(
@@ -54,7 +101,13 @@ data class SolarAndPrayerTimes(
     val qiblaBearingDeg: Double,
     val qiblaDirArabic: String,
     val distToMakkahKm: Int,
-    val daylightHint: String
+    val daylightHint: String,
+    val nextPrayerName: String = "",
+    val nextPrayerTime: String = "",
+    val nextPrayerCountdown: String = "",
+    val lastThirdOfNight: String = "",
+    val sunsetPrepWarning: String? = null,
+    val moon: MoonPhaseInfo = MoonPhaseInfo(50, "تربيع", "🌓", "رؤية متوسطة للنجوم")
 )
 
 object DesertGuideEngine {
@@ -92,7 +145,7 @@ object DesertGuideEngine {
         }
     }
 
-    /** 100% offline astronomical Qibla + Sunrise/Sunset + Umm al-Qura Saudi Prayer Times. */
+    /** 100% offline astronomical Qibla + Sunrise/Sunset + Umm al-Qura Saudi Prayer Times + Moon Phase. */
     fun computeSolarAndPrayer(lat: Double, lng: Double, cal: Calendar = Calendar.getInstance()): SolarAndPrayerTimes {
         val qibla = GeoMath.bearing(lat, lng, KAABA_LAT, KAABA_LNG)
         val distMakkah = (GeoMath.meters(lat, lng, KAABA_LAT, KAABA_LNG) / 1000.0).roundToInt()
@@ -115,6 +168,10 @@ object DesertGuideEngine {
         val asrHrs = dhuhrHrs + asrTimeDiff(1.0, lat, decl)
         val ishaHrs = sunsetHrs + 1.5
 
+        // Islamic Last Third of the Night = Fajr - (nightLength / 3)
+        val nightLenHrs = fixHour(fajrHrs + 24.0 - sunsetHrs)
+        val lastThirdHrs = fixHour(sunsetHrs + (nightLenHrs * 2.0 / 3.0))
+
         val nowHrs = cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60.0
         val daylightHint = when {
             nowHrs < sunriseHrs -> {
@@ -128,6 +185,28 @@ object DesertGuideEngine {
             else -> "الوقت ليلي — الشروق غداً الساعة ${formatClock(sunriseHrs)}"
         }
 
+        val minsToSunset = ((sunsetHrs - nowHrs) * 60.0).roundToInt()
+        val sunsetPrepWarning = if (minsToSunset in 1..45) {
+            "🌅 باقي $minsToSunset دقيقة على الغروب — وقت مثالي لتثبيت الخيمة وتجهيز النار والإضاءة"
+        } else null
+
+        val prayerSlots = listOf(
+            "الفجر" to fajrHrs,
+            "الظهر" to dhuhrHrs,
+            "العصر" to asrHrs,
+            "المغرب" to sunsetHrs,
+            "العشاء" to ishaHrs
+        )
+        val nextSlot = prayerSlots.firstOrNull { (_, h) -> h > nowHrs }
+        val (nextName, nextHrs, minsLeft) = if (nextSlot != null) {
+            Triple(nextSlot.first, nextSlot.second, ((nextSlot.second - nowHrs) * 60.0).roundToInt().coerceAtLeast(1))
+        } else {
+            val minsUntilFajr = (((fajrHrs + 24.0) - nowHrs) * 60.0).roundToInt().coerceAtLeast(1)
+            Triple("الفجر", fajrHrs, minsUntilFajr)
+        }
+
+        val moon = computeMoonPhase(cal)
+
         return SolarAndPrayerTimes(
             fajr = formatClock(fajrHrs),
             sunrise = formatClock(sunriseHrs),
@@ -138,18 +217,148 @@ object DesertGuideEngine {
             qiblaBearingDeg = qibla,
             qiblaDirArabic = GeoMath.dirName(qibla),
             distToMakkahKm = distMakkah,
-            daylightHint = daylightHint
+            daylightHint = daylightHint,
+            nextPrayerName = nextName,
+            nextPrayerTime = formatClock(nextHrs),
+            nextPrayerCountdown = "بعد ${formatDuration(minsLeft)}",
+            lastThirdOfNight = formatClock(lastThirdHrs),
+            sunsetPrepWarning = sunsetPrepWarning,
+            moon = moon
         )
     }
 
-    /** Free Open-Meteo real-time weather, wind speed/direction, elevation & 6-hour rain forecast (no API key). */
+    /** Offline lunar illumination & stargazing advisor using synodic month (29.53058867 days). */
+    fun computeMoonPhase(cal: Calendar = Calendar.getInstance()): MoonPhaseInfo {
+        val knownNewMoonMs = 947182440000L // 2000-01-06 18:14 UTC
+        val synodicDays = 29.53058867
+        val diffDays = (cal.timeInMillis - knownNewMoonMs) / 86_400_000.0
+        val cycle = ((diffDays % synodicDays) + synodicDays) % synodicDays
+        val phaseFrac = cycle / synodicDays // 0..1 (0.5 = full moon)
+        val illum = ((1.0 - cos(phaseFrac * 2.0 * PI)) * 50.0).roundToInt().coerceIn(0, 100)
+        val (name, emoji, stars) = when {
+            phaseFrac < 0.04 || phaseFrac > 0.96 -> Triple("محاق (ليلة مظلمة)", "🌑", "ممتازة جداً لرصد النجوم والمجرة ✨")
+            phaseFrac < 0.22 -> Triple("هلال متزايد", "🌒", "ممتازة لرصد النجوم ✨")
+            phaseFrac < 0.28 -> Triple("تربيع أول", "🌓", "إضاءة متوازنة للبر والنجوم")
+            phaseFrac < 0.46 -> Triple("أحدب متزايد", "🌔", "ليلة مضيئة وجميلة للجلسة")
+            phaseFrac < 0.54 -> Triple("بدر مكتمل (ليلة قمرية)", "🌕", "ليلة قمرية ساطعة ومميزة جداً للبر 🌕")
+            phaseFrac < 0.72 -> Triple("أحدب متناقص", "🌖", "إضاءة قمرية لطيفة للجلسة")
+            phaseFrac < 0.78 -> Triple("تربيع أخير", "🌗", "مناسبة لرصد النجوم أول الليل")
+            else -> Triple("هلال متناقص", "🌘", "ممتازة لرصد النجوم ✨")
+        }
+        return MoonPhaseInfo(illuminationPct = illum, phaseNameArabic = name, emoji = emoji, stargazingHint = stars)
+    }
+
+    /**
+     * Engineering-grade Fire Pit & Tent placement advisor derived from real-time + 6-hour wind forecast.
+     */
+    fun computeFireAndCampAdvice(weather: DesertWeather): FireAndCampAdvice {
+        val windFrom = ((weather.windDirDeg % 360) + 360) % 360
+        val smokeTo = (windFrom + 180) % 360
+        val tentBack = windFrom
+        val tentOpening = smokeTo
+        val firePit = smokeTo // downwind of seating/tent so smoke carries away!
+
+        // Check if wind direction shifts significantly (>= 45°) over the next 6 hours
+        var windShiftWarning: String? = null
+        for (slot in weather.upcoming) {
+            val delta = shortestAngleDiff(windFrom, slot.windDirDeg)
+            if (delta >= 45) {
+                windShiftWarning = "تنبيه: ستتحول الرياح الساعة ${slot.hourLabel} إلى ${slot.windDirArabic} (${slot.windKmh} كم/س) — اجعل النار في جهة تسمح بمرور الدخان بعيداً عن الخيمة!"
+                break
+            }
+        }
+
+        val maxWind6h = maxOf(weather.windKmh, weather.upcoming.maxOfOrNull { it.windKmh } ?: 0)
+        val maxGust6h = maxOf(weather.windGustsKmh, weather.upcoming.maxOfOrNull { it.windGustsKmh } ?: 0)
+        val maxRain6h = maxOf(weather.rainProbPct, weather.upcoming.maxOfOrNull { it.rainProb } ?: 0)
+        val minTemp6h = minOf(weather.feelsLikeC, weather.upcoming.minOfOrNull { it.feelsLikeC } ?: weather.feelsLikeC)
+
+        val (fireLabel, fireAdvice, highWind) = when {
+            maxGust6h >= 38 || maxWind6h >= 30 -> Triple(
+                "حذر شديد: رياح وهبّات قوية ($maxGust6h كم/س)",
+                "لا تشب النار في مكان مكشوف (تطاير شرار). استخدم حفرة عميقة + ذراية حديدية باتجاه ${windArabicName(windFrom)} مع إبقاء مطفأة/رمل قريب.",
+                true
+            )
+            maxGust6h >= 22 || maxWind6h >= 18 -> Triple(
+                "مناسب مع ذراية (رياح متوسطة $maxWind6h كم/س)",
+                "اجعل المشب جهة ${GeoMath.dirName(firePit.toDouble())} عن الجلسة بمسافة 3-4 أمتار وضع ذراية خلف النار من جهة ${windArabicName(windFrom)}.",
+                false
+            )
+            else -> Triple(
+                "مثالي جداً لشب النار والقهوة 🔥",
+                "الرياح هادئة ($maxWind6h كم/س). ضع النار جهة ${GeoMath.dirName(firePit.toDouble())} عن الجلسة والخيمة لينسحب الدخان بعيداً عنكم.",
+                false
+            )
+        }
+
+        val valleyFloodWarning = if (maxRain6h >= 30 || weather.rainMm > 0.0) {
+            "⚠️ احتمالية أمطار ($maxRain6h%) — ابتعد تماماً عن بطون الأودية ومجاري السيول والشعبان، واختر أرضاً مرتفعة وجافة للتخييم!"
+        } else null
+
+        val nightColdWarning = if (minTemp6h <= 11) {
+            "🧥 برودة صحراوية متوقعة (${minTemp6h}°م محسوسة) — جهّز فراش بر ثقيل وحطب كافٍ لآخر الليل."
+        } else null
+
+        val score = computeCampScore(
+            windMaxKmh = maxWind6h,
+            rainProbPct = maxRain6h,
+            tempMaxC = maxOf(weather.tempC, weather.upcoming.maxOfOrNull { it.tempC } ?: weather.tempC),
+            tempMinC = minTemp6h
+        )
+        val verdict = when {
+            score >= 82 -> "ممتاز جداً للكشتة والتخييم ⛺✨"
+            score >= 65 -> "جيد للكشتة مع مراعاة الذراية والملابس"
+            score >= 45 -> "متوسط — راقب الرياح أو المطر أولاً"
+            else -> "غير مثالي للتخييم — يُنصح بالحذر أو التأجيل ⚠️"
+        }
+
+        return FireAndCampAdvice(
+            windFromDeg = windFrom,
+            windFromArabic = windArabicName(windFrom),
+            smokeBlowsToDeg = smokeTo,
+            smokeBlowsToArabic = GeoMath.dirName(smokeTo.toDouble()),
+            tentBackDeg = tentBack,
+            tentOpeningDeg = tentOpening,
+            tentOpeningArabic = GeoMath.dirName(tentOpening.toDouble()),
+            firePitDeg = firePit,
+            firePitArabic = GeoMath.dirName(firePit.toDouble()),
+            fireSafetyLabel = fireLabel,
+            fireSafetyAdvice = fireAdvice,
+            isHighWindHazard = highWind,
+            windShiftWarning = windShiftWarning,
+            campSuitabilityScore = score,
+            campVerdict = verdict,
+            valleyFloodWarning = valleyFloodWarning,
+            nightColdWarning = nightColdWarning
+        )
+    }
+
+    fun computeCampScore(windMaxKmh: Int, rainProbPct: Int, tempMaxC: Int, tempMinC: Int): Int {
+        var score = 100
+        if (windMaxKmh > 35) score -= 40
+        else if (windMaxKmh > 25) score -= 24
+        else if (windMaxKmh > 16) score -= 10
+
+        if (rainProbPct >= 60) score -= 35
+        else if (rainProbPct >= 30) score -= 18
+        else if (rainProbPct >= 15) score -= 6
+
+        if (tempMaxC >= 43) score -= 25
+        else if (tempMaxC >= 38) score -= 12
+        if (tempMinC <= 3) score -= 16
+        else if (tempMinC <= 8) score -= 6
+        return score.coerceIn(10, 100)
+    }
+
+    /** Free Open-Meteo real-time weather, 6-hour wind/gusts/direction radar, and full 7-day forecast (no API key). */
     suspend fun fetchWeather(lat: Double, lng: Double): DesertWeather? = withContext(Dispatchers.IO) {
         val url = String.format(
             Locale.US,
             "https://api.open-meteo.com/v1/forecast?latitude=%.5f&longitude=%.5f" +
-                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m" +
-                "&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m" +
-                "&timezone=auto&forecast_days=2",
+                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
+                "&hourly=temperature_2m,apparent_temperature,precipitation_probability,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
+                "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,wind_direction_10m_dominant" +
+                "&timezone=auto&forecast_days=7",
             lat, lng
         )
         val body = runCatching {
@@ -159,82 +368,173 @@ object DesertGuideEngine {
             }
         }.getOrNull() ?: return@withContext null
 
-        runCatching {
-            val root = JSONObject(body)
-            val elev = root.optDouble("elevation", 0.0).roundToInt()
-            val cur = root.getJSONObject("current")
-            val temp = cur.optDouble("temperature_2m", 0.0).roundToInt()
-            val feels = cur.optDouble("apparent_temperature", temp.toDouble()).roundToInt()
-            val hum = cur.optInt("relative_humidity_2m", 0)
-            val windSpd = cur.optDouble("wind_speed_10m", 0.0).roundToInt()
-            val windDir = cur.optInt("wind_direction_10m", 0)
-            val rainMm = cur.optDouble("precipitation", 0.0)
-            val code = cur.optInt("weather_code", 0)
-            val isDay = cur.optInt("is_day", 1) == 1
-            val currentTime = cur.optString("time", "")
+        parseWeatherJson(body)
+    }
 
-            val (desc, icon) = wmoToArabic(code, isDay)
+    internal fun parseWeatherJson(body: String): DesertWeather? = runCatching {
+        val root = JSONObject(body)
+        val elev = root.optDouble("elevation", 0.0).roundToInt()
+        val cur = root.getJSONObject("current")
+        val temp = cur.optDouble("temperature_2m", 0.0).roundToInt()
+        val feels = cur.optDouble("apparent_temperature", temp.toDouble()).roundToInt()
+        val hum = cur.optInt("relative_humidity_2m", 0)
+        val windSpd = cur.optDouble("wind_speed_10m", 0.0).roundToInt()
+        val windGusts = cur.optDouble("wind_gusts_10m", windSpd.toDouble()).roundToInt()
+        val windDir = cur.optInt("wind_direction_10m", 0)
+        val rainMm = cur.optDouble("precipitation", 0.0)
+        val code = cur.optInt("weather_code", 0)
+        val isDay = cur.optInt("is_day", 1) == 1
+        val currentTime = cur.optString("time", "")
 
-            val upcoming = mutableListOf<HourlyWeatherSlot>()
-            var currentRainProb = 0
-            val hourly = root.optJSONObject("hourly")
-            if (hourly != null) {
-                val times = hourly.optJSONArray("time")
-                val temps = hourly.optJSONArray("temperature_2m")
-                val probs = hourly.optJSONArray("precipitation_probability")
-                val codes = hourly.optJSONArray("weather_code")
-                val winds = hourly.optJSONArray("wind_speed_10m")
-                if (times != null && temps != null && probs != null && codes != null && winds != null) {
-                    val curPrefix = currentTime.take(13) // YYYY-MM-DDTHH
-                    var startIdx = 0
-                    for (i in 0 until times.length()) {
-                        if (times.optString(i).startsWith(curPrefix)) {
-                            startIdx = i
-                            currentRainProb = probs.optInt(i, 0)
-                            break
-                        }
+        val (desc, icon) = wmoToArabic(code, isDay)
+
+        val upcoming = mutableListOf<HourlyWeatherSlot>()
+        var currentRainProb = 0
+        val hourly = root.optJSONObject("hourly")
+        if (hourly != null) {
+            val times = hourly.optJSONArray("time")
+            val temps = hourly.optJSONArray("temperature_2m")
+            val feelsArr = hourly.optJSONArray("apparent_temperature")
+            val probs = hourly.optJSONArray("precipitation_probability")
+            val codes = hourly.optJSONArray("weather_code")
+            val winds = hourly.optJSONArray("wind_speed_10m")
+            val gusts = hourly.optJSONArray("wind_gusts_10m")
+            val wDirs = hourly.optJSONArray("wind_direction_10m")
+            if (times != null && temps != null && probs != null && codes != null && winds != null) {
+                val curPrefix = currentTime.take(13) // YYYY-MM-DDTHH
+                var startIdx = 0
+                for (i in 0 until times.length()) {
+                    if (times.optString(i).startsWith(curPrefix)) {
+                        startIdx = i
+                        currentRainProb = probs.optInt(i, 0)
+                        break
                     }
-                    for (step in 1..6) {
-                        val idx = startIdx + step
-                        if (idx < times.length()) {
-                            val rawT = times.optString(idx)
-                            val hh = rawT.substringAfter("T", "").take(5)
-                            val c = codes.optInt(idx, 0)
-                            val hNum = hh.take(2).toIntOrNull() ?: 12
-                            val (_, slotIcon) = wmoToArabic(c, hNum in 6..18)
-                            upcoming.add(
-                                HourlyWeatherSlot(
-                                    hourLabel = hh,
-                                    tempC = temps.optDouble(idx, 0.0).roundToInt(),
-                                    rainProb = probs.optInt(idx, 0),
-                                    windKmh = winds.optDouble(idx, 0.0).roundToInt(),
-                                    icon = slotIcon
-                                )
+                }
+                for (step in 1..6) {
+                    val idx = startIdx + step
+                    if (idx < times.length()) {
+                        val rawT = times.optString(idx)
+                        val hh = rawT.substringAfter("T", "").take(5)
+                        val c = codes.optInt(idx, 0)
+                        val hNum = hh.take(2).toIntOrNull() ?: 12
+                        val (_, slotIcon) = wmoToArabic(c, hNum in 6..18)
+                        val wSpd = winds.optDouble(idx, 0.0).roundToInt()
+                        val wGst = gusts?.optDouble(idx, wSpd.toDouble())?.roundToInt() ?: wSpd
+                        val wDir = wDirs?.optInt(idx, windDir) ?: windDir
+                        val tC = temps.optDouble(idx, 0.0).roundToInt()
+                        val fC = feelsArr?.optDouble(idx, tC.toDouble())?.roundToInt() ?: tC
+                        upcoming.add(
+                            HourlyWeatherSlot(
+                                hourLabel = hh,
+                                tempC = tC,
+                                rainProb = probs.optInt(idx, 0),
+                                windKmh = wSpd,
+                                icon = slotIcon,
+                                windGustsKmh = wGst,
+                                windDirDeg = wDir,
+                                windDirArabic = windArabicName(wDir),
+                                feelsLikeC = fC
                             )
-                        }
+                        )
                     }
                 }
             }
+        }
 
-            DesertWeather(
-                tempC = temp,
-                feelsLikeC = feels,
-                humidityPct = hum,
-                windKmh = windSpd,
-                windDirDeg = windDir,
-                windDirArabic = windArabicName(windDir),
-                rainProbPct = currentRainProb,
-                rainMm = rainMm,
-                elevationMeters = elev,
-                description = desc,
-                icon = icon,
-                isDay = isDay,
-                upcoming = upcoming
-            )
-        }.getOrNull()
+        val weekly = mutableListOf<DailyWeatherSlot>()
+        val daily = root.optJSONObject("daily")
+        if (daily != null) {
+            val dates = daily.optJSONArray("time")
+            val dCodes = daily.optJSONArray("weather_code")
+            val tMaxs = daily.optJSONArray("temperature_2m_max")
+            val tMins = daily.optJSONArray("temperature_2m_min")
+            val rProbs = daily.optJSONArray("precipitation_probability_max")
+            val wMaxs = daily.optJSONArray("wind_speed_10m_max")
+            val wDirs = daily.optJSONArray("wind_direction_10m_dominant")
+            if (dates != null && dCodes != null && tMaxs != null && tMins != null) {
+                val count = minOf(dates.length(), 7)
+                for (i in 0 until count) {
+                    val iso = dates.optString(i, "")
+                    val dc = dCodes.optInt(i, 0)
+                    val (dDesc, dIcon) = wmoToArabic(dc, true)
+                    val tMax = tMaxs.optDouble(i, 0.0).roundToInt()
+                    val tMin = tMins.optDouble(i, 0.0).roundToInt()
+                    val rProb = rProbs?.optInt(i, 0) ?: 0
+                    val wMax = wMaxs?.optDouble(i, 0.0)?.roundToInt() ?: 0
+                    val wDir = wDirs?.optInt(i, windDir) ?: windDir
+                    weekly.add(
+                        DailyWeatherSlot(
+                            dayLabelArabic = arabicDayLabel(iso, i),
+                            dateIso = iso,
+                            tempMaxC = tMax,
+                            tempMinC = tMin,
+                            rainProbPct = rProb,
+                            windMaxKmh = wMax,
+                            windDirDeg = wDir,
+                            windDirArabic = windArabicName(wDir),
+                            icon = dIcon,
+                            description = dDesc,
+                            campScore = computeCampScore(wMax, rProb, tMax, tMin)
+                        )
+                    )
+                }
+            }
+        }
+
+        DesertWeather(
+            tempC = temp,
+            feelsLikeC = feels,
+            humidityPct = hum,
+            windKmh = windSpd,
+            windDirDeg = windDir,
+            windDirArabic = windArabicName(windDir),
+            rainProbPct = currentRainProb,
+            rainMm = rainMm,
+            elevationMeters = elev,
+            description = desc,
+            icon = icon,
+            isDay = isDay,
+            upcoming = upcoming,
+            windGustsKmh = windGusts,
+            weekly = weekly
+        )
+    }.getOrNull()
+
+    private fun shortestAngleDiff(a: Int, b: Int): Int {
+        val diff = abs(((b - a + 540) % 360) - 180)
+        return diff
     }
 
-    private fun windArabicName(deg: Int): String {
+    private fun arabicDayLabel(isoDate: String, index: Int): String {
+        if (index == 0) return "اليوم"
+        if (index == 1) return "غداً"
+        val parts = isoDate.split("-")
+        if (parts.size == 3) {
+            val y = parts[0].toIntOrNull()
+            val m = parts[1].toIntOrNull()
+            val d = parts[2].toIntOrNull()
+            if (y != null && m != null && d != null) {
+                val c = Calendar.getInstance().apply {
+                    set(Calendar.YEAR, y)
+                    set(Calendar.MONTH, m - 1)
+                    set(Calendar.DAY_OF_MONTH, d)
+                }
+                return when (c.get(Calendar.DAY_OF_WEEK)) {
+                    Calendar.SATURDAY -> "السبت"
+                    Calendar.SUNDAY -> "الأحد"
+                    Calendar.MONDAY -> "الاثنين"
+                    Calendar.TUESDAY -> "الثلاثاء"
+                    Calendar.WEDNESDAY -> "الأربعاء"
+                    Calendar.THURSDAY -> "الخميس"
+                    Calendar.FRIDAY -> "الجمعة"
+                    else -> isoDate.takeLast(5)
+                }
+            }
+        }
+        return isoDate.takeLast(5)
+    }
+
+    fun windArabicName(deg: Int): String {
         val dirs = arrayOf("شمالية", "شمالية شرقية", "شرقية", "جنوبية شرقية", "جنوبية", "جنوبية غربية", "غربية", "شمالية غربية")
         val idx = (((deg % 360) + 360) % 360 / 45.0).roundToInt() % 8
         return dirs[idx]
@@ -244,7 +544,7 @@ object DesertGuideEngine {
         0 -> (if (isDay) "صافي ومشمس" else "سماء صافية") to (if (isDay) "☀️" else "🌙")
         1, 2 -> "غائم جزئياً" to (if (isDay) "⛅" else "☁️")
         3 -> "غائم كلياً" to "☁️"
-        45, 48 -> "ضباب أو عوالق" to "🌫️"
+        45, 48 -> "ضباب أو عوالق غبار" to "🌫️"
         51, 53, 55 -> "رذاذ خفيف" to "🌦️"
         61, 63 -> "أمطار خفيفة إلى متوسطة" to "🌧️"
         65 -> "أمطار غزيرة (احذر الأودية)" to "⛈️"

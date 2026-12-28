@@ -1,6 +1,7 @@
 package com.example.sayarati.ui.map
 
 import android.animation.ValueAnimator
+import com.example.sayarati.model.ConvoyProtocolCodec
 import android.content.Context
 import android.graphics.RectF
 import android.view.animation.LinearInterpolator
@@ -111,7 +112,11 @@ data class ConvoyMapPin(
     val name: String,
     val lat: Double,
     val lng: Double,
-    val status: String
+    val status: String,
+    val statusNote: String = "",
+    val spd: Long = 0L,
+    val isLeader: Boolean = false,
+    val isCamp: Boolean = false
 )
 
 data class SavedOfflineRegion(
@@ -1255,18 +1260,36 @@ class SayMapController {
         }
         val feats = JSONArray()
         for (m in members) {
-            val (color, tag) = when (m.status) {
-                "stuck" -> "#EF4444" to " (غراز!)"
-                "stop" -> "#F59E0B" to " (متوقف)"
-                "gather" -> "#3B82F6" to " (تجمع)"
-                else -> "#10B981" to ""
+            val (color, labelText) = if (m.isCamp) {
+                "#0EA5E9" to "⛺ ${m.name}"
+            } else {
+                val decoded = ConvoyProtocolCodec.decode(m.status, m.statusNote)
+                val leaderPrefix = if (m.isLeader) "👑 " else ""
+                val spdTag = if (m.spd >= 3L && !decoded.isUrgentSos) " • ${m.spd}كم/س" else ""
+                val statusSuffix = if (decoded.type.shortMapTag.isNotEmpty()) " (${decoded.type.shortMapTag})" else ""
+                decoded.type.colorHex to "$leaderPrefix${m.name}$statusSuffix$spdTag"
             }
             val props = JSONObject()
                 .put("color", color)
-                .put("label", sanitizeMapLabel("${m.name}$tag"))
+                .put("label", sanitizeMapLabel(labelText))
             feats.put(pointFeature(m.lat, m.lng, props))
         }
         setGeoJson("say-convoy-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
+    }
+
+    fun fitConvoyPoints(points: List<Pair<Double, Double>>) {
+        val m = map ?: return
+        val valid = points.filter { (la, lo) -> la.isFinite() && lo.isFinite() && (la != 0.0 || lo != 0.0) }
+        if (valid.isEmpty()) return
+        if (valid.size == 1) {
+            goTo(valid[0].first, valid[0].second, 15.0)
+            return
+        }
+        runCatching {
+            val builder = LatLngBounds.Builder()
+            valid.forEach { (la, lo) -> builder.include(LatLng(la, lo)) }
+            m.animateCamera(CameraUpdateFactory.newLatLngBounds(builder.build(), 90, 170, 90, 220))
+        }
     }
 
     private fun shortestAngleDelta(fromDeg: Double, toDeg: Double): Double {

@@ -480,6 +480,92 @@ class SayaratiSecurityAuditRobolectricTest {
         val rewritten = com.example.sayarati.service.DashcamHubClient.buildCandidateUrlsForGateway(cfg, "192.168.169.1")
         assertTrue("Rewritten candidates should target discovered gateway", rewritten.any { it.contains("192.168.169.1") })
     }
+
+    @Test
+    fun `convoy emergency protocol stays Firestore-rule compliant and kashta weather fire advisor computes accurately`() {
+        val allowedFirestoreStatuses = setOf("ok", "stop", "stuck", "gather")
+        for (type in com.example.sayarati.model.ConvoyEmergencyType.entries) {
+            val (fsStatus, encodedNote) = com.example.sayarati.model.ConvoyProtocolCodec.encode(
+                type,
+                "ملاحظة طويلة للتجربة عند النفود شمال الرياض مع القافلة"
+            )
+            assertTrue("Status $fsStatus must be allowed by firestore.rules", fsStatus in allowedFirestoreStatuses)
+            assertTrue("Note length ${encodedNote.length} must be <= 80", encodedNote.length <= 80)
+            val decoded = com.example.sayarati.model.ConvoyProtocolCodec.decode(fsStatus, encodedNote)
+            assertEquals("Round-trip emergency type must match for ${type.id}", type, decoded.type)
+        }
+
+        // Verify user-requested Saudi quick presets exist
+        val presetTexts = com.example.sayarati.model.ConvoyProtocolCodec.defaultQuickMessages.map { it.text }
+        assertTrue(presetTexts.any { it.contains("رباضة") })
+        assertTrue(presetTexts.any { it.contains("منحدر خطر") })
+        assertTrue(presetTexts.any { it.contains("فنجان قهوة") })
+        assertTrue(presetTexts.any { it.contains("ننسّم الكفرات") })
+
+        // Verify custom quick message persistence & removal
+        AppPrefs.addCustomConvoyMessage("جهّزوا الدلة والقهوة")
+        assertTrue(AppPrefs.customConvoyMessages.value.contains("جهّزوا الدلة والقهوة"))
+        AppPrefs.removeCustomConvoyMessage("جهّزوا الدلة والقهوة")
+        assertFalse(AppPrefs.customConvoyMessages.value.contains("جهّزوا الدلة والقهوة"))
+
+        // Verify camp spot offline persistence
+        val camp = com.example.sayarati.model.ConvoyCampSpot("مخيم الثمامة", 25.255, 46.631, "أبو فهد")
+        AppPrefs.setSavedCampSpot(camp)
+        assertEquals("مخيم الثمامة", AppPrefs.savedCampSpot.value?.name)
+
+        // Verify Open-Meteo 6-hour wind/gust/direction + 7-day daily parser & Fire/Camp Advisor
+        val sampleJson = """
+            {
+              "elevation": 620.0,
+              "current": {
+                "time": "2026-12-28T15:00",
+                "temperature_2m": 22.0,
+                "apparent_temperature": 21.0,
+                "relative_humidity_2m": 32,
+                "is_day": 1,
+                "precipitation": 0.0,
+                "weather_code": 0,
+                "wind_speed_10m": 16.0,
+                "wind_gusts_10m": 24.0,
+                "wind_direction_10m": 0
+              },
+              "hourly": {
+                "time": ["2026-12-28T15:00","2026-12-28T16:00","2026-12-28T17:00","2026-12-28T18:00","2026-12-28T19:00","2026-12-28T20:00","2026-12-28T21:00"],
+                "temperature_2m": [22,20,18,16,14,12,10],
+                "apparent_temperature": [21,19,17,15,13,11,9],
+                "precipitation_probability": [0,0,10,15,35,20,10],
+                "weather_code": [0,0,1,2,61,1,0],
+                "wind_speed_10m": [16,18,19,20,17,14,12],
+                "wind_gusts_10m": [24,25,26,27,23,19,16],
+                "wind_direction_10m": [0,10,20,90,95,100,105]
+              },
+              "daily": {
+                "time": ["2026-12-28","2026-12-29","2026-12-30","2026-12-31","2027-01-01","2027-01-02","2027-01-03"],
+                "weather_code": [0,1,2,0,0,61,0],
+                "temperature_2m_max": [23,24,22,21,25,19,22],
+                "temperature_2m_min": [9,10,8,7,11,8,9],
+                "precipitation_probability_max": [10,5,15,0,0,50,5],
+                "wind_speed_10m_max": [20,14,18,12,11,30,15],
+                "wind_direction_10m_dominant": [0,45,90,180,270,315,0]
+              }
+            }
+        """.trimIndent()
+        val parsed = com.example.sayarati.data.DesertGuideEngine.parseWeatherJson(sampleJson)
+        assertNotNull(parsed)
+        assertEquals(6, parsed!!.upcoming.size)
+        assertEquals(7, parsed.weekly.size)
+        val fireAdvice = com.example.sayarati.data.DesertGuideEngine.computeFireAndCampAdvice(parsed)
+        assertEquals(180, fireAdvice.firePitDeg)
+        assertNotNull("Wind shift from 0° to 90° should produce shift warning", fireAdvice.windShiftWarning)
+        assertNotNull("35% rain prob should trigger wadi flood warning", fireAdvice.valleyFloodWarning)
+        assertNotNull("9°C feelsLike should trigger night cold warning", fireAdvice.nightColdWarning)
+
+        // Verify offline Umm al-Qura prayer times + moon phase
+        val solar = com.example.sayarati.data.DesertGuideEngine.computeSolarAndPrayer(24.7136, 46.6753)
+        assertTrue(solar.nextPrayerName.isNotBlank())
+        assertTrue(solar.lastThirdOfNight.isNotBlank())
+        assertTrue(solar.moon.illuminationPct in 0..100)
+    }
 }
 
 

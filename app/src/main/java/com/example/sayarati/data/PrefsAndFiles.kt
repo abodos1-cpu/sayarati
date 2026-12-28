@@ -22,6 +22,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.sayarati.model.AppMode
+import com.example.sayarati.model.ConvoyCampSpot
+import com.example.sayarati.model.ConvoyProtocolCodec
 import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.DrivingEnvMode
 import com.example.sayarati.model.FollowMode
@@ -235,6 +237,12 @@ object AppPrefs {
     private val _uiLayoutStyle = MutableStateFlow(UiLayoutStyle.CLASSIC)
     val uiLayoutStyle: StateFlow<UiLayoutStyle> = _uiLayoutStyle.asStateFlow()
 
+    private val _customConvoyMessages = MutableStateFlow<List<String>>(emptyList())
+    val customConvoyMessages: StateFlow<List<String>> = _customConvoyMessages.asStateFlow()
+
+    private val _savedCampSpot = MutableStateFlow<ConvoyCampSpot?>(null)
+    val savedCampSpot: StateFlow<ConvoyCampSpot?> = _savedCampSpot.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -345,7 +353,42 @@ object AppPrefs {
         }.getOrNull()
         _dashcamConfig.value = DashcamConfig.fromJson(safeGetString("dashcam_config_v1", null))
         _uiLayoutStyle.value = UiLayoutStyle.fromId(safeGetString("ui_layout_style_v1", UiLayoutStyle.CLASSIC.id))
+        _customConvoyMessages.value = ConvoyProtocolCodec.parseCustomMessages(safeGetString("convoy_custom_msgs_v1", "") ?: "")
+        _savedCampSpot.value = runCatching {
+            val raw = safeGetString("convoy_camp_spot_v1", null)
+            if (!raw.isNullOrBlank()) ConvoyCampSpot.fromJson(JSONObject(raw)) else null
+        }.getOrNull()
     }
+
+    fun addCustomConvoyMessage(text: String) {
+        val clean = text.trim().take(64)
+        if (clean.isEmpty()) return
+        val next = (_customConvoyMessages.value + clean).distinct().take(24)
+        _customConvoyMessages.value = next
+        editPrefs { putString("convoy_custom_msgs_v1", ConvoyProtocolCodec.serializeCustomMessages(next)) }
+    }
+
+    fun removeCustomConvoyMessage(text: String) {
+        val next = _customConvoyMessages.value.filterNot { it == text }
+        _customConvoyMessages.value = next
+        editPrefs { putString("convoy_custom_msgs_v1", ConvoyProtocolCodec.serializeCustomMessages(next)) }
+    }
+
+    fun setSavedCampSpot(spot: ConvoyCampSpot?) {
+        _savedCampSpot.value = spot
+        editPrefs {
+            if (spot == null) remove("convoy_camp_spot_v1")
+            else putString("convoy_camp_spot_v1", spot.toJson().toString())
+        }
+    }
+
+    var convoyOfflineMembersJson: String
+        get() = safeGetString("convoy_offline_members_v1", "") ?: ""
+        set(v) = editPrefs { putString("convoy_offline_members_v1", v) }
+
+    var convoySeparationAlertMeters: Int
+        get() = safeGetInt("convoy_sep_alert_m", 2000).coerceIn(300, 20_000)
+        set(v) = editPrefs { putInt("convoy_sep_alert_m", v.coerceIn(300, 20_000)) }
 
     fun updateDashcamConfig(cfg: DashcamConfig) {
         _dashcamConfig.value = cfg

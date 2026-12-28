@@ -52,6 +52,9 @@ import com.example.sayarati.model.AppMode
 import com.example.sayarati.model.CommuteEstimate
 import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.FasterRouteSuggestion
+import com.example.sayarati.model.ConvoyCampSpot
+import com.example.sayarati.model.ConvoyEmergencyType
+import com.example.sayarati.model.ConvoyProtocolCodec
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.IdentifyHit
@@ -188,9 +191,14 @@ data class ConvoyUiState(
     val active: Boolean = false,
     val code: String = "",
     val roomName: String = "",
+    val creatorUid: String = "",
     val myStatus: String = "ok",
     val myNote: String = "",
     val members: List<ConvoyMemberDoc> = emptyList(),
+    val campSpot: ConvoyCampSpot? = AppPrefs.savedCampSpot.value,
+    val separatedMembers: List<String> = emptyList(),
+    val latestSosMember: ConvoyMemberDoc? = null,
+    val isOfflineCached: Boolean = false,
     val busy: Boolean = false,
     val error: String? = null
 )
@@ -1224,16 +1232,143 @@ class SayaratiViewModel(
 
     fun sendConvoyStatus(status: String, note: String) {
         if (!_convoy.value.active) return
-        _convoy.value = _convoy.value.copy(myStatus = status, myNote = note.trim().take(80))
-        pushConvoyMemberNow(forceStatus = status, forceNote = note.trim().take(80))
-        val msg = when (status) {
-            "stuck" -> "🆘 تم إرسال تنبيه غراز / طلب فزعة للقافلة!"
-            "stop" -> "🛑 تم إرسال إشعار التوقف للقافلة"
-            "gather" -> "⛺ تم إرسال موقع التجمع للقافلة"
-            else -> "✅ تم تحديث حالتك في القافلة"
+        val cleanNote = note.trim().take(80)
+        _convoy.value = _convoy.value.copy(myStatus = status, myNote = cleanNote)
+        pushConvoyMemberNow(forceStatus = status, forceNote = cleanNote)
+        val decoded = ConvoyProtocolCodec.decode(status, cleanNote)
+        val msg = when (decoded.type) {
+            ConvoyEmergencyType.STUCK -> "🏜️ تم إرسال نداء غراز / طلب فزعة للقافلة!"
+            ConvoyEmergencyType.BROKEN -> "🔧 تم إرسال نداء عطل ميكانيكي للقافلة!"
+            ConvoyEmergencyType.LOST -> "🧭 تم إرسال نداء (ضيعت الطريق) للقافلة!"
+            ConvoyEmergencyType.CRASH -> "🚨 تم إرسال تنبيه حادث طارئ للقافلة!"
+            ConvoyEmergencyType.TOW -> "🪝 تم إرسال طلب سحب / ونش للقافلة!"
+            ConvoyEmergencyType.FUEL -> "⛽ تم إرسال تنبيه نقص بنزين للقافلة"
+            ConvoyEmergencyType.COFFEE -> "☕ تم إرسال دعوة فنجان قهوة واستراحة للقافلة"
+            ConvoyEmergencyType.STOP -> "🛑 تم إرسال إشعار التوقف للقافلة"
+            ConvoyEmergencyType.CAMP -> "⛺ تم تثبيت وإرسال موقع التخييم للقافلة"
+            ConvoyEmergencyType.OK -> if (decoded.cleanNote.isNotBlank()) "📣 تم إرسال رسالتك للقافلة: ${decoded.cleanNote}" else "✅ تم تحديث حالتك في القافلة"
         }
         emitToast(msg)
     }
+
+    fun sendConvoyEmergency(type: ConvoyEmergencyType, note: String = "") {
+        val (fsStatus, encodedNote) = ConvoyProtocolCodec.encode(type, note)
+        if (!_convoy.value.active) {
+            emitToast("أنشئ قافلة أو انضم لقافلة أولاً لإرسال «${type.label}» لأعضاء القافلة")
+            return
+        }
+        sendConvoyStatus(fsStatus, encodedNote)
+        if (type == ConvoyEmergencyType.CAMP) {
+            setConvoyCampSpotHere(note.ifBlank { "موقع التخييم" }, broadcastToConvoy = false)
+        }
+    }
+
+    fun sendConvoyQuickMessage(message: String, type: ConvoyEmergencyType = ConvoyEmergencyType.OK) {
+        val clean = message.trim().take(64)
+        if (clean.isEmpty()) return
+        if (!_convoy.value.active) {
+            emitToast("انضم لقافلة أولاً لبث الرسالة السريعة «$clean»")
+            return
+        }
+        val (fsStatus, encodedNote) = ConvoyProtocolCodec.encode(type, clean)
+        sendConvoyStatus(fsStatus, encodedNote)
+    }
+
+    fun setConvoyCampSpotHere(campName: String = "موقع التخييم", broadcastToConvoy: Boolean = true) {
+        val origin = currentUserOrigin() ?: run {
+            val c = mapController.camera.value
+            if (c.lat != 0.0 || c.lng != 0.0) c.lat to c.lng else null
+        } ?: run {
+            emitToast("لم يتم تحديد موقعك بعد لتثبيت موقع التخييم")
+            return
+        }
+        val cleanName = campName.trim().ifBlank { "موقع التخييم" }.take(50)
+        val spot = ConvoyCampSpot(
+            name = cleanName,
+            lat = origin.first,
+            lng = origin.second,
+            setBy = AppPrefs.convoyDisplayName.ifBlank { AppPrefs.carName },
+            updatedAt = System.currentTimeMillis()
+        )
+        AppPrefs.setSavedCampSpot(spot)
+        _convoy.value = _convoy.value.copy(campSpot = spot)
+        refreshConvoyMapPins()
+        if (broadcastToConvoy && _convoy.value.active) {
+            val (fsStatus, encodedNote) = ConvoyProtocolCodec.encode(ConvoyEmergencyType.CAMP, cleanName)
+            _convoy.value = _convoy.value.copy(myStatus = fsStatus, myNote = encodedNote)
+            pushConvoyMemberNow(forceStatus = fsStatus, forceNote = encodedNote)
+            emitToast("⛺ تم تثبيت «$cleanName» ومشاركته مع كل أعضاء القافلة ✅")
+        } else {
+            emitToast("⛺ تم حفظ «$cleanName» للملاحة والبوصلة حتى بدون إنترنت ✅")
+        }
+    }
+
+    fun navigateToCampSpot() {
+        val spot = _convoy.value.campSpot ?: AppPrefs.savedCampSpot.value
+        if (spot == null) {
+            emitToast("لم يتم تحديد موقع تخييم بعد — اضغط «تثبيت موقع التخييم هنا» أولاً")
+            return
+        }
+        startNavigation(spot.lat, spot.lng, "⛺ ${spot.name}")
+        emitToast("⛺ جاري التوجيه إلى «${spot.name}» (ملاحة + بوصلة برية)")
+    }
+
+    fun fitAllConvoyOnMap() {
+        val pts = mutableListOf<Pair<Double, Double>>()
+        currentUserOrigin()?.let { pts.add(it) }
+        _convoy.value.members.forEach { m ->
+            if (m.lat != 0.0 || m.lng != 0.0) pts.add(m.lat to m.lng)
+        }
+        (_convoy.value.campSpot ?: AppPrefs.savedCampSpot.value)?.let { c ->
+            pts.add(c.lat to c.lng)
+        }
+        if (pts.isEmpty()) {
+            emitToast("لا توجد مواقع قافلة أو مخيم حالياً على الخريطة")
+            return
+        }
+        pauseFollow()
+        mapController.fitConvoyPoints(pts)
+        emitToast("🚙 تم عرض كامل القافلة والمخيم على الخريطة")
+    }
+
+    private fun refreshConvoyMapPins() {
+        val st = _convoy.value
+        val pins = mutableListOf<ConvoyMapPin>()
+        st.members
+            .filter { it.lat != 0.0 || it.lng != 0.0 }
+            .forEach { m ->
+                pins.add(
+                    ConvoyMapPin(
+                        uid = m.uid,
+                        name = m.displayName,
+                        lat = m.lat,
+                        lng = m.lng,
+                        status = m.status,
+                        statusNote = m.statusNote,
+                        spd = m.spd,
+                        isLeader = st.creatorUid.isNotBlank() && m.uid == st.creatorUid,
+                        isCamp = false
+                    )
+                )
+            }
+        val camp = st.campSpot ?: AppPrefs.savedCampSpot.value
+        if (camp != null) {
+            pins.add(
+                ConvoyMapPin(
+                    uid = "camp_spot",
+                    name = camp.name,
+                    lat = camp.lat,
+                    lng = camp.lng,
+                    status = "gather",
+                    statusNote = "[CAMP] ${camp.name}",
+                    isCamp = true
+                )
+            )
+        }
+        mapController.updateConvoyMembers(pins)
+    }
+
+    private var lastSeparationAlertAt: Long = 0L
 
     private fun attachConvoyListeners(code: String, initialName: String) {
         convoyRoomJob?.cancel()
@@ -1243,6 +1378,7 @@ class SayaratiViewModel(
             active = true,
             code = code,
             roomName = initialName.ifBlank { "قافلة $code" },
+            campSpot = AppPrefs.savedCampSpot.value,
             busy = false,
             error = null
         )
@@ -1254,7 +1390,11 @@ class SayaratiViewModel(
                 }
                 .collect { room ->
                     if (room != null) {
-                        _convoy.value = _convoy.value.copy(roomName = room.name.ifBlank { "قافلة $code" })
+                        _convoy.value = _convoy.value.copy(
+                            roomName = room.name.ifBlank { "قافلة $code" },
+                            creatorUid = room.creatorUid
+                        )
+                        refreshConvoyMapPins()
                     }
                 }
         }
@@ -1263,30 +1403,80 @@ class SayaratiViewModel(
                 .catch { error ->
                     val fsErr = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
                     if (fsErr == null && error is CancellationException) throw error
+                    _convoy.value = _convoy.value.copy(isOfflineCached = true)
                 }
                 .collect { members ->
-                    _convoy.value = _convoy.value.copy(members = members)
-                    val pins = members
-                        .filter { it.lat != 0.0 || it.lng != 0.0 }
-                        .map { ConvoyMapPin(it.uid, it.displayName, it.lat, it.lng, it.status) }
-                    mapController.updateConvoyMembers(pins)
+                    val myOrigin = currentUserOrigin()
+                    val sepThreshold = AppPrefs.convoySeparationAlertMeters.toDouble()
+                    val separated = mutableListOf<String>()
+                    var latestSos: ConvoyMemberDoc? = null
+                    var latestCamp: ConvoyCampSpot? = _convoy.value.campSpot ?: AppPrefs.savedCampSpot.value
 
-                    // Trigger Arabic voice alert when another member sends an SOS / stop / gather alert
+                    for (m in members) {
+                        val decoded = ConvoyProtocolCodec.decode(m.status, m.statusNote)
+                        if (decoded.isCampSpot && (m.lat != 0.0 || m.lng != 0.0)) {
+                            if (latestCamp == null || m.recordedAt >= latestCamp.updatedAt) {
+                                latestCamp = ConvoyCampSpot(
+                                    name = decoded.cleanNote.ifBlank { "موقع التخييم" },
+                                    lat = m.lat,
+                                    lng = m.lng,
+                                    setBy = m.displayName,
+                                    updatedAt = m.recordedAt
+                                )
+                                AppPrefs.setSavedCampSpot(latestCamp)
+                            }
+                        }
+                        if (m.uid != activeUid && decoded.isUrgentSos) {
+                            if (latestSos == null || m.recordedAt > latestSos.recordedAt) {
+                                latestSos = m
+                            }
+                        }
+                        if (m.uid != activeUid && myOrigin != null && (m.lat != 0.0 || m.lng != 0.0)) {
+                            val d = GeoMath.meters(myOrigin.first, myOrigin.second, m.lat, m.lng)
+                            if (d >= sepThreshold) {
+                                separated.add("${m.displayName} (${GeoMath.fmtDist(d)})")
+                            }
+                        }
+                    }
+
+                    _convoy.value = _convoy.value.copy(
+                        members = members,
+                        campSpot = latestCamp,
+                        separatedMembers = separated,
+                        latestSosMember = latestSos,
+                        isOfflineCached = false
+                    )
+                    refreshConvoyMapPins()
+
+                    // Alert on convoy separation (> threshold) at most once every 2 minutes
+                    val nowMs = System.currentTimeMillis()
+                    if (separated.isNotEmpty() && nowMs - lastSeparationAlertAt > 120_000L) {
+                        lastSeparationAlertAt = nowMs
+                        val firstSep = separated.first()
+                        emitToast("⚠️ تنبيه انفصال قافلة: $firstSep ابتعد عنك")
+                        if (VoiceEngine.convoyAlert.value) {
+                            VoiceEngine.say("تنبيه من القافلة، $firstSep ابتعد عن القافلة", urgent = false)
+                        }
+                    }
+
+                    // Trigger rich Saudi Arabic voice alert on emergencies, camp pins, or quick convoy messages
                     for (m in members) {
                         if (m.uid == activeUid) continue
-                        val sig = "${m.status}_${m.statusNote}_${m.recordedAt / 60_000L}"
+                        val decoded = ConvoyProtocolCodec.decode(m.status, m.statusNote)
+                        val sig = "${m.status}_${m.statusNote}_${m.recordedAt / 30_000L}"
                         val prev = lastConvoyAlertMap.put(m.uid, sig)
-                        if (prev != null && prev != sig && m.status != "ok") {
-                            val spoken = when (m.status) {
-                                "stuck" -> "تنبيه عاجل من القافلة، ${m.displayName} يطلب فزعة غراز"
-                                "stop" -> "تنبيه من القافلة، ${m.displayName} متوقف الآن"
-                                "gather" -> "تنبيه من القافلة، ${m.displayName} يدعو للتجمع عند موقعه"
-                                else -> null
-                            }
+                        if (prev != null && prev != sig) {
+                            val dist = if (myOrigin != null && (m.lat != 0.0 || m.lng != 0.0)) {
+                                GeoMath.meters(myOrigin.first, myOrigin.second, m.lat, m.lng)
+                            } else null
+                            val brg = if (myOrigin != null && (m.lat != 0.0 || m.lng != 0.0)) {
+                                GeoMath.bearing(myOrigin.first, myOrigin.second, m.lat, m.lng)
+                            } else null
+                            val spoken = ConvoyProtocolCodec.buildSpokenAnnouncement(m.displayName, decoded, dist, brg)
                             if (spoken != null) {
                                 emitToast("🚙 $spoken")
                                 if (VoiceEngine.convoyAlert.value) {
-                                    VoiceEngine.say(spoken, urgent = m.status == "stuck")
+                                    VoiceEngine.say(spoken, urgent = decoded.isUrgentSos)
                                 }
                             }
                         }
@@ -4032,11 +4222,16 @@ class SayaratiViewModel(
     private var avgSpeedZoneLastAt: Long = 0L
 
     fun setDrivingEnvMode(env: com.example.sayarati.model.DrivingEnvMode) {
+        val prev = AppPrefs.drivingEnvMode.value
         AppPrefs.setDrivingEnvMode(env)
         if (env == com.example.sayarati.model.DrivingEnvMode.DESERT) {
-            emitToast("🏜️ وضع البر والكشتات — الإحداثيات والأبراج والقبلة جاهزة")
+            refreshConvoyMapPins()
+            emitToast("🏜️ مود البر والكشتة — تذكير: نسّم الكفرات للرمل (15-20 PSI) وشغّل القافلة والبوصلة")
         } else {
-            emitToast("🏙️ وضع المدينة — واجهة نظيفة ومركّزة للطرق")
+            val inflateHint = if (prev == com.example.sayarati.model.DrivingEnvMode.DESERT) {
+                " • تذكير: لا تنسَ نفخ الكفرات للإسفلت (32-35 PSI)"
+            } else ""
+            emitToast("🏙️ مود المدينة — واجهة نظيفة ومركّزة للطرق$inflateHint")
         }
     }
 

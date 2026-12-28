@@ -475,6 +475,37 @@ class SayaratiUiSmokeRobolectricTest {
             composeRule.mainClock.autoAdvance = true
         }
     }
+
+    @Test
+    fun desertGuideKashtaHubComposesAllFourTabsCleanly() {
+        composeRule.setContent {
+            SayaratiTheme {
+                com.example.sayarati.ui.sheets.DesertGuideSheetContent(
+                    lat = 25.255,
+                    lng = 46.631,
+                    locationLabel = "روضة التنهات",
+                    carLat = 25.251,
+                    carLng = 46.628,
+                    carName = "هافال H9",
+                    campSpot = com.example.sayarati.model.ConvoyCampSpot("مخيم القافلة", 25.260, 46.635),
+                    onSetCampHere = {},
+                    onNavigateToCamp = {},
+                    onToggleBackTrail = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("desert_guide_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("kashta_tab_compass").assertIsDisplayed()
+        composeRule.onNodeWithTag("kashta_tab_weather").assertIsDisplayed()
+        composeRule.onNodeWithTag("kashta_tab_fire").assertIsDisplayed()
+        composeRule.onNodeWithTag("kashta_tab_prayer").assertIsDisplayed()
+        composeRule.onNodeWithTag("kashta_all_in_one_compass").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("kashta_tab_prayer").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("kashta_prayer_next_card").assertIsDisplayed()
+    }
 }
 
 
