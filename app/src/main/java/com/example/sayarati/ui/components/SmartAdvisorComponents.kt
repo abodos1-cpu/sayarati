@@ -129,10 +129,10 @@ fun SmartAdvisorFloatingButton(
             onClick = { if (!editMode) onVoiceTap() },
             shape = CircleShape,
             color = Color.Transparent,
-            shadowElevation = 9.dp,
+            shadowElevation = 3.dp,
             border = BorderStroke(
-                1.8.dp,
-                if (listening) SayRed else SayAccent.copy(alpha = 0.9f)
+                1.6.dp,
+                if (listening) SayRed else SayAccent.copy(alpha = 0.85f)
             ),
             modifier = Modifier.size(size)
         ) {
@@ -140,8 +140,8 @@ fun SmartAdvisorFloatingButton(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.background(
                     Brush.linearGradient(
-                        if (listening) listOf(Color(0xFFDC2626), Color(0xFF991B1B))
-                        else listOf(Color(0xFF0F2942), Color(0xFF1E3A5F))
+                        if (listening) listOf(Color(0xCCDC2626), Color(0xCC991B1B))
+                        else listOf(Color(0xBA0F2942), Color(0xBA1E3A5F))
                     )
                 )
             ) {
@@ -164,9 +164,9 @@ fun SmartAdvisorFloatingButton(
         Surface(
             onClick = { if (!editMode) onOpenFullAdvisor() },
             shape = RoundedCornerShape(999.dp),
-            color = Color(0xE80F172A),
+            color = Color(0xB80F172A),
             border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.65f)),
-            shadowElevation = 4.dp,
+            shadowElevation = 2.dp,
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .testTag("smart_advisor_open_hub_chip")

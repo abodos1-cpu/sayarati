@@ -1,6 +1,7 @@
 package com.example.sayarati.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -97,7 +98,8 @@ data class ProLayoutState(
     val advisorLoading: Boolean,
     val advisorListening: Boolean,
     val previewBannerOffsetTop: Dp = 0.dp,
-    val isVirtualPreviewSimulated: Boolean = false
+    val isVirtualPreviewSimulated: Boolean = false,
+    val hudIdleHidden: Boolean = false
 )
 
 data class ProLayoutCallbacks(
@@ -136,16 +138,22 @@ fun CarPlayProLayoutOverlay(
     modifier: Modifier = Modifier
 ) {
     val hc = rememberHudColors()
-    val obsidianBg = Color(0xEC080E1A)
-    val obsidianBorder = Color(0xFF26364F)
+    val obsidianBg = Color(0xAD080E1A)
+    val obsidianBorder = Color(0x99384D6E)
 
-    Box(modifier = modifier.fillMaxSize().testTag("pro_layout_carplay")) {
+    AnimatedVisibility(
+        visible = !state.hudIdleHidden,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(420)),
+        modifier = modifier.fillMaxSize()
+    ) {
+    Box(modifier = Modifier.fillMaxSize().testTag("pro_layout_carplay")) {
         // 1. Top-Center Sleek Translucent Status & Speed Pill
         Surface(
             shape = RoundedCornerShape(999.dp),
             color = hc.surface,
             border = BorderStroke(1.dp, hc.border),
-            shadowElevation = 7.dp,
+            shadowElevation = 3.dp,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
@@ -246,7 +254,7 @@ fun CarPlayProLayoutOverlay(
             zoomOutTag = "carplay_zoom_out_btn",
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = 12.dp)
+                .padding(start = if (state.isLandscapeCar) 108.dp else 12.dp)
         )
 
         // 3. Bottom-Center Floating Search / Next-Turn Pill (stays clear of bottom dock in portrait)
@@ -255,14 +263,14 @@ fun CarPlayProLayoutOverlay(
             shape = RoundedCornerShape(999.dp),
             color = hc.surface,
             border = BorderStroke(1.dp, hc.border),
-            shadowElevation = 6.dp,
+            shadowElevation = 3.dp,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(
                     bottom = if (state.isLandscapeCar) 14.dp else 94.dp,
-                    start = 16.dp,
-                    end = if (state.isLandscapeCar) 114.dp else 16.dp
+                    start = if (state.isLandscapeCar) 114.dp else 16.dp,
+                    end = 16.dp
                 )
                 .widthIn(min = 210.dp, max = 380.dp)
                 .heightIn(min = 48.dp)
@@ -297,15 +305,15 @@ fun CarPlayProLayoutOverlay(
             }
         }
 
-        // 4. Midnight Obsidian CarPlay Dock (Right rail in Landscape Car, Bottom bar in Portrait Phone)
+        // 4. Translucent Midnight Obsidian CarPlay Dock (Anchored at Start/Right in RTL Car Landscape so physical-left OEM launcher never covers it!)
         if (state.isLandscapeCar) {
             Surface(
-                shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
                 color = obsidianBg,
                 border = BorderStroke(1.2.dp, obsidianBorder),
-                shadowElevation = 14.dp,
+                shadowElevation = 5.dp,
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
+                    .align(Alignment.CenterStart)
                     .fillMaxHeight()
                     .width(96.dp)
                     .statusBarsPadding()
@@ -432,6 +440,7 @@ fun CarPlayProLayoutOverlay(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -518,13 +527,23 @@ fun MbuxSplitProLayoutOverlay(
     val limitVal = state.speed.limit ?: if (state.isVirtualPreviewSimulated) 120 else null
     val gear = if (speedVal >= 2) "D" else "P"
 
-    Box(modifier = modifier.fillMaxSize().testTag("pro_layout_mbux")) {
-        // 1. Top-End City/Desert Switcher + More Tools on the Map side
+    AnimatedVisibility(
+        visible = !state.hudIdleHidden,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(420)),
+        modifier = modifier.fillMaxSize()
+    ) {
+    Box(modifier = Modifier.fillMaxSize().testTag("pro_layout_mbux")) {
+        // 1. Top City/Desert Switcher + More Tools — centered clear of any physical-left Android car launcher dock!
         Row(
             modifier = Modifier
-                .align(Alignment.TopEnd)
+                .align(if (state.isLandscapeCar) Alignment.TopCenter else Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = 8.dp + state.previewBannerOffsetTop, end = 12.dp, start = 12.dp),
+                .padding(
+                    top = 8.dp + state.previewBannerOffsetTop,
+                    start = if (state.isLandscapeCar) 280.dp else 12.dp,
+                    end = if (state.isLandscapeCar) 20.dp else 12.dp
+                ),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -535,8 +554,8 @@ fun MbuxSplitProLayoutOverlay(
             Surface(
                 onClick = cb.onOpenMoreTools,
                 shape = CircleShape,
-                color = Color(0xE60B1220),
-                border = BorderStroke(1.dp, Color(0xFF334155)),
+                color = Color(0xAD0B1220),
+                border = BorderStroke(1.dp, Color(0x99334155)),
                 modifier = Modifier
                     .size(48.dp)
                     .testTag("mbux_more_btn")
@@ -547,41 +566,44 @@ fun MbuxSplitProLayoutOverlay(
             }
         }
 
-        // 2. Outer-Right Slim Control Rail (+, −, Locate, Find Car)
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = Color(0xE60B1220),
-            border = BorderStroke(1.dp, Color(0xFF334155)),
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .align(if (state.isLandscapeCar) Alignment.CenterEnd else Alignment.TopEnd)
-                .padding(
-                    top = if (state.isLandscapeCar) 0.dp else 72.dp + state.previewBannerOffsetTop,
-                    end = 12.dp
-                )
-        ) {
-            Column(
-                modifier = Modifier.padding(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+        // 2. Slim Translucent Control Rail (+, −, Locate, Find Car)
+        // In Car Landscape, docked cleanly beside the right cockpit panel so a physical-left Android launcher bar NEVER covers it!
+        val controlRailContent: @Composable () -> Unit = {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xAD0B1220),
+                border = BorderStroke(1.dp, Color(0x99334155)),
+                shadowElevation = 3.dp
             ) {
-                ProFocusRailBtn(Icons.Filled.Add, "تكبير", false, cb.onZoomIn, "mbux_zoom_in_btn")
-                ProFocusRailBtn(Icons.Filled.Remove, "تصغير", false, cb.onZoomOut, "mbux_zoom_out_btn")
-                HorizontalDivider(modifier = Modifier.width(28.dp), color = Color(0xFF334155))
-                ProFocusRailBtn(Icons.Filled.MyLocation, "موقعي", !state.followCarActive, cb.onLocateMe, "mbux_locate_btn")
-                ProFocusRailBtn(Icons.Filled.DirectionsCar, "وين سيارتي", state.followCarActive, cb.onFindCar, "mbux_find_car_btn")
+                Column(
+                    modifier = Modifier.padding(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    ProFocusRailBtn(Icons.Filled.Add, "تكبير", false, cb.onZoomIn, "mbux_zoom_in_btn")
+                    ProFocusRailBtn(Icons.Filled.Remove, "تصغير", false, cb.onZoomOut, "mbux_zoom_out_btn")
+                    HorizontalDivider(modifier = Modifier.width(28.dp), color = Color(0x88334155))
+                    ProFocusRailBtn(Icons.Filled.MyLocation, "موقعي", !state.followCarActive, cb.onLocateMe, "mbux_locate_btn")
+                    ProFocusRailBtn(Icons.Filled.DirectionsCar, "وين سيارتي", state.followCarActive, cb.onFindCar, "mbux_find_car_btn")
+                }
             }
         }
 
-        // 3. Dark Carbon-Glass Telemetry Cockpit Panel (Left 34% on Car Landscape, Bottom 43% on Phone Portrait)
+        if (!state.isLandscapeCar) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 72.dp + state.previewBannerOffsetTop, end = 12.dp)
+            ) {
+                controlRailContent()
+            }
+        }
+
+        // 3. Translucent Carbon-Glass Telemetry Cockpit Panel (Right side in RTL Car Landscape, Bottom on Phone Portrait)
         val panelMod = if (state.isLandscapeCar) {
             Modifier
-                .align(Alignment.CenterStart)
                 .fillMaxHeight()
-                .widthIn(min = 264.dp, max = 330.dp)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(start = 10.dp, top = 10.dp + state.previewBannerOffsetTop, bottom = 10.dp)
+                .widthIn(min = 264.dp, max = 324.dp)
         } else {
             Modifier
                 .align(Alignment.BottomCenter)
@@ -590,12 +612,13 @@ fun MbuxSplitProLayoutOverlay(
                 .padding(horizontal = 10.dp, vertical = 10.dp)
         }
 
+        val telemetryPanel: @Composable (Modifier) -> Unit = { mod ->
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = Color(0xF2080E18),
-            border = BorderStroke(1.2.dp, Color(0xFF283A56)),
-            shadowElevation = 14.dp,
-            modifier = panelMod.testTag("mbux_telemetry_panel")
+            color = Color(0xB3080E18),
+            border = BorderStroke(1.2.dp, Color(0x99283A56)),
+            shadowElevation = 5.dp,
+            modifier = mod.testTag("mbux_telemetry_panel")
         ) {
             Column(
                 modifier = Modifier
@@ -826,6 +849,26 @@ fun MbuxSplitProLayoutOverlay(
                 }
             }
         }
+        }
+
+        if (state.isLandscapeCar) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(start = 10.dp, top = 10.dp + state.previewBannerOffsetTop, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                telemetryPanel(panelMod)
+                controlRailContent()
+            }
+        } else {
+            telemetryPanel(panelMod)
+        }
+    }
     }
 }
 
@@ -844,7 +887,13 @@ fun MinimalCleanProLayoutOverlay(
     val hc = rememberHudColors()
     var toolsOpen by remember { mutableStateOf(false) }
 
-    Box(modifier = modifier.fillMaxSize().testTag("pro_layout_minimal")) {
+    AnimatedVisibility(
+        visible = !state.hudIdleHidden,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(420)),
+        modifier = modifier.fillMaxSize()
+    ) {
+    Box(modifier = Modifier.fillMaxSize().testTag("pro_layout_minimal")) {
         // 1. Single Unified Top Floating Search + Voice + City/Desert + Car Link Bar
         Surface(
             shape = RoundedCornerShape(999.dp),
@@ -1045,6 +1094,7 @@ fun MinimalCleanProLayoutOverlay(
                 }
             }
         }
+    }
     }
 }
 

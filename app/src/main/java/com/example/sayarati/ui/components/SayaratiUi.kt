@@ -128,28 +128,28 @@ fun rememberHudColors(): HudSurfaceColors {
     return if (isDark) {
         HudSurfaceColors(
             isDark = true,
-            surface = ui.cardColor,
-            border = Color.White.copy(alpha = 0.16f),
-            divider = Color.White.copy(alpha = 0.16f),
+            surface = ui.cardColor.copy(alpha = 0.72f),
+            border = Color.White.copy(alpha = 0.22f),
+            divider = Color.White.copy(alpha = 0.18f),
             textPrimary = Color.White,
             textSecondary = SayTextSecondary,
             iconTint = Color.White,
-            activeBg = SayBlue,
+            activeBg = SayBlue.copy(alpha = 0.88f),
             activeIconTint = Color.White,
-            chipBg = Color.White.copy(alpha = 0.08f)
+            chipBg = Color.White.copy(alpha = 0.12f)
         )
     } else {
         HudSurfaceColors(
             isDark = false,
-            surface = Color(0xFAFFFFFF),
-            border = Color(0xFFCBD5E1),
-            divider = Color(0xFFE2E8F0),
+            surface = Color(0xB3FFFFFF),
+            border = Color(0x99CBD5E1),
+            divider = Color(0x88CBD5E1),
             textPrimary = Color(0xFF0F172A),
-            textSecondary = Color(0xFF475569),
-            iconTint = Color(0xFF1E293B),
-            activeBg = SayBlue,
+            textSecondary = Color(0xFF334155),
+            iconTint = Color(0xFF0F172A),
+            activeBg = SayBlue.copy(alpha = 0.88f),
             activeIconTint = Color.White,
-            chipBg = Color(0xFFF1F5F9)
+            chipBg = Color(0x99F1F5F9)
         )
     }
 }
@@ -259,7 +259,7 @@ fun SideBtn(
                 else -> hc.border
             }
         ),
-        shadowElevation = if (hc.isDark) 6.dp else 5.dp
+        shadowElevation = 2.dp
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
@@ -343,7 +343,7 @@ fun SayNavBar(
         shape = RoundedCornerShape(if (compact) 22.dp else 26.dp),
         color = hc.surface,
         border = BorderStroke(1.dp, hc.border),
-        shadowElevation = if (hc.isDark) 10.dp else 8.dp
+        shadowElevation = 3.dp
     ) {
         Row(
             modifier = Modifier.padding(
@@ -413,8 +413,8 @@ fun CompassButton(
     val dialSize = if (compact) 60.dp else 70.dp
     val canvasSize = if (compact) 50.dp else 60.dp
 
-    val dialBg = if (hc.isDark) hc.surface else Color(0xFF0E4D8A)
-    val dialRingBorder = if (hc.isDark) SayAccent.copy(alpha = 0.55f) else Color.White
+    val dialBg = if (hc.isDark) hc.surface else Color(0xC20E4D8A)
+    val dialRingBorder = if (hc.isDark) SayAccent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.85f)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -430,8 +430,8 @@ fun CompassButton(
                 ),
             shape = CircleShape,
             color = dialBg,
-            border = BorderStroke(if (hc.isDark) 1.5.dp else 2.5.dp, dialRingBorder),
-            shadowElevation = if (hc.isDark) 8.dp else 6.dp
+            border = BorderStroke(if (hc.isDark) 1.5.dp else 2.dp, dialRingBorder),
+            shadowElevation = 3.dp
         ) {
             Box(contentAlignment = Alignment.Center) {
                 // Rotating precision degree dial + diamond needle
@@ -559,7 +559,7 @@ fun CompassButton(
             shape = RoundedCornerShape(10.dp),
             color = hc.surface,
             border = BorderStroke(1.dp, if (hc.isDark) SayAccent.copy(alpha = 0.5f) else hc.border),
-            shadowElevation = if (hc.isDark) 4.dp else 3.dp,
+            shadowElevation = 2.dp,
             modifier = Modifier.testTag("compass_heading_pill")
         ) {
             Text(
@@ -597,7 +597,7 @@ fun ZoomButtons(
             shape = RoundedCornerShape(26.dp),
             color = hc.surface,
             border = BorderStroke(1.2.dp, hc.border),
-            shadowElevation = if (hc.isDark) 8.dp else 6.dp
+            shadowElevation = 2.dp
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Surface(
@@ -660,7 +660,7 @@ fun ZoomButtons(
                     else -> hc.border
                 }
             ),
-            shadowElevation = if (hc.isDark) 6.dp else 5.dp,
+            shadowElevation = 2.dp,
             modifier = Modifier
                 .size(btnSize)
                 .onFocusChanged { tiltFocused = it.isFocused }

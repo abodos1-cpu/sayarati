@@ -89,10 +89,13 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -351,14 +354,28 @@ fun MainMapScreen(
     var hudWakeNonce by remember { mutableIntStateOf(0) }
     var hudIdleHidden by remember { mutableStateOf(false) }
 
-    // Auto-Hide Clean Map Mode while driving (hides secondary chrome after 5s at >= 15 km/h; any map tap wakes it!)
-    LaunchedEffect(autoHideHud, speed.speed >= 15, hudEditMode, sheet, searchMap.active, hazardBarOpen, hudWakeNonce) {
+    // Auto-Hide Translucent HUD: fades out all floating icons after 5s of idle; ANY touch or map move wakes them instantly!
+    LaunchedEffect(
+        autoHideHud,
+        hudEditMode,
+        sheet,
+        searchMap.active,
+        hazardBarOpen,
+        layoutPreviewActive,
+        selectedHazard,
+        selectedTower,
+        identify.visible,
+        hudWakeNonce
+    ) {
         val shouldAutoHide = autoHideHud &&
-            speed.speed >= 15 &&
             !hudEditMode &&
             sheet == ActiveSheet.NONE &&
             !searchMap.active &&
-            !hazardBarOpen
+            !hazardBarOpen &&
+            !layoutPreviewActive &&
+            selectedHazard == null &&
+            selectedTower == null &&
+            !identify.visible
         if (!shouldAutoHide) {
             hudIdleHidden = false
         } else {
@@ -606,6 +623,17 @@ fun MainMapScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(SayBg)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        if (ev.changes.any { it.pressed }) {
+                            if (hudIdleHidden) hudIdleHidden = false
+                            hudWakeNonce++
+                        }
+                    }
+                }
+            }
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown && sheet == ActiveSheet.NONE) {
                     when (ev.key) {
@@ -1276,14 +1304,14 @@ fun MainMapScreen(
                 }
             }
 
-            // 3E-2. 1-Tap Quick Road Hazard Button — stays accessible even in Auto-Hide Driving mode!
-            if (!searchFocus && !suppressClassicHud) {
+            // 3E-2. 1-Tap Quick Road Hazard Button — auto-hides cleanly on idle and wakes on touch!
+            if (hudEditMode || (!searchFocus && !suppressClassicHud && !hudIdleHidden)) {
             val hazardBtnPos = anchorFor("hazard_btn")
             DraggableHudSlot(
                 slotKey = "hazard_btn",
                 xFrac = hazardBtnPos.xFrac,
                 yFrac = hazardBtnPos.yFrac,
-                scale = if (navFocus || hudIdleHidden) hazardBtnPos.scale * 0.86f else hazardBtnPos.scale,
+                scale = if (navFocus) hazardBtnPos.scale * 0.86f else hazardBtnPos.scale,
                 containerWidthPx = containerW,
                 containerHeightPx = containerH,
                 editMode = hudEditMode,
@@ -1298,7 +1326,7 @@ fun MainMapScreen(
                     expanded = hazardBarOpen,
                     lastType = lastHazardType,
                     convoyActive = convoyState.active,
-                    compact = isCompact || navFocus || hudIdleHidden,
+                    compact = isCompact || navFocus,
                     editMode = hudEditMode,
                     onToggleBar = {
                         hudWakeNonce++
@@ -1313,15 +1341,15 @@ fun MainMapScreen(
             }
             }
 
-            // 3E-3. Draggable Floating Smart AI Advisor Button — stays accessible even in Auto-Hide Driving mode!
-            if (!searchFocus && !suppressClassicHud) {
+            // 3E-3. Draggable Floating Smart AI Advisor Button — auto-hides cleanly on idle and wakes on touch!
+            if (hudEditMode || (!searchFocus && !suppressClassicHud && !hudIdleHidden)) {
                 val aiPos = anchorFor("ai_advisor")
                 val effectiveAiY = if (isDesertEnv && !hudEditMode && aiPos.yFrac < 0.26f) 0.27f else aiPos.yFrac
                 DraggableHudSlot(
                     slotKey = "ai_advisor",
                     xFrac = aiPos.xFrac,
                     yFrac = effectiveAiY,
-                    scale = if (navFocus || hudIdleHidden) aiPos.scale * 0.86f else aiPos.scale,
+                    scale = if (navFocus) aiPos.scale * 0.86f else aiPos.scale,
                     containerWidthPx = containerW,
                     containerHeightPx = containerH,
                     editMode = hudEditMode,
@@ -1907,7 +1935,8 @@ fun MainMapScreen(
                 advisorLoading = advisorState.loading,
                 advisorListening = advisorVoiceCtrl.isListening(),
                 previewBannerOffsetTop = if (layoutPreviewActive) 106.dp else 0.dp,
-                isVirtualPreviewSimulated = layoutPreviewActive && previewSimulateDrive
+                isVirtualPreviewSimulated = layoutPreviewActive && previewSimulateDrive,
+                hudIdleHidden = hudIdleHidden && !layoutPreviewActive
             )
             val proCallbacks = ProLayoutCallbacks(
                 onZoomIn = { hudWakeNonce++; vm.mapController.zoomIn() },
@@ -1997,7 +2026,7 @@ fun MainMapScreen(
         }
 
         // 4A-3. Oversized Car Head-Unit Cockpit Mode (Landscape-optimized giant buttons & hands-free voice!)
-        val showCarCockpit = carCockpitMode && !hudEditMode && !searchMap.active
+        val showCarCockpit = carCockpitMode && !hudEditMode && !searchMap.active && !hudIdleHidden
         AnimatedVisibility(
             visible = showCarCockpit,
             enter = if (isLandscapeCar) fadeIn() + slideInHorizontally { -it / 2 } else fadeIn() + slideInVertically { it / 2 },
@@ -2163,11 +2192,11 @@ fun MainMapScreen(
             }
         }
 
-        // 4D. Dedicated Desert Mode Floating Command Strip (1-tap Convoy, Camp, Kashta Weather/Compass, Back Trail, Night Dimmer)
+        // 4D. Dedicated Desert Mode Floating Command Strip (translucent glass, auto-hides on idle)
         AnimatedVisibility(
-            visible = drivingEnvMode == DrivingEnvMode.DESERT && !hudEditMode && !carCockpitMode && !layoutPreviewActive,
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
+            visible = drivingEnvMode == DrivingEnvMode.DESERT && !hudEditMode && !carCockpitMode && !layoutPreviewActive && !hudIdleHidden,
+            enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
+            exit = fadeOut(tween(420)) + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -2178,9 +2207,9 @@ fun MainMapScreen(
             val hasCamp = (convoyState.campSpot ?: savedCampSpot) != null
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = Color(0xD80A1322),
+                color = Color(0xB30A1322),
                 border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.55f)),
-                shadowElevation = 6.dp,
+                shadowElevation = 3.dp,
                 modifier = Modifier.testTag("desert_mode_command_strip")
             ) {
                 Row(
@@ -3405,8 +3434,8 @@ private fun MoreMenuSheet(
         ),
         MenuTileSpec(
             Icons.Filled.AutoAwesome,
-            "خريطة نظيفة تلقائياً",
-            if (autoHideHud) "إخفاء الأزرار الثانوية أثناء القيادة" else "إظهار جميع الأزرار دائماً",
+            "إخفاء الأيقونات تلقائياً",
+            if (autoHideHud) "تختفي بعد 5 ثوانٍ وتظهر عند لمس الشاشة" else "إظهار جميع الأزرار دائماً",
             active = autoHideHud,
             activeColor = SayGreen,
             onClick = onToggleAutoHideHud

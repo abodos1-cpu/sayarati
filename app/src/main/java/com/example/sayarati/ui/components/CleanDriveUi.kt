@@ -628,9 +628,9 @@ fun CarLandscapeCockpitOverlay(
     val over = speed.over
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = Color(0xF008101C),
-        border = BorderStroke(1.2.dp, Color(0xFF334155)),
-        shadowElevation = 14.dp,
+        color = Color(0xBA08101C),
+        border = BorderStroke(1.2.dp, Color(0x99334155)),
+        shadowElevation = 4.dp,
         modifier = modifier.testTag("car_landscape_cockpit")
     ) {
         Column(
