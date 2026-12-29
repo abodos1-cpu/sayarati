@@ -43,6 +43,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.security.SecureRandom
 
 data class UiAppearance(
@@ -206,6 +207,30 @@ object AppPrefs {
     private val _pairedBleTag = MutableStateFlow<BleTagConfig?>(null)
     val pairedBleTag: StateFlow<BleTagConfig?> = _pairedBleTag.asStateFlow()
 
+    data class TraccarConfig(
+        val enabled: Boolean = false,
+        val serverUrl: String = "",
+        val token: String = "",
+        val email: String = "",
+        val password: String = "",
+        val deviceId: String = ""
+    ) {
+        val isConfigured: Boolean
+            get() = enabled &&
+                serverUrl.trim().isNotEmpty() &&
+                deviceId.trim().isNotEmpty() &&
+                (token.trim().isNotEmpty() || (email.trim().isNotEmpty() && password.isNotEmpty()))
+    }
+
+    private val _traccarConfig = MutableStateFlow(TraccarConfig())
+    val traccarConfig: StateFlow<TraccarConfig> = _traccarConfig.asStateFlow()
+
+    private val _hasSecurityPin = MutableStateFlow(false)
+    val hasSecurityPin: StateFlow<Boolean> = _hasSecurityPin.asStateFlow()
+
+    private val _carStolenModeActive = MutableStateFlow(false)
+    val carStolenModeActive: StateFlow<Boolean> = _carStolenModeActive.asStateFlow()
+
     private val _guardEnabled = MutableStateFlow(false)
     val guardEnabled: StateFlow<Boolean> = _guardEnabled.asStateFlow()
 
@@ -343,6 +368,9 @@ object AppPrefs {
         _meshHelpedCount.value = safeGetInt("mesh_helped_count", 0)
         _emergencyPhone.value = safeGetString("emergency_phone", "") ?: ""
         _pairedBleTag.value = runCatching { loadPairedBleTagFromPrefs() }.getOrNull()
+        _traccarConfig.value = runCatching { loadTraccarConfigFromPrefs() }.getOrDefault(TraccarConfig())
+        _hasSecurityPin.value = !safeGetString("security_pin_hash_v1", null).isNullOrBlank()
+        _carStolenModeActive.value = safeGetBoolean("car_stolen_mode_v1", false)
         _guardEnabled.value = safeGetBoolean("guard_enabled", false)
         _autoGuardOnPark.value = safeGetBoolean("auto_guard_on_park", true)
         _hudLayoutCar.value = runCatching { loadHudLayout(phone = false) }.getOrDefault(defaultHudLayout(phone = false))
@@ -801,6 +829,81 @@ object AppPrefs {
     }
 
     fun clearPairedBleTag() = setPairedBleTag(null)
+
+    // ---- External OBD-II / Traccar Backup Tracker ----
+    private fun loadTraccarConfigFromPrefs(): TraccarConfig {
+        val raw = safeGetString("traccar_config_json_v1", null) ?: return TraccarConfig()
+        if (raw.isBlank()) return TraccarConfig()
+        val o = JSONObject(raw)
+        return TraccarConfig(
+            enabled = o.optBoolean("enabled", false),
+            serverUrl = o.optString("serverUrl", "").trim(),
+            token = o.optString("token", "").trim(),
+            email = o.optString("email", "").trim(),
+            password = o.optString("password", ""),
+            deviceId = o.optString("deviceId", "").trim()
+        )
+    }
+
+    fun updateTraccarConfig(cfg: TraccarConfig) {
+        val normalized = cfg.copy(
+            serverUrl = cfg.serverUrl.trim().trimEnd('/'),
+            token = cfg.token.trim(),
+            email = cfg.email.trim(),
+            deviceId = cfg.deviceId.trim()
+        )
+        _traccarConfig.value = normalized
+        val json = JSONObject().apply {
+            put("enabled", normalized.enabled)
+            put("serverUrl", normalized.serverUrl)
+            put("token", normalized.token)
+            put("email", normalized.email)
+            put("password", normalized.password)
+            put("deviceId", normalized.deviceId)
+        }.toString()
+        editPrefs { putString("traccar_config_json_v1", json) }
+    }
+
+    fun clearTraccarConfig() {
+        _traccarConfig.value = TraccarConfig()
+        editPrefs { remove("traccar_config_json_v1") }
+    }
+
+    // ---- Owner Anti-Theft PIN Lock & Stolen Mode Persistence ----
+    private fun hashPin(pin: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("sayarati_pin_v1:${pin.trim()}".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun setSecurityPin(rawPin: String): Boolean {
+        val digits = rawPin.trim()
+        if (digits.length !in 4..8 || !digits.all { it.isDigit() }) return false
+        val hashed = hashPin(digits)
+        editPrefs { putString("security_pin_hash_v1", hashed) }
+        _hasSecurityPin.value = true
+        return true
+    }
+
+    fun clearSecurityPin() {
+        editPrefs { remove("security_pin_hash_v1") }
+        _hasSecurityPin.value = false
+    }
+
+    fun verifySecurityPin(input: String): Boolean {
+        val stored = safeGetString("security_pin_hash_v1", null)
+        if (stored.isNullOrBlank()) return false
+        val candidate = hashPin(input)
+        return MessageDigest.isEqual(
+            stored.toByteArray(Charsets.UTF_8),
+            candidate.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    fun setCarStolenModeActive(active: Boolean) {
+        _carStolenModeActive.value = active
+        editPrefs { putBoolean("car_stolen_mode_v1", active) }
+    }
 
     // ---- Customizable Bottom Tabs ----
     fun allTabs(phone: Boolean): List<TabDef> = if (phone) phoneTabs else carTabs

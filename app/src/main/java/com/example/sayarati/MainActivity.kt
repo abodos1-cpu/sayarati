@@ -21,14 +21,27 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +80,7 @@ import com.example.sayarati.ui.screens.QrScannerScreen
 import com.example.sayarati.ui.screens.SettingsScreen
 import com.example.sayarati.ui.screens.signOutSayarati
 import com.example.sayarati.ui.theme.SayAccent
+import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayaratiTheme
 import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import com.google.android.play.core.appupdate.AppUpdateManager
@@ -282,9 +296,32 @@ private fun SayaratiRoot(
     }
 
     val mode by AppPrefs.mode.collectAsState()
+    val carStatus by CarTrackingService.status.collectAsState()
+    val hasSecurityPin by AppPrefs.hasSecurityPin.collectAsState()
     val pendingIntent by pendingIntentFlow.collectAsState()
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
     var activeToast by remember { mutableStateOf<String?>(null) }
+
+    // Stolen Mode Owner PIN gate for Car Head-Unit (protects Settings, mode switch, sign-out & stopping tracking)
+    var pendingPinAction by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    var pinDialogReason by remember { mutableStateOf("") }
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf<String?>(null) }
+
+    fun runWithCarStolenPinGate(reason: String, action: (verifiedPin: String) -> Unit) {
+        if (mode == AppMode.CAR && carStatus.stolenMode) {
+            if (hasSecurityPin) {
+                pinDialogReason = reason
+                pinInput = ""
+                pinError = null
+                pendingPinAction = action
+            } else {
+                vm.emitToast("🔒 وضع السرقة نشط — ألغِ وضع السرقة من جوالك أولاً أو عيّن رمز PIN")
+            }
+        } else {
+            action("")
+        }
+    }
 
     LaunchedEffect(pendingIntent) {
         val inc = pendingIntent ?: return@LaunchedEffect
@@ -328,14 +365,36 @@ private fun SayaratiRoot(
                     vm.emitToast("تم حفظ الإعدادات ✅")
                 },
                 onSwitchMode = {
-                    onStopCarService()
-                    AppPrefs.setMode(AppMode.PICKER)
-                    subScreen = SubScreen.NONE
+                    runWithCarStolenPinGate("تبديل الوضع وإيقاف التتبع") { verifiedPin ->
+                        val stopped = if (carStatus.stolenMode) {
+                            CarTrackingService.stopWithPin(context, verifiedPin)
+                        } else {
+                            onStopCarService()
+                            true
+                        }
+                        if (stopped) {
+                            AppPrefs.setMode(AppMode.PICKER)
+                            subScreen = SubScreen.NONE
+                        } else {
+                            vm.emitToast("🔒 تعذّر إيقاف التتبع — رمز PIN مطلوب")
+                        }
+                    }
                 },
                 onSignOut = {
-                    onStopCarService()
-                    subScreen = SubScreen.NONE
-                    signOutSayarati(credentialManager, scope)
+                    runWithCarStolenPinGate("تسجيل الخروج وإيقاف التتبع") { verifiedPin ->
+                        val stopped = if (carStatus.stolenMode) {
+                            CarTrackingService.stopWithPin(context, verifiedPin)
+                        } else {
+                            onStopCarService()
+                            true
+                        }
+                        if (stopped) {
+                            subScreen = SubScreen.NONE
+                            signOutSayarati(credentialManager, scope)
+                        } else {
+                            vm.emitToast("🔒 تعذّر إيقاف التتبع — رمز PIN مطلوب")
+                        }
+                    }
                 }
             )
             SubScreen.QR_SCANNER -> QrScannerScreen(
@@ -355,8 +414,16 @@ private fun SayaratiRoot(
                 AppMode.CAR -> MainMapScreen(
                     vm = vm,
                     isPhone = false,
-                    onOpenSettings = { subScreen = SubScreen.SETTINGS },
-                    onOpenQrScanner = { subScreen = SubScreen.QR_SCANNER }
+                    onOpenSettings = {
+                        runWithCarStolenPinGate("فتح إعدادات شاشة السيارة") {
+                            subScreen = SubScreen.SETTINGS
+                        }
+                    },
+                    onOpenQrScanner = {
+                        runWithCarStolenPinGate("ماسح QR في شاشة السيارة") {
+                            subScreen = SubScreen.QR_SCANNER
+                        }
+                    }
                 )
                 AppMode.PHONE -> MainMapScreen(
                     vm = vm,
@@ -365,6 +432,96 @@ private fun SayaratiRoot(
                     onOpenQrScanner = { subScreen = SubScreen.QR_SCANNER }
                 )
             }
+        }
+
+        // Owner PIN verification dialog when Stolen Mode is active on the Car Head-Unit
+        val activePinAction = pendingPinAction
+        if (activePinAction != null) {
+            AlertDialog(
+                onDismissRequest = {
+                    pendingPinAction = null
+                    pinInput = ""
+                    pinError = null
+                },
+                containerColor = Color(0xFF0F172A),
+                titleContentColor = Color.White,
+                textContentColor = Color(0xFFE2E8F0),
+                modifier = Modifier.testTag("stolen_pin_dialog"),
+                title = {
+                    Text(
+                        "🔒 الشاشة محمية — وضع السرقة نشط",
+                        fontWeight = FontWeight.Black,
+                        fontSize = 16.sp
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "أدخل رمز PIN الخاص بالمالك للمتابعة ($pinDialogReason):",
+                            fontSize = 13.sp,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        OutlinedTextField(
+                            value = pinInput,
+                            onValueChange = { raw ->
+                                pinInput = raw.filter { it.isDigit() }.take(8)
+                                pinError = null
+                            },
+                            label = { Text("رمز PIN (4–8 أرقام)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            isError = pinError != null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("stolen_pin_input")
+                        )
+                        if (pinError != null) {
+                            Text(
+                                text = pinError!!,
+                                color = SayRed,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (AppPrefs.verifySecurityPin(pinInput)) {
+                                val verified = pinInput
+                                pendingPinAction = null
+                                pinInput = ""
+                                pinError = null
+                                activePinAction(verified)
+                            } else {
+                                pinError = "رمز PIN غير صحيح — حاول مرة أخرى"
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = SayRed),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("stolen_pin_confirm_btn")
+                    ) {
+                        Text("تأكيد الرمز", fontWeight = FontWeight.Black, color = Color.White)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pendingPinAction = null
+                            pinInput = ""
+                            pinError = null
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("stolen_pin_cancel_btn")
+                    ) {
+                        Text("إلغاء", color = Color(0xFF94A3B8), fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
         }
 
         // Sleek, non-blocking top floating toast pill (never covers search bar or bottom dock; tap to dismiss)

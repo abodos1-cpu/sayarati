@@ -163,6 +163,29 @@ test("Owner can create and update CarState, LookSettings, and TrailPoint", async
     })
   );
 
+  // Owner can toggle Stolen Mode on and off
+  await assertSucceeds(
+    carRef.update({
+      stolenMode: true,
+      stolenActivatedAt: Date.now() - 1000,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    carRef.update({
+      stolenMode: false,
+      stolenActivatedAt: 0,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  // Non-boolean stolenMode must be rejected
+  await assertFails(
+    carRef.update({
+      stolenMode: "yes",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
   const lookRef = db.collection("users").doc(ALICE).collection("settings").doc("look");
   await assertSucceeds(
     lookRef.set({

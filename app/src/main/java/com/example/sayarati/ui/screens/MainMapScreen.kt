@@ -777,6 +777,9 @@ fun MainMapScreen(
         val phoneNetFreshTop = (nowLinkMs - phoneState.lastNetAt) < 60_000L
         val sharedLinkDotColor = if (isPhone) {
             when {
+                phoneState.stolenMode -> SayRed
+                phoneState.source == "obd" -> Color(0xFF06B6D4)
+                phoneState.source == "mesh" -> Color(0xFF8B5CF6)
                 phoneState.source == "both" || (phoneNetFreshTop && phoneBtFreshTop) -> SayGreen
                 phoneState.source == "bt" || phoneBtFreshTop -> SayBlue
                 phoneState.car != null && (phoneState.source == "net" || phoneNetFreshTop) -> SayAccent
@@ -785,6 +788,7 @@ fun MainMapScreen(
         } else {
             val hasGps = carStatus.pos != null
             when {
+                carStatus.stolenMode -> SayRed
                 hasGps && (carStatus.netOk || carStatus.btOk) -> SayGreen
                 hasGps -> SayAccent
                 else -> SayRed
@@ -793,16 +797,27 @@ fun MainMapScreen(
         val sharedLinkLabel = if (isPhone) {
             val carObj = phoneState.car
             when {
+                phoneState.stolenMode && carObj != null ->
+                    "🚨 سرقة • ${phoneState.sourceBadgeArabic}"
+                phoneState.stolenMode ->
+                    "🚨 وضع السرقة نشط"
+                carObj != null && phoneState.source == "obd" -> {
+                    val batSuffix = phoneState.obdBatteryPct?.let { " • 🔋$it%" } ?: ""
+                    if (carObj.spd >= 3) "قطعة OBD-II • ${carObj.spd} كم/س" else "قطعة OBD-II$batSuffix"
+                }
+                carObj != null && phoneState.source == "mesh" ->
+                    "شبكة سيارتي"
                 carObj != null && (phoneState.source == "both" || phoneState.source == "bt" || phoneBtFreshTop) ->
-                    "السيارة • بلوتوث"
+                    "شاشة السيارة • بلوتوث"
                 carObj != null && carObj.spd >= 3 ->
-                    "السيارة • ${carObj.spd} كم/س"
-                carObj != null -> "وين سيارتي؟"
+                    "شاشة السيارة • ${carObj.spd} كم/س"
+                carObj != null -> "شاشة السيارة"
                 else -> "بحث عن سيارتي"
             }
         } else {
             val hasGps = carStatus.pos != null
             when {
+                carStatus.stolenMode -> "🚨 وضع السرقة (بث 1ث + PIN)"
                 hasGps && carStatus.btOk -> "بث GPS + بلوتوث"
                 hasGps -> "بث GPS مباشر"
                 else -> "جاري قفل GPS..."
@@ -1063,6 +1078,69 @@ fun MainMapScreen(
                                             )
                                         }
                                     }
+                                }
+                            }
+                        }
+                        // Compact location source & Stolen Mode status chip (Phone: شاشة السيارة / قطعة OBD-II / شبكة سيارتي; Car: Stolen Mode lock notice)
+                        val showSourceOrStolenChip = !navFocus && !hudEditMode && (
+                            (isPhone && (phoneState.car != null || phoneState.stolenMode)) ||
+                                (!isPhone && carStatus.stolenMode)
+                            )
+                        AnimatedVisibility(
+                            visible = showSourceOrStolenChip,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            val badgeColor = when {
+                                (isPhone && phoneState.stolenMode) || (!isPhone && carStatus.stolenMode) -> SayRed
+                                phoneState.source == "obd" -> Color(0xFF06B6D4)
+                                phoneState.source == "mesh" -> Color(0xFF8B5CF6)
+                                phoneState.source == "both" || phoneState.source == "bt" -> SayBlue
+                                else -> SayGreen
+                            }
+                            val badgeText = if (isPhone) {
+                                val srcText = if (phoneState.car != null) "المصدر: ${phoneState.sourceBadgeArabic}" else "جاري البحث"
+                                val bat = if (phoneState.source == "obd") {
+                                    phoneState.obdBatteryPct?.let { " • 🔋 $it%" }
+                                        ?: phoneState.obdPowerVolts?.let { " • ⚡ %.1fV".format(it) }
+                                        ?: ""
+                                } else ""
+                                val stolenPrefix = if (phoneState.stolenMode) "🚨 وضع السرقة نشط • " else ""
+                                "$stolenPrefix$srcText$bat"
+                            } else {
+                                "🚨 وضع السرقة نشط — بث كل ثانية + Long Range + قفل PIN"
+                            }
+                            Surface(
+                                onClick = {
+                                    hudWakeNonce++
+                                    if (!hudEditMode) sheet = ActiveSheet.MESH
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = badgeColor.copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.85f)),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("phone_location_source_badge")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .background(badgeColor, CircleShape)
+                                    )
+                                    Text(
+                                        text = badgeText,
+                                        color = topHeaderHc.textPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -2898,6 +2976,19 @@ private fun PhoneStatusHeader(
             }
             if (paired && guardActive) {
                 StatusChip("🛡️ حارس", SayGreen, compact = compact)
+            }
+            if (car != null && (source == "obd" || source == "mesh" || source == "net")) {
+                val srcLabel = when (source) {
+                    "obd" -> "🔌 قطعة OBD-II"
+                    "mesh" -> "🌐 شبكة سيارتي"
+                    else -> "🚘 شاشة السيارة"
+                }
+                val srcColor = when (source) {
+                    "obd" -> Color(0xFF06B6D4)
+                    "mesh" -> Color(0xFF8B5CF6)
+                    else -> SayGreen
+                }
+                StatusChip(srcLabel, srcColor, compact = compact)
             }
             Spacer(Modifier.weight(1f))
             if (paired && car != null) {

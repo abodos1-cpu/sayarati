@@ -650,6 +650,134 @@ class SayaratiSecurityAuditRobolectricTest {
         AppPrefs.clearPairedBleTag()
         assertNull(AppPrefs.pairedBleTag.value)
     }
+
+    @Test
+    fun `traccar obd client validates urls parses devices and knots speed and app prefs hashes owner pin`() {
+        // 1. Traccar Server URL validation (blocks loopback/metadata/non-http schemes, allows public Traccar hosts)
+        assertEquals(
+            "https://traccar.example.com",
+            com.example.sayarati.data.TraccarTrackerClient.validateServerUrl("https://traccar.example.com/")
+        )
+        assertEquals(
+            "http://gps.example.org:8082",
+            com.example.sayarati.data.TraccarTrackerClient.validateServerUrl("  http://gps.example.org:8082/  ")
+        )
+        assertNull(com.example.sayarati.data.TraccarTrackerClient.validateServerUrl("file:///etc/passwd"))
+        assertNull(com.example.sayarati.data.TraccarTrackerClient.validateServerUrl("https://127.0.0.1:8082"))
+        assertNull(com.example.sayarati.data.TraccarTrackerClient.validateServerUrl("http://localhost:8082"))
+        assertNull(com.example.sayarati.data.TraccarTrackerClient.validateServerUrl("http://169.254.169.254/latest/meta-data"))
+        assertNull(com.example.sayarati.data.TraccarTrackerClient.validateServerUrl("https://[::1]:8082"))
+        assertNull(com.example.sayarati.data.TraccarTrackerClient.validateServerUrl("https://metadata.google.internal"))
+
+        // 2. Traccar device matching (by numeric id OR IMEI uniqueId)
+        val devicesJson = org.json.JSONArray(
+            """
+            [
+              {"id": 42, "name": "Haval OBD-II", "uniqueId": "864512030998877", "status": "online", "positionId": 901}
+            ]
+            """.trimIndent()
+        )
+        val byNumericId = com.example.sayarati.data.TraccarTrackerClient.findMatchingDevice(devicesJson, "42")
+        assertNotNull(byNumericId)
+        assertEquals(42L, byNumericId!!.optLong("id"))
+        assertEquals("Haval OBD-II", byNumericId.optString("name"))
+        assertEquals("online", byNumericId.optString("status"))
+
+        val byImei = com.example.sayarati.data.TraccarTrackerClient.findMatchingDevice(devicesJson, "864512030998877")
+        assertNotNull(byImei)
+        assertEquals(42L, byImei!!.optLong("id"))
+
+        assertNull(com.example.sayarati.data.TraccarTrackerClient.findMatchingDevice(devicesJson, "999999"))
+
+        // 3. Traccar position parsing: knots -> km/h (* 1.852), ignition, batteryLevel, power volts, ISO-8601 fixTime
+        val positionsJson = org.json.JSONArray(
+            """
+            [
+              {
+                "id": 901,
+                "deviceId": 42,
+                "latitude": 24.713612,
+                "longitude": 46.675321,
+                "speed": 54.0,
+                "course": 185.0,
+                "accuracy": 8.0,
+                "fixTime": "2026-12-28T18:30:00.000+00:00",
+                "attributes": {
+                  "ignition": true,
+                  "motion": true,
+                  "batteryLevel": 92,
+                  "battery": 4.15,
+                  "power": 13.8
+                }
+              }
+            ]
+            """.trimIndent()
+        )
+        val parsedFix = com.example.sayarati.data.TraccarTrackerClient.parsePositionFromArray(
+            positions = positionsJson,
+            deviceId = 42L,
+            deviceName = "Haval OBD-II",
+            uniqueId = "864512030998877",
+            onlineStatus = "online"
+        )
+        assertNotNull(parsedFix)
+        assertEquals(24.713612, parsedFix!!.lat, 1e-6)
+        assertEquals(46.675321, parsedFix.lng, 1e-6)
+        assertEquals(100, parsedFix.speedKmh) // 54 knots * 1.852 = 100.008 -> 100 km/h
+        assertEquals("on", parsedFix.ignition)
+        assertEquals(true, parsedFix.motion)
+        assertEquals(92, parsedFix.batteryLevelPct)
+        assertEquals(13.8, parsedFix.powerVolts!!, 0.01)
+        assertTrue("ISO-8601 timestamp must parse to positive epoch millis", parsedFix.fixTimeMs > 1_700_000_000_000L)
+
+        // 4. AppPrefs TraccarConfig round-trip
+        val traccarCfg = AppPrefs.TraccarConfig(
+            enabled = true,
+            serverUrl = "https://traccar.example.com",
+            token = "secret-bearer-token-123",
+            email = "",
+            password = "",
+            deviceId = "864512030998877"
+        )
+        assertTrue(traccarCfg.isConfigured)
+        AppPrefs.updateTraccarConfig(traccarCfg)
+        assertEquals(traccarCfg, AppPrefs.traccarConfig.value)
+        AppPrefs.clearTraccarConfig()
+        assertFalse(AppPrefs.traccarConfig.value.isConfigured)
+
+        // 5. Owner PIN salted SHA-256 hashing & constant-time verification (never stores plaintext)
+        AppPrefs.clearSecurityPin()
+        assertFalse(AppPrefs.hasSecurityPin.value)
+        assertFalse("Short 3-digit PIN must be rejected", AppPrefs.setSecurityPin("123"))
+        assertFalse("Non-numeric PIN must be rejected", AppPrefs.setSecurityPin("12ab"))
+        assertTrue("Valid 6-digit PIN must succeed", AppPrefs.setSecurityPin("482910"))
+        assertTrue(AppPrefs.hasSecurityPin.value)
+        assertTrue(AppPrefs.verifySecurityPin("482910"))
+        assertFalse(AppPrefs.verifySecurityPin("000000"))
+        val rawStoredPrefs = context.getSharedPreferences("sayarati_v2", Context.MODE_PRIVATE).all.values.joinToString()
+        assertFalse("Plaintext PIN must never be stored in SharedPreferences", rawStoredPrefs.contains("482910"))
+        AppPrefs.clearSecurityPin()
+        assertFalse(AppPrefs.hasSecurityPin.value)
+
+        // 6. Persisted carStolenModeActive & PhoneUiState source badges
+        AppPrefs.setCarStolenModeActive(true)
+        assertTrue(AppPrefs.carStolenModeActive.value)
+        AppPrefs.setCarStolenModeActive(false)
+        assertFalse(AppPrefs.carStolenModeActive.value)
+
+        assertEquals(
+            "قطعة OBD-II",
+            com.example.sayarati.ui.viewmodel.PhoneUiState(source = "obd").sourceBadgeArabic
+        )
+        assertEquals(
+            "شبكة سيارتي",
+            com.example.sayarati.ui.viewmodel.PhoneUiState(source = "mesh").sourceBadgeArabic
+        )
+        assertEquals(
+            "شاشة السيارة",
+            com.example.sayarati.ui.viewmodel.PhoneUiState(source = "net").sourceBadgeArabic
+        )
+    }
 }
 
 

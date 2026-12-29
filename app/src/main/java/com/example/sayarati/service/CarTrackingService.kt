@@ -83,12 +83,14 @@ data class TrackingStatus(
     val net: String = "—",
     val bt: String = "—",
     val pos: Pt? = null,
-    val ignition: String = "on"
+    val ignition: String = "on",
+    val stolenMode: Boolean = false
 ) {
     val netOk: Boolean get() = net == "متصل"
-    val btOk: Boolean get() = bt == "يبث"
+    val btOk: Boolean get() = bt.startsWith("يبث")
     val channelLabel: String
         get() = when {
+            stolenMode -> "🚨 وضع السرقة • بث كل ثانية + مدى طويل"
             netOk && btOk -> "☁️ نت مباشر + 🌐 شبكة سيارتي"
             netOk -> "☁️ نت مباشر (كل ثانية)"
             btOk -> "🌐 بث شبكة سيارتي"
@@ -148,7 +150,21 @@ class CarTrackingService : Service() {
         }
 
         fun stop(context: Context) {
+            if (_status.value.stolenMode && AppPrefs.hasSecurityPin.value) {
+                Log.w("CarTrackingService", "Blocked stop() while Stolen Mode is active with owner PIN set")
+                return
+            }
             runCatching { context.stopService(Intent(context, CarTrackingService::class.java)) }
+        }
+
+        fun stopWithPin(context: Context, pin: String): Boolean {
+            if (_status.value.stolenMode && AppPrefs.hasSecurityPin.value && !AppPrefs.verifySecurityPin(pin)) {
+                return false
+            }
+            AppPrefs.setCarStolenModeActive(false)
+            _status.value = _status.value.copy(stolenMode = false)
+            runCatching { context.stopService(Intent(context, CarTrackingService::class.java)) }
+            return true
         }
     }
 
@@ -159,6 +175,7 @@ class CarTrackingService : Service() {
     private var liveUploadJob: Job? = null
     private var queueFlushJob: Job? = null
     private var watchdogJob: Job? = null
+    private var stolenObserverJob: Job? = null
 
     private val fsRepo by lazy { SayaratiFirestoreRepository(this) }
     private val meshRelayedAt = ConcurrentHashMap<String, Long>()
@@ -183,6 +200,7 @@ class CarTrackingService : Service() {
     @Volatile private var parkedAt: Long = 0L
     @Volatile private var motionAlertAt: Long = 0L
     @Volatile private var parkedAnchor: Pt? = null
+    @Volatile private var stolenModeActive: Boolean = false
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -228,7 +246,7 @@ class CarTrackingService : Service() {
         parkedAnchor = latest
         latestSent = false
         latest?.let { cur ->
-            btState = ble?.broadcast(ownBeaconKey(), cur.lat, cur.lng, 0, highRate = false) ?: btState
+            btState = ble?.broadcast(ownBeaconKey(), cur.lat, cur.lng, 0, highRate = stolenModeActive) ?: btState
         }
         emitStatus()
         scope.launch { pushLiveStateNow(force = true) }
@@ -359,6 +377,7 @@ class CarTrackingService : Service() {
 
         ignitionState = if (detectInitialPowerConnected()) "on" else "off"
         engineStartedAt = System.currentTimeMillis()
+        stolenModeActive = AppPrefs.carStolenModeActive.value
 
         val pFilter = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -373,10 +392,11 @@ class CarTrackingService : Service() {
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         ble = BleBeaconHelper(this)
         // Broadcast immediately even before GPS lock
-        btState = ble?.broadcast(ownBeaconKey(), 0.0, 0.0, 0) ?: "—"
+        btState = ble?.broadcast(ownBeaconKey(), 0.0, 0.0, 0, highRate = true) ?: "—"
         lastBleAt = System.currentTimeMillis()
         ensureMeshScanner()
         startListening()
+        startStolenModeObserver()
         scope.launch {
             var first = true
             AppPrefs.gpsRaw.collect {
@@ -396,6 +416,51 @@ class CarTrackingService : Service() {
         startQueueFlushLoop()
         startWatchdog()
         emitStatus()
+    }
+
+    private fun startStolenModeObserver() {
+        stolenObserverJob?.cancel()
+        stolenObserverJob = scope.launch {
+            while (isActive) {
+                val uid = currentUidOrNull()
+                if (uid.isNullOrBlank()) {
+                    delay(5_000L)
+                    continue
+                }
+                try {
+                    fsRepo.observeCarState().collect { doc ->
+                        if (doc != null) {
+                            val nextStolen = doc.stolenMode
+                            val changed = nextStolen != stolenModeActive
+                            stolenModeActive = nextStolen
+                            AppPrefs.setCarStolenModeActive(nextStolen)
+                            if (changed) {
+                                latestSent = false
+                                val cur = latest
+                                if (nextStolen) {
+                                    // Immediately boost BLE Long-Range broadcast to max rate & force upload
+                                    btState = ble?.broadcast(
+                                        key = ownBeaconKey(),
+                                        lat = cur?.lat ?: 0.0,
+                                        lng = cur?.lng ?: 0.0,
+                                        speedKmh = cur?.spd ?: 0,
+                                        highRate = true
+                                    ) ?: btState
+                                    lastBleAt = System.currentTimeMillis()
+                                    pushLiveStateNow(force = true)
+                                }
+                                emitStatus()
+                            }
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("CarTrackingService", "Stolen mode listener reconnecting", e)
+                    delay(5_000L)
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -420,6 +485,7 @@ class CarTrackingService : Service() {
         stopListening()
         ble?.stopBroadcast()
         ble?.stopScan()
+        stolenObserverJob?.cancel()
         liveUploadJob?.cancel()
         queueFlushJob?.cancel()
         watchdogJob?.cancel()
@@ -458,10 +524,15 @@ class CarTrackingService : Service() {
             net = netState,
             bt = btState,
             pos = latest,
-            ignition = ignitionState
+            ignition = ignitionState,
+            stolenMode = stolenModeActive
         )
         val igAr = if (ignitionState == "on") "شغالة" else "متوقفة"
-        val summary = "السيارة $igAr • النت: $netState • بلوتوث: $btState"
+        val summary = if (stolenModeActive) {
+            "🚨 وضع السرقة الطارئ نشط • تتبع كل ثانية + BLE مدى طويل"
+        } else {
+            "السيارة $igAr • النت: $netState • بلوتوث: $btState"
+        }
         val now = System.currentTimeMillis()
         // Throttle foreground notification IPC so 1-2 Hz GPS updates never saturate SystemUI binder
         if (summary != lastNotifSummary || now - lastNotifAt >= 15_000L) {
@@ -607,14 +678,14 @@ class CarTrackingService : Service() {
                 }
             }
         }
-        if (firstFix || now - lastBleAt >= 1800L || ble?.isAdvertising != true) {
+        if (firstFix || now - lastBleAt >= (if (stolenModeActive) 1000L else 1800L) || ble?.isAdvertising != true) {
             lastBleAt = now
             btState = ble?.broadcast(
                 key = ownBeaconKey(),
                 lat = p.lat,
                 lng = p.lng,
                 speedKmh = p.spd,
-                highRate = (ignitionState == "on" || p.spd >= 3)
+                highRate = (stolenModeActive || ignitionState == "on" || p.spd >= 3)
             ) ?: "—"
         }
         emitStatus()
@@ -623,7 +694,7 @@ class CarTrackingService : Service() {
     private fun startWatchdog() {
         watchdogJob = scope.launch {
             while (isActive) {
-                delay(8_000L)
+                delay(if (stolenModeActive) 4_000L else 8_000L)
                 // Only restart LocationManager if hardware actually stopped delivering callbacks
                 if (System.currentTimeMillis() - lastRawCallbackAt > 14_000L) {
                     lastRawCallbackAt = System.currentTimeMillis()
@@ -634,14 +705,14 @@ class CarTrackingService : Service() {
                 // Keep BLE beacon alive even if upload loop encounters transient network stalls
                 val cur = latest
                 val now = System.currentTimeMillis()
-                if (ble?.isAdvertising != true || now - lastBleAt >= 8_000L) {
+                if (ble?.isAdvertising != true || now - lastBleAt >= (if (stolenModeActive) 3_000L else 8_000L)) {
                     lastBleAt = now
                     btState = ble?.broadcast(
                         key = ownBeaconKey(),
                         lat = cur?.lat ?: 0.0,
                         lng = cur?.lng ?: 0.0,
                         speedKmh = cur?.spd ?: 0,
-                        highRate = (ignitionState == "on" || (cur?.spd ?: 0) >= 3)
+                        highRate = (stolenModeActive || ignitionState == "on" || (cur?.spd ?: 0) >= 3)
                     ) ?: "—"
                     emitStatus()
                 }
@@ -651,12 +722,14 @@ class CarTrackingService : Service() {
 
     /**
      * Dedicated 1-second live position upload loop — timeout-guarded so cellular stalls never freeze updates!
+     * In Stolen Mode, forces a continuous 1-second heartbeat + max-rate BLE Long Range advertising.
      */
     private fun startLiveUploadLoop() {
         liveUploadJob = scope.launch {
             while (isActive) {
-                pushLiveStateNow(force = false)
-                delay(Keys.MOVING_UPLOAD_SECONDS * 1000L)
+                pushLiveStateNow(force = stolenModeActive)
+                val intervalMs = if (stolenModeActive) 1_000L else Keys.MOVING_UPLOAD_SECONDS * 1000L
+                delay(intervalMs)
             }
         }
     }
@@ -664,20 +737,21 @@ class CarTrackingService : Service() {
     private suspend fun pushLiveStateNow(force: Boolean) {
         val now = System.currentTimeMillis()
         val cur = latest
-        // Keep BLE beacon refreshed even when parked
-        if (now - lastBleAt >= 5_000L || btState != "يبث" || ble?.isAdvertising != true) {
+        // Keep BLE beacon refreshed even when parked (max rate in Stolen Mode)
+        val bleRefreshMs = if (stolenModeActive) 2_000L else 5_000L
+        if (now - lastBleAt >= bleRefreshMs || !btState.startsWith("يبث") || ble?.isAdvertising != true) {
             lastBleAt = now
             btState = ble?.broadcast(
                 key = ownBeaconKey(),
                 lat = cur?.lat ?: 0.0,
                 lng = cur?.lng ?: 0.0,
                 speedKmh = cur?.spd ?: 0,
-                highRate = (ignitionState == "on" || (cur?.spd ?: 0) >= 3)
+                highRate = (stolenModeActive || ignitionState == "on" || (cur?.spd ?: 0) >= 3)
             ) ?: "—"
         }
         if (cur == null) return
 
-        val due = force || !latestSent || (now - lastSentAt >= Keys.PARKED_HEARTBEAT_SECONDS * 1000L)
+        val due = force || stolenModeActive || !latestSent || (now - lastSentAt >= Keys.PARKED_HEARTBEAT_SECONDS * 1000L)
         if (!due) return
 
         val uid = currentUidOrNull()

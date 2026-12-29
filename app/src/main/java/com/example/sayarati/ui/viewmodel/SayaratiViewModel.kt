@@ -46,6 +46,7 @@ import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.data.SmartIdentify
 import com.example.sayarati.data.SpeedLookup
 import com.example.sayarati.data.TowersRepo
+import com.example.sayarati.data.TraccarTrackerClient
 import com.example.sayarati.data.TrafficRoutingEngine
 import com.example.sayarati.model.ActiveHazardWarning
 import com.example.sayarati.model.AppMode
@@ -166,7 +167,7 @@ data class PhoneUiState(
     val carName: String = "سيارتي",
     val car: Pt? = null,
     val up: Long = 0L,
-    val source: String = "net", // "net", "bt", "both", "mesh"
+    val source: String = "net", // "net", "bt", "both", "mesh", "obd"
     val lastNetAt: Long = 0L,
     val lastBtAt: Long = 0L,
     val lastMeshAt: Long = 0L,
@@ -178,14 +179,37 @@ data class PhoneUiState(
     val alarm: Boolean = false,
     val alarmReason: String = "", // "ignition" | "movement"
     val btScanning: Boolean = false,
-    val btAutoListening: Boolean = false
+    val btAutoListening: Boolean = false,
+    val stolenMode: Boolean = false,
+    val stolenActivatedAt: Long = 0L,
+    val obdBatteryPct: Int? = null,
+    val obdBatteryVolts: Double? = null,
+    val obdPowerVolts: Double? = null,
+    val obdLastAt: Long = 0L,
+    val obdDeviceName: String = "",
+    val obdOnlineStatus: String = ""
 ) {
+    val sourceBadgeArabic: String
+        get() = when (source) {
+            "obd" -> "قطعة OBD-II"
+            "mesh" -> "شبكة سيارتي"
+            "both" -> "شاشة السيارة + بلوتوث"
+            "bt" -> "بلوتوث مباشر"
+            else -> "شاشة السيارة"
+        }
+
     val channelBadge: String
         get() = when (source) {
-            "both" -> "☁️ نت + 📶 بلوتوث"
+            "obd" -> {
+                val batt = obdBatteryPct?.let { " • $it%" }
+                    ?: obdPowerVolts?.takeIf { it > 0.5 }?.let { String.format(Locale.US, " • %.1fV", it) }
+                    ?: ""
+                "🔌 قطعة OBD-II$batt"
+            }
+            "both" -> "🚗 شاشة السيارة + 📶 بلوتوث"
             "bt" -> if (btRssi != null) "📶 بلوتوث (${btRssi}dB)" else "📶 بلوتوث مباشر"
             "mesh" -> "🌐 شبكة سيارتي"
-            else -> "☁️ مباشر (كل ثانية)"
+            else -> "🚗 شاشة السيارة"
         }
 }
 
@@ -795,6 +819,16 @@ class SayaratiViewModel(
                             emitToast("🛡️ تم إطفاء السيارة وحفظ موقفها وتفعيل الحارس تلقائياً")
                         }
 
+                        // Avoid cross-device clock skew while accurately detecting >60s head-unit staleness for OBD-II fallback
+                        val isNewFirestoreFix = doc.recordedAt != lastFirestoreCarRecordedAt && doc.recordedAt > 0L
+                        val docFreshEnough = up > 0L && (now - up) <= 60_000L
+                        val nextLastNetAt = when {
+                            isNewFirestoreFix -> now
+                            docFreshEnough -> maxOf(cur.lastNetAt, up)
+                            else -> if (cur.lastNetAt > 0L) cur.lastNetAt else up
+                        }
+                        lastFirestoreCarRecordedAt = doc.recordedAt
+
                         _phone.value = cur.copy(
                             paired = true,
                             carId = cur.carId.ifBlank { doc.id.ifEmpty { "primary" } },
@@ -803,16 +837,16 @@ class SayaratiViewModel(
                             engineStartedAt = doc.engineStartedAt,
                             parkedAt = doc.parkedAt,
                             guard = AppPrefs.guardAnchor ?: cur.guard,
-                            lastNetAt = now
+                            lastNetAt = nextLastNetAt,
+                            stolenMode = doc.stolenMode,
+                            stolenActivatedAt = doc.stolenActivatedAt
                         )
                         val btRecent = (now - cur.lastBtAt) < 12_000L
                         val nextSrc = if (btRecent) "both" else "net"
-                        // Avoid cross-device clock skew: accept any fresh Firestore timestamp change rather than comparing car clock vs phone clock
-                        val isNewFirestoreFix = doc.recordedAt != lastFirestoreCarRecordedAt
-                        lastFirestoreCarRecordedAt = doc.recordedAt
-                        if (cur.car == null || isNewFirestoreFix || !btRecent) {
+                        val hasValidCoords = doc.lat != 0.0 || doc.lng != 0.0
+                        if (hasValidCoords && (cur.car == null || isNewFirestoreFix || (!btRecent && docFreshEnough))) {
                             updatePhoneCar(p, now, nextSrc, doc.ignition, doc.engineStartedAt, doc.motionAlertAt)
-                        } else {
+                        } else if (docFreshEnough) {
                             _phone.value = _phone.value.copy(source = nextSrc)
                         }
                     }
@@ -1653,6 +1687,14 @@ class SayaratiViewModel(
                     }
                 }
                 if (tick % 3 == 0) flushMeshQueue()
+                // Automatic hidden OBD-II / Traccar backup tracker fallback when car head-unit is off or >60s stale
+                if (AppPrefs.traccarConfig.value.isConfigured) {
+                    val curForObd = _phone.value
+                    val shouldPollObd = curForObd.stolenMode || tick % 2 == 0
+                    if (shouldPollObd) {
+                        pollObdTrackerIfNeeded(force = false)
+                    }
+                }
                 tick++
                 // Update source badge and proximity radar if BLE faded out while internet is still recent
                 val cur = _phone.value
@@ -1664,7 +1706,110 @@ class SayaratiViewModel(
                 if (radar.active && radar.lastSeenAt > 0L && now - radar.lastSeenAt > 18_000L) {
                     _tagRadar.value = radar.copy(active = false)
                 }
-                delay(8_000L)
+                delay(if (cur.stolenMode) 4_000L else 8_000L)
+            }
+        }
+    }
+
+    /**
+     * Fetches the external OBD-II / Traccar tracker position when the car head-unit screen is powered off
+     * or has not sent a live update for more than 60 seconds, seamlessly updating the same map marker with an OBD-II badge.
+     */
+    suspend fun pollObdTrackerIfNeeded(force: Boolean = false): Boolean {
+        val cfg = AppPrefs.traccarConfig.value
+        if (!cfg.isConfigured) return false
+        val now = System.currentTimeMillis()
+        val cur = _phone.value
+        val screenOfflineOrStale = cur.car == null ||
+            cur.ignition == "off" ||
+            cur.lastNetAt == 0L ||
+            (now - cur.lastNetAt) > 60_000L
+        if (!force && !screenOfflineOrStale) return false
+
+        val res = TraccarTrackerClient.fetchLatest(cfg)
+        val fix = res.getOrNull() ?: return false
+        val wasObd = cur.source == "obd"
+        val obdPt = Pt(
+            lat = fix.lat,
+            lng = fix.lng,
+            t = fix.fixTimeMs,
+            spd = fix.speedKmh,
+            acc = fix.accuracyM,
+            hdg = fix.courseDeg
+        )
+        withContext(Dispatchers.Main) {
+            val latestCur = _phone.value
+            val stillStale = latestCur.car == null ||
+                latestCur.ignition == "off" ||
+                latestCur.lastNetAt == 0L ||
+                (System.currentTimeMillis() - latestCur.lastNetAt) > 60_000L
+            _phone.value = latestCur.copy(
+                paired = true,
+                obdBatteryPct = fix.batteryLevelPct,
+                obdBatteryVolts = fix.batteryVolts,
+                obdPowerVolts = fix.powerVolts,
+                obdLastAt = System.currentTimeMillis(),
+                obdDeviceName = fix.deviceName,
+                obdOnlineStatus = fix.onlineStatus,
+                ignition = if (stillStale && fix.ignition != "unknown") fix.ignition else latestCur.ignition
+            )
+            if (stillStale || force) {
+                updatePhoneCar(
+                    p = obdPt,
+                    up = fix.fixTimeMs,
+                    src = "obd",
+                    ignition = if (fix.ignition != "unknown") fix.ignition else latestCur.ignition
+                )
+                if (!wasObd) {
+                    val battHint = fix.batterySummary.takeIf { it.isNotBlank() }?.let { " • البطارية $it" }.orEmpty()
+                    emitToast("🔌 تم التبديل تلقائياً لقطعة OBD-II المخفية$battHint")
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Activates or deactivates Emergency Stolen Mode (`stolenMode = true/false`) in Firestore.
+     * On the car head-unit, CarTrackingService immediately switches to 1-second max-rate uploads,
+     * high-rate Long-Range BLE advertising, and PIN-locked Settings/Shutdown protection.
+     */
+    fun setStolenMode(enabled: Boolean) {
+        if (activeUid.isBlank()) {
+            emitToast("⚠️ سجّل الدخول بحساب Google أولاً لتفعيل وضع السرقة السحابي")
+            return
+        }
+        viewModelScope.launch {
+            val cur = _phone.value
+            val fallbackPos = cur.car ?: CarTrackingService.status.value.pos
+            val res = fsRepo.setStolenMode(
+                enabled = enabled,
+                fallbackCarName = cur.carName.ifBlank { AppPrefs.carName },
+                fallbackLat = fallbackPos?.lat ?: 0.0,
+                fallbackLng = fallbackPos?.lng ?: 0.0
+            )
+            res.onSuccess {
+                val now = System.currentTimeMillis()
+                _phone.value = _phone.value.copy(
+                    stolenMode = enabled,
+                    stolenActivatedAt = if (enabled) now else 0L
+                )
+                if (enabled) {
+                    AppPrefs.setCarStolenModeActive(true)
+                    // Also arm background Guard if car position is known & boost BLE + OBD tracking
+                    if (!AppPrefs.guardEnabled.value && cur.car != null) {
+                        AppPrefs.armGuard(cur.car.lat, cur.car.lng, now)
+                        PhoneGuardService.start(getApplication())
+                    }
+                    boostBleForCarSearch()
+                    viewModelScope.launch { pollObdTrackerIfNeeded(force = true) }
+                    emitToast("🚨 تم تفعيل وضع السرقة! الشاشة الآن تبث كل ثانية + BLE مدى طويل + قفل الإعدادات")
+                } else {
+                    AppPrefs.setCarStolenModeActive(false)
+                    emitToast("✅ تم إلغاء وضع السرقة والعودة للوضع الطبيعي")
+                }
+            }.onFailure { err ->
+                emitToast("⚠️ تعذّر تحديث وضع السرقة: ${err.message?.take(60) ?: "تحقق من الإنترنت"}")
             }
         }
     }
@@ -2330,6 +2475,8 @@ class SayaratiViewModel(
         val fresh = System.currentTimeMillis() - st.up < 3 * 60 * 1000L
         val moving = fresh && car.spd > 3
         val color = when {
+            st.stolenMode -> "#EF4444"
+            st.source == "obd" -> "#06B6D4"
             st.source == "mesh" -> "#8B5CF6"
             st.source == "bt" || st.source == "both" -> "#3B82F6"
             moving -> "#22C55E"
@@ -2337,7 +2484,18 @@ class SayaratiViewModel(
             else -> "#64748B"
         }
         val namePart = st.carName.ifBlank { "سيارتي" }
-        val badgeText = if (moving) "$namePart • ${car.spd} كم/س" else namePart
+        val srcTag = when (st.source) {
+            "obd" -> "OBD-II"
+            "mesh" -> "شبكة سيارتي"
+            else -> ""
+        }
+        val prefix = if (st.stolenMode) "🚨 " else ""
+        val badgeText = buildString {
+            append(prefix)
+            append(namePart)
+            if (srcTag.isNotBlank()) append(" • $srcTag")
+            if (moving) append(" • ${car.spd} كم/س")
+        }
         mapController.updateCar(car.lat, car.lng, color, hdg = car.hdg, moving = moving, label = badgeText)
     }
 
@@ -2451,25 +2609,29 @@ class SayaratiViewModel(
                 " (${BleBeaconHelper.rssiQualityArabic(btRssiVal)})"
             } else ""
             val srcAr = when (st.source) {
-                "both" -> "نت + بلوتوث$btQual"
+                "obd" -> "قطعة OBD-II"
+                "both" -> "شاشة السيارة + بلوتوث$btQual"
                 "bt" -> if (_tagRadar.value.isExternalTag && _tagRadar.value.active) {
                     "قطعة التتبع$btQual"
                 } else {
                     "بلوتوث مباشر$btQual"
                 }
                 "mesh" -> "شبكة سيارتي"
-                else -> "نت مباشر"
+                else -> "شاشة السيارة"
             }
             emitToast("🚗 ${st.carName.ifBlank { "سيارتك" }} $distLabel • $srcAr".trim())
         }
 
-        // Pull immediate live server update + RTDB fallback in parallel
+        // Pull immediate live server update + OBD-II fallback + RTDB fallback in parallel
         viewModelScope.launch {
+            var gotFreshScreen = false
             if (activeUid.isNotBlank()) {
                 val res = withTimeoutOrNull(4_500L) { fsRepo.fetchCarStateOnce(serverFirst = true) }
                 val doc = res?.getOrNull()
                 if (doc != null && (doc.lat != 0.0 || doc.lng != 0.0)) {
                     val now = System.currentTimeMillis()
+                    val up = doc.updatedAt?.toDate()?.time ?: doc.recordedAt
+                    val isFresh = up > 0L && (now - up) <= 60_000L
                     val p = Pt(doc.lat, doc.lng, doc.recordedAt, spd = doc.spd.toInt(), acc = doc.acc.toInt(), hdg = doc.hdg.toInt())
                     lastFirestoreCarRecordedAt = doc.recordedAt
                     val cur = _phone.value
@@ -2478,13 +2640,25 @@ class SayaratiViewModel(
                         paired = true,
                         carName = doc.carName.ifBlank { cur.carName },
                         ignition = doc.ignition,
-                        lastNetAt = now
+                        lastNetAt = if (isFresh) now else up,
+                        stolenMode = doc.stolenMode,
+                        stolenActivatedAt = doc.stolenActivatedAt
                     )
-                    updatePhoneCar(p, now, if (btRecent) "both" else "net", doc.ignition, doc.engineStartedAt, doc.motionAlertAt)
-                    mapController.goTo(p.lat, p.lng, 17.2)
-                    if (existing == null) {
-                        emitToast("🚗 تم تحديد موقع ${doc.carName.ifBlank { "سيارتك" }} مباشرة ✅")
+                    if (isFresh || !AppPrefs.traccarConfig.value.isConfigured) {
+                        gotFreshScreen = isFresh
+                        updatePhoneCar(p, now, if (btRecent) "both" else "net", doc.ignition, doc.engineStartedAt, doc.motionAlertAt)
+                        mapController.goTo(p.lat, p.lng, 17.2)
+                        if (existing == null) {
+                            emitToast("🚗 تم تحديد موقع ${doc.carName.ifBlank { "سيارتك" }} (شاشة السيارة) ✅")
+                        }
+                        if (isFresh) return@launch
                     }
+                }
+            }
+            if (!gotFreshScreen && AppPrefs.traccarConfig.value.isConfigured) {
+                val obdOk = pollObdTrackerIfNeeded(force = true)
+                if (obdOk) {
+                    _phone.value.car?.let { mapController.goTo(it.lat, it.lng, 17.2) }
                     return@launch
                 }
             }

@@ -37,8 +37,11 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -98,6 +102,7 @@ fun MeshSecuritySheetContent(
     val meshHelped by AppPrefs.meshHelpedCount.collectAsState()
     val savedPhone by AppPrefs.emergencyPhone.collectAsState()
     val pairedTag by AppPrefs.pairedBleTag.collectAsState()
+    val traccarCfg by AppPrefs.traccarConfig.collectAsState()
     val phoneState by vm.phone.collectAsState()
     val carStatus by CarTrackingService.status.collectAsState()
     val discoveredTags by vm.discoveredBleTags.collectAsState()
@@ -105,6 +110,8 @@ fun MeshSecuritySheetContent(
     val tagRadar by vm.tagRadar.collectAsState()
 
     val longRangeSupported = remember { vm.isLongRangeBleSupported() }
+    val stolenActive = if (isPhone) phoneState.stolenMode else carStatus.stolenMode
+    var showStolenConfirm by remember { mutableStateOf(false) }
     var phoneInput by remember(savedPhone) { mutableStateOf(savedPhone) }
     var showTagScanner by remember { mutableStateOf(false) }
     var pendingStartTagScan by remember { mutableStateOf(false) }
@@ -171,6 +178,142 @@ fun MeshSecuritySheetContent(
             fontSize = 20.sp,
             fontWeight = FontWeight.Black
         )
+
+        // 0. Emergency Anti-Theft Stolen Mode Card
+        Surface(
+            color = if (stolenActive) SayRed.copy(alpha = 0.22f) else SayRed.copy(alpha = 0.09f),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(if (stolenActive) 1.5.dp else 1.dp, SayRed.copy(alpha = if (stolenActive) 0.85f else 0.4f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Warning,
+                        contentDescription = "وضع السرقة الطارئ",
+                        tint = if (stolenActive) Color(0xFFFCA5A5) else SayRed,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "وضع الطوارئ: السيارة مسروقة",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            if (stolenActive) "نشط الآن — تتبع كل ثانية + BLE مدى طويل + قفل الشاشة"
+                            else "يرفع التتبع لأقصى سرعة ويقفل إعدادات شاشة السيارة بـ PIN",
+                            color = if (stolenActive) Color(0xFFFECACA) else SayTextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    Surface(
+                        color = (if (stolenActive) SayRed else Color.White).copy(alpha = if (stolenActive) 0.35f else 0.10f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            if (stolenActive) "طوارئ نشطة" else "جاهز",
+                            color = if (stolenActive) Color.White else SayTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                if (isPhone) {
+                    Button(
+                        onClick = { showStolenConfirm = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (stolenActive) Color(0xFF1E293B) else SayRed,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("toggle_stolen_mode_btn")
+                    ) {
+                        Icon(Icons.Filled.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (stolenActive) "إلغاء وضع السرقة والعودة للوضع الطبيعي" else "تفعيل وضع السرقة الآن",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                } else if (stolenActive) {
+                    Text(
+                        "🔒 الشاشة في وضع الحماية الطارئ: البث السحابي كل ثانية وبلوتوث المدى الطويل يعملان بأقصى طاقة، ولا يمكن إيقاف التتبع إلا برمز PIN المالك أو من جوال المالك.",
+                        color = Color(0xFFFECACA),
+                        fontSize = 11.5.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+        }
+
+        if (showStolenConfirm) {
+            AlertDialog(
+                onDismissRequest = { showStolenConfirm = false },
+                containerColor = Color(0xFF111827),
+                titleContentColor = Color.White,
+                textContentColor = SayTextSecondary,
+                title = {
+                    Text(
+                        if (stolenActive) "إلغاء وضع السرقة؟" else "تفعيل وضع «السيارة مسروقة»؟",
+                        fontWeight = FontWeight.Black
+                    )
+                },
+                text = {
+                    Text(
+                        if (stolenActive) {
+                            "سيعود تطبيق شاشة السيارة لوضع التتبع الطبيعي ويُفك قفل الطوارئ عن الإعدادات."
+                        } else {
+                            "سيتم إرسال أمر فوري لشاشة سيارتك لرفع الموقع كل ثانية بأقصى سرعة، وتشغيل بث BLE طويل المدى بأعلى معدل، وقفل الإعدادات وإيقاف التتبع برمز PIN المالك، وتفعيل التبديل التلقائي لقطعة OBD-II."
+                        },
+                        lineHeight = 20.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showStolenConfirm = false
+                            vm.setStolenMode(!stolenActive)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (stolenActive) SayGreen else SayRed
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_stolen_mode_btn")
+                    ) {
+                        Text(
+                            if (stolenActive) "نعم، إلغاء" else "نعم، تفعيل الطوارئ",
+                            color = Color.White,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showStolenConfirm = false },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("تراجع", color = SayTextSecondary, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
 
         // 1. Free Community Find-My Mesh Hero Card (Dual-PHY + Encrypted S2)
         Surface(
@@ -396,6 +539,7 @@ fun MeshSecuritySheetContent(
                     fontWeight = FontWeight.ExtraBold
                 )
                 val netActive = if (isPhone) phoneState.source == "net" || phoneState.source == "both" else carStatus.netOk
+                val obdActive = isPhone && phoneState.source == "obd"
                 val btActive = if (isPhone) {
                     phoneState.source == "bt" || phoneState.source == "both" || tagRadar.active
                 } else {
@@ -406,13 +550,25 @@ fun MeshSecuritySheetContent(
                 ChannelStepRow(
                     step = "1",
                     icon = Icons.Filled.CloudDone,
-                    title = "الإنترنت المباشر",
+                    title = "شاشة السيارة (إنترنت مباشر)",
                     subtitle = "تحديث حي ومستمر مع مزامنة الرحلات وكشتاتك",
                     color = SayGreen,
                     active = netActive
                 )
                 ChannelStepRow(
                     step = "2",
+                    icon = Icons.Filled.Router,
+                    title = if (traccarCfg.isConfigured) "قطعة OBD-II المخفية (Traccar)" else "قطعة OBD-II المخفية (اختياري)",
+                    subtitle = when {
+                        obdActive -> "نشطة الآن على الخريطة بدلاً من الشاشة${phoneState.obdBatteryPct?.let { " • البطارية $it%" }.orEmpty()}"
+                        traccarCfg.isConfigured -> "مجهّزة — تتولى التتبع تلقائياً إذا انقطعت الشاشة أكثر من 60 ثانية"
+                        else -> "يمكنك ربطها من الإعدادات للتتبع الاحتياطي عند إطفاء الشاشة"
+                    },
+                    color = Color(0xFF06B6D4),
+                    active = obdActive || traccarCfg.isConfigured
+                )
+                ChannelStepRow(
+                    step = "3",
                     icon = Icons.Filled.Bluetooth,
                     title = if (pairedTag != null) "بلوتوث مباشر + قطعة ${pairedTag!!.name}" else "بلوتوث مباشر (بدون نت)",
                     subtitle = if (pairedTag != null) {
@@ -424,7 +580,7 @@ fun MeshSecuritySheetContent(
                     active = btActive
                 )
                 ChannelStepRow(
-                    step = "3",
+                    step = "4",
                     icon = Icons.Filled.Hub,
                     title = "شبكة مستخدمي سيارتي (بدون نت)",
                     subtitle = "أقرب مستخدم سيارتي يمر بالسيارة يرسل لك موقعها فوراً",
@@ -432,7 +588,7 @@ fun MeshSecuritySheetContent(
                     active = meshActive
                 )
                 ChannelStepRow(
-                    step = "4",
+                    step = "5",
                     icon = Icons.Filled.Sms,
                     title = "رسالة طوارئ SMS (بدون نت)",
                     subtitle = "إرسال فوري للإحداثيات ورابط الخريطة عبر شبكة الجوال",

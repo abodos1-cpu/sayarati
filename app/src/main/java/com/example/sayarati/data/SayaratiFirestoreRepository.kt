@@ -84,6 +84,8 @@ data class CarStateDoc(
     val engineStartedAt: Long = 0L,
     val parkedAt: Long = 0L,
     val motionAlertAt: Long = 0L,
+    val stolenMode: Boolean = false,
+    val stolenActivatedAt: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -421,6 +423,61 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setStolenMode(
+        enabled: Boolean,
+        carId: String = "primary",
+        fallbackCarName: String = "سيارتي",
+        fallbackLat: Double = 0.0,
+        fallbackLng: Double = 0.0
+    ): Result<Unit> {
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/cars/$carId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeId(carId)
+            val now = System.currentTimeMillis()
+            val ref = db.collection("users").document(uid).collection("cars").document(safeId)
+            docPath = ref.path
+            val activatedAt = if (enabled) now else 0L
+            val updateFields = mapOf<String, Any>(
+                "stolenMode" to enabled,
+                "stolenActivatedAt" to activatedAt,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val exists = runCatching { ref.get().await().exists() }.getOrDefault(false)
+            if (exists) {
+                ref.update(updateFields).await()
+            } else {
+                val safeName = fallbackCarName.trim().ifEmpty { "سيارتي" }.take(60)
+                val createFields = mapOf<String, Any>(
+                    "userId" to uid,
+                    "carName" to safeName,
+                    "lat" to fallbackLat.coerceIn(-90.0, 90.0),
+                    "lng" to fallbackLng.coerceIn(-180.0, 180.0),
+                    "spd" to 0L,
+                    "acc" to 0L,
+                    "hdg" to -1L,
+                    "recordedAt" to now,
+                    "ignition" to "unknown",
+                    "engineStartedAt" to 0L,
+                    "parkedAt" to 0L,
+                    "motionAlertAt" to 0L,
+                    "stolenMode" to enabled,
+                    "stolenActivatedAt" to activatedAt,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ref.set(createFields).await()
+            }
+            carDocKnownExists.add("$uid/$safeId")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }

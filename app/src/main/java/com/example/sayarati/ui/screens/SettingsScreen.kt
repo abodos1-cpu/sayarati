@@ -52,20 +52,31 @@ import androidx.compose.ui.unit.sp
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.DirectGeminiRestClient
 import com.example.sayarati.data.Keys
 import com.example.sayarati.data.MapStyleEngine
+import com.example.sayarati.data.TraccarTrackerClient
 import com.example.sayarati.model.AppMode
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBg
+import com.example.sayarati.ui.theme.SayBlue
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayMuted
 import com.example.sayarati.ui.theme.SayRed
@@ -87,6 +98,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val currentMode by AppPrefs.mode.collectAsState()
+    val savedTraccar by AppPrefs.traccarConfig.collectAsState()
+    val hasSecurityPin by AppPrefs.hasSecurityPin.collectAsState()
     val userEmail = remember { runCatching { FirebaseAuth.getInstance().currentUser?.email }.getOrNull() }
     var gemini by remember { mutableStateOf(Keys.raw("gemini")) }
     var geminiTesting by remember { mutableStateOf(false) }
@@ -97,6 +110,29 @@ fun SettingsScreen(
     var sentinel by remember { mutableStateOf(Keys.raw("sentinel")) }
     var googleRoutes by remember { mutableStateOf(Keys.raw("google_routes")) }
     var tomTom by remember { mutableStateOf(Keys.raw("tomtom")) }
+
+    // Hidden OBD-II / Traccar backup tracker fields
+    var traccarEnabled by remember(savedTraccar) { mutableStateOf(savedTraccar.enabled) }
+    var traccarUrl by remember(savedTraccar) { mutableStateOf(savedTraccar.serverUrl) }
+    var traccarDeviceId by remember(savedTraccar) { mutableStateOf(savedTraccar.deviceId) }
+    var traccarToken by remember(savedTraccar) { mutableStateOf(savedTraccar.token) }
+    var traccarEmail by remember(savedTraccar) { mutableStateOf(savedTraccar.email) }
+    var traccarPassword by remember(savedTraccar) { mutableStateOf(savedTraccar.password) }
+    var traccarTesting by remember { mutableStateOf(false) }
+    var traccarTestStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    // Anti-Theft Car Screen PIN Lock
+    var pinInput by remember { mutableStateOf("") }
+    var pinStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    fun buildCurrentTraccarConfig() = AppPrefs.TraccarConfig(
+        enabled = traccarEnabled,
+        serverUrl = traccarUrl.trim(),
+        token = traccarToken.trim(),
+        email = traccarEmail.trim(),
+        password = traccarPassword,
+        deviceId = traccarDeviceId.trim()
+    )
 
     Scaffold(
         containerColor = SayBg,
@@ -182,6 +218,250 @@ fun SettingsScreen(
                     Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = Color(0xFFF87171))
                     Spacer(Modifier.width(8.dp))
                     Text("تسجيل الخروج من حساب Google", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
+
+                // Anti-Theft PIN Lock for Car Head-Unit Screen during Stolen Mode
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = SayRed.copy(alpha = 0.10f),
+                    border = BorderStroke(1.2.dp, SayRed.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, tint = Color(0xFFF87171), modifier = Modifier.size(20.dp))
+                            Text(
+                                "رمز PIN لقفل الشاشة في وضع السرقة",
+                                color = Color.White,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Black,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                color = (if (hasSecurityPin) SayGreen else SayMuted).copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    if (hasSecurityPin) "مفعّل" else "غير محدد",
+                                    color = if (hasSecurityPin) SayGreen else SayTextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            "عند تفعيل «وضع السرقة» من جوالك، يُقفل الدخول إلى الإعدادات وتبديل الوضع وإيقاف التتبع في شاشة السيارة بهذا الرمز (4 إلى 8 أرقام).",
+                            color = SayTextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        )
+                        KeyField(
+                            label = if (hasSecurityPin) "تغيير رمز PIN (4–8 أرقام)" else "تعيين رمز PIN للمالك (4–8 أرقام)",
+                            hint = "مثال: 4829",
+                            helper = "يُحفظ كقيمة مشفّرة (SHA-256) محلياً ولا يُعرض كنص صريح",
+                            value = pinInput,
+                            onValueChange = { raw ->
+                                pinInput = raw.filter { it.isDigit() }.take(8)
+                                pinStatus = null
+                            },
+                            tag = "security_pin_input",
+                            isSecret = true,
+                            keyboardType = KeyboardType.NumberPassword
+                        )
+                        pinStatus?.let { (ok, msg) ->
+                            Text(
+                                text = msg,
+                                color = if (ok) SayGreen else Color(0xFFFCA5A5),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (AppPrefs.setSecurityPin(pinInput)) {
+                                        pinInput = ""
+                                        pinStatus = Pair(true, "✅ تم حفظ رمز قفل الشاشة ضد السرقة بنجاح")
+                                    } else {
+                                        pinStatus = Pair(false, "⚠️ أدخل من 4 إلى 8 أرقام فقط")
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SayRed),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("save_security_pin_btn")
+                            ) {
+                                Icon(Icons.Filled.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (hasSecurityPin) "تحديث رمز PIN" else "حفظ رمز PIN", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                            }
+                            if (hasSecurityPin) {
+                                OutlinedButton(
+                                    onClick = {
+                                        AppPrefs.clearSecurityPin()
+                                        pinInput = ""
+                                        pinStatus = Pair(true, "تم إزالة رمز القفل")
+                                    },
+                                    border = BorderStroke(1.dp, SayRed.copy(alpha = 0.6f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("clear_security_pin_btn")
+                                ) {
+                                    Text("إزالة", color = Color(0xFFF87171), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Optional Hidden External OBD-II / Traccar Backup Tracker Section
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF06B6D4).copy(alpha = 0.11f),
+                    border = BorderStroke(1.2.dp, Color(0xFF06B6D4).copy(alpha = 0.48f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.Router, contentDescription = null, tint = Color(0xFF22D3EE), modifier = Modifier.size(21.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "قطعة التتبع المخفية (OBD-II / Traccar)",
+                                    color = Color.White,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Text(
+                                    "تتبع احتياطي اختياري يظهر تلقائياً عند إطفاء الشاشة > 60 ثانية",
+                                    color = SayTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = traccarEnabled,
+                                onCheckedChange = { enabled ->
+                                    traccarEnabled = enabled
+                                    traccarTestStatus = null
+                                    AppPrefs.updateTraccarConfig(buildCurrentTraccarConfig().copy(enabled = enabled))
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Color(0xFF06B6D4)
+                                ),
+                                modifier = Modifier.testTag("traccar_enabled_switch")
+                            )
+                        }
+
+                        if (traccarEnabled) {
+                            KeyField(
+                                label = "رابط خادم Traccar (Server URL)",
+                                hint = "https://tracker.example.com",
+                                helper = "رابط الخادم المستضيف لقطعة الـ OBD-II (يدعم /api/positions و /api/devices)",
+                                value = traccarUrl,
+                                onValueChange = { traccarUrl = it; traccarTestStatus = null },
+                                tag = "traccar_url_input",
+                                keyboardType = KeyboardType.Uri
+                            )
+                            KeyField(
+                                label = "معرّف الجهاز (deviceId أو IMEI)",
+                                hint = "12 أو 358912345678901",
+                                helper = "أدخل الرقم التعريفي للجهاز في Traccar أو رقم IMEI للقطعة",
+                                value = traccarDeviceId,
+                                onValueChange = { traccarDeviceId = it; traccarTestStatus = null },
+                                tag = "traccar_device_id_input"
+                            )
+                            KeyField(
+                                label = "التوكن (API Token — مفضّل)",
+                                hint = "RzBFAiEA...",
+                                helper = "اترك البريد وكلمة المرور فارغين إذا استخدمت التوكن",
+                                value = traccarToken,
+                                onValueChange = { traccarToken = it; traccarTestStatus = null },
+                                tag = "traccar_token_input",
+                                isSecret = true
+                            )
+                            KeyField(
+                                label = "أو البريد الإلكتروني (اختياري بدل التوكن)",
+                                hint = "owner@example.com",
+                                helper = "يُستخدم مع كلمة المرور إذا لم يكن لديك توكن",
+                                value = traccarEmail,
+                                onValueChange = { traccarEmail = it; traccarTestStatus = null },
+                                tag = "traccar_email_input",
+                                keyboardType = KeyboardType.Email
+                            )
+                            KeyField(
+                                label = "كلمة المرور (مع البريد فقط)",
+                                hint = "••••••••",
+                                helper = "تُحفظ محلياً على جهازك فقط للاتصال بـ Traccar",
+                                value = traccarPassword,
+                                onValueChange = { traccarPassword = it; traccarTestStatus = null },
+                                tag = "traccar_password_input",
+                                isSecret = true,
+                                keyboardType = KeyboardType.Password
+                            )
+                            traccarTestStatus?.let { (ok, msg) ->
+                                Text(
+                                    text = msg,
+                                    color = if (ok) SayGreen else Color(0xFFFCA5A5),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    if (traccarTesting) return@Button
+                                    val cfg = buildCurrentTraccarConfig().copy(enabled = true)
+                                    traccarTesting = true
+                                    traccarTestStatus = null
+                                    scope.launch {
+                                        val res = TraccarTrackerClient.testConnection(cfg)
+                                        traccarTesting = false
+                                        res.onSuccess { fix ->
+                                            AppPrefs.updateTraccarConfig(cfg)
+                                            val batt = fix.batterySummary.takeIf { it.isNotBlank() }?.let { " • البطارية $it" }.orEmpty()
+                                            traccarTestStatus = Pair(true, "✅ متصل بـ ${fix.deviceName} (${fix.speedKmh} كم/س$batt)")
+                                        }.onFailure { err ->
+                                            traccarTestStatus = Pair(false, "⚠️ ${err.message?.take(90) ?: "تعذّر الاتصال بخادم Traccar"}")
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("traccar_test_save_btn")
+                            ) {
+                                if (traccarTesting) {
+                                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                } else {
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("اختبار اتصال OBD-II وحفظ الإعدادات", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(vertical = 4.dp))
@@ -364,6 +644,10 @@ fun SettingsScreen(
                         Keys.set("opencellid", openCellId)
                         Keys.set("maptiler", mapTiler)
                         Keys.set("sentinel", sentinel)
+                        AppPrefs.updateTraccarConfig(buildCurrentTraccarConfig())
+                        if (pinInput.length in 4..8) {
+                            AppPrefs.setSecurityPin(pinInput)
+                        }
                         MapStyleEngine.reload()
                         onSaved()
                     },
@@ -390,7 +674,9 @@ private fun KeyField(
     helper: String,
     value: String,
     onValueChange: (String) -> Unit,
-    tag: String
+    tag: String,
+    isSecret: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
@@ -399,6 +685,8 @@ private fun KeyField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
+                visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
                 placeholder = { Text(hint, color = SayMuted, fontSize = 13.sp) },
                 trailingIcon = if (value.isNotEmpty()) {
                     {

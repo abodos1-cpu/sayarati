@@ -17,6 +17,8 @@
         "engineStartedAt": { "type": "integer", "description": "Client epoch ms when vehicle ignition/power turned on" },
         "parkedAt": { "type": "integer", "description": "Client epoch ms when vehicle power turned off or parked" },
         "motionAlertAt": { "type": "integer", "description": "Client epoch ms when motion detected after parking" },
+        "stolenMode": { "type": "boolean", "description": "Emergency anti-theft Stolen Mode flag activated from owner phone" },
+        "stolenActivatedAt": { "type": "integer", "description": "Client epoch ms when Stolen Mode was activated" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())" }
       },

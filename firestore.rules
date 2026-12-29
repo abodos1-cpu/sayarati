@@ -38,6 +38,8 @@ service cloud.firestore {
         (!('engineStartedAt' in data) || (data.engineStartedAt is int && data.engineStartedAt >= 0)) &&
         (!('parkedAt' in data) || (data.parkedAt is int && data.parkedAt >= 0)) &&
         (!('motionAlertAt' in data) || (data.motionAlertAt is int && data.motionAlertAt >= 0)) &&
+        (!('stolenMode' in data) || data.stolenMode is bool) &&
+        (!('stolenActivatedAt' in data) || (data.stolenActivatedAt is int && data.stolenActivatedAt >= 0)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -95,13 +97,13 @@ service cloud.firestore {
       allow list: if isOwner(userId);
       allow create: if isOwner(userId) && isValidId(carId) &&
         incoming().keys().hasAll(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'ignition', 'engineStartedAt', 'parkedAt', 'motionAlertAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'ignition', 'engineStartedAt', 'parkedAt', 'motionAlertAt', 'stolenMode', 'stolenActivatedAt', 'createdAt', 'updatedAt']) &&
         isValidCarState(incoming(), userId);
       allow update: if isValidCarState(incoming(), userId) &&
         isOwner(userId) && isValidId(carId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'ignition', 'engineStartedAt', 'parkedAt', 'motionAlertAt', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'ignition', 'engineStartedAt', 'parkedAt', 'motionAlertAt', 'stolenMode', 'stolenActivatedAt', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(carId);
     }
 
