@@ -77,6 +77,7 @@ import com.example.sayarati.service.BeaconCodec
 import com.example.sayarati.service.BleBeaconHelper
 import com.example.sayarati.service.CarSecurityNotifier
 import com.example.sayarati.service.CarTrackingService
+import com.example.sayarati.service.DiscoveredBleTag
 import com.example.sayarati.service.GnssMonitor
 import com.example.sayarati.service.GnssState
 import com.example.sayarati.service.GpsStabilizer
@@ -188,6 +189,17 @@ data class PhoneUiState(
         }
 }
 
+data class BleTagRadarState(
+    val active: Boolean = false,
+    val rssi: Int? = null,
+    val smoothedRssi: Double? = null,
+    val distanceMeters: Double? = null,
+    val proximityLabel: String = "",
+    val lastSeenAt: Long = 0L,
+    val sourceLabel: String = "",
+    val isExternalTag: Boolean = false
+)
+
 data class ConvoyUiState(
     val active: Boolean = false,
     val code: String = "",
@@ -298,6 +310,20 @@ class SayaratiViewModel(
 
     private val _phone = MutableStateFlow(PhoneUiState())
     val phone: StateFlow<PhoneUiState> = _phone.asStateFlow()
+
+    private val _discoveredBleTags = MutableStateFlow<List<DiscoveredBleTag>>(emptyList())
+    val discoveredBleTags: StateFlow<List<DiscoveredBleTag>> = _discoveredBleTags.asStateFlow()
+
+    private val _isDiscoveringBleTags = MutableStateFlow(false)
+    val isDiscoveringBleTags: StateFlow<Boolean> = _isDiscoveringBleTags.asStateFlow()
+
+    private val _tagRadar = MutableStateFlow(BleTagRadarState())
+    val tagRadar: StateFlow<BleTagRadarState> = _tagRadar.asStateFlow()
+
+    private var bleTagDiscoveryJob: Job? = null
+    private val discoveredTagMap = ConcurrentHashMap<String, DiscoveredBleTag>()
+
+    fun isLongRangeBleSupported(): Boolean = ble.isLongRangeSupported()
 
     private val _trips = MutableStateFlow<List<TripRecord>>(emptyList())
     val trips: StateFlow<List<TripRecord>> = _trips.asStateFlow()
@@ -1592,6 +1618,19 @@ class SayaratiViewModel(
         AppPrefs.carId
     ).filter { it.isNotBlank() }.distinct()
 
+    private fun startConfiguredMeshScan(lowLatency: Boolean, showSignalToast: Boolean): String? {
+        val pairedTag = AppPrefs.pairedBleTag.value
+        return ble.startMeshScan(
+            ownKeys = acceptedBleKeys(),
+            lowLatency = lowLatency,
+            pairedTagAddress = pairedTag?.address.orEmpty(),
+            pairedTagKey = pairedTag?.beaconKey.orEmpty(),
+            pairedTagName = pairedTag?.name.orEmpty()
+        ) { hit ->
+            onBleMeshHit(hit, showSignalToast = showSignalToast)
+        }
+    }
+
     fun startPhoneHybridTracking() {
         startPhoneSelfGps()
         if (_phone.value.paired && (AppPrefs.guardEnabled.value || AppPrefs.autoGuardOnPark.value)) {
@@ -1603,11 +1642,10 @@ class SayaratiViewModel(
             while (isActive && AppPrefs.mode.value == AppMode.PHONE) {
                 if (!_phone.value.btScanning) {
                     val keys = acceptedBleKeys()
-                    val shouldScan = (keys.isNotEmpty() || AppPrefs.meshEnabled.value) && ble.isBluetoothReady()
+                    val hasTag = AppPrefs.pairedBleTag.value != null
+                    val shouldScan = (keys.isNotEmpty() || AppPrefs.meshEnabled.value || hasTag) && ble.isBluetoothReady()
                     if (shouldScan && !ble.isScanning) {
-                        val err = ble.startMeshScan(keys, lowLatency = false) { hit ->
-                            onBleMeshHit(hit, showSignalToast = false)
-                        }
+                        val err = startConfiguredMeshScan(lowLatency = false, showSignalToast = false)
                         _phone.value = _phone.value.copy(btAutoListening = err == null)
                     } else if (!ble.isBluetoothReady() && _phone.value.btAutoListening) {
                         ble.stopScan()
@@ -1616,11 +1654,15 @@ class SayaratiViewModel(
                 }
                 if (tick % 3 == 0) flushMeshQueue()
                 tick++
-                // Update source badge if BLE faded out while internet is still recent
+                // Update source badge and proximity radar if BLE faded out while internet is still recent
                 val cur = _phone.value
                 val now = System.currentTimeMillis()
                 if (cur.source == "both" && now - cur.lastBtAt > 20_000L) {
                     _phone.value = cur.copy(source = "net")
+                }
+                val radar = _tagRadar.value
+                if (radar.active && radar.lastSeenAt > 0L && now - radar.lastSeenAt > 18_000L) {
+                    _tagRadar.value = radar.copy(active = false)
                 }
                 delay(8_000L)
             }
@@ -1630,16 +1672,72 @@ class SayaratiViewModel(
     fun stopPhoneHybridTracking() {
         phoneHybridJob?.cancel()
         phoneHybridJob = null
+        stopBleTagDiscovery()
         ble.stopScan()
         stopPhoneSelfGps()
         _phone.value = _phone.value.copy(btAutoListening = false, btScanning = false)
     }
 
     private fun onBleMeshHit(hit: MeshBeaconHit, showSignalToast: Boolean) {
-        if (hit.tagId in myMeshTags()) {
-            onOwnBleCarFix(hit, showSignalToast)
-        } else if (AppPrefs.meshEnabled.value && !hit.isLegacy) {
-            onCommunityMeshSighting(hit)
+        when {
+            hit.isExternalTag -> onPairedBleTagHit(hit, showSignalToast)
+            hit.tagId in myMeshTags() -> onOwnBleCarFix(hit, showSignalToast)
+            AppPrefs.meshEnabled.value && !hit.isLegacy -> onCommunityMeshSighting(hit)
+        }
+    }
+
+    private fun updateTagRadarFromRssi(
+        rssi: Int,
+        sourceLabel: String,
+        isExternalTag: Boolean,
+        now: Long
+    ) {
+        val prev = _tagRadar.value
+        val smoothed = if (prev.smoothedRssi != null && (now - prev.lastSeenAt) < 15_000L) {
+            prev.smoothedRssi * 0.65 + rssi * 0.35
+        } else {
+            rssi.toDouble()
+        }
+        val rounded = smoothed.roundToInt()
+        _tagRadar.value = BleTagRadarState(
+            active = true,
+            rssi = rssi,
+            smoothedRssi = smoothed,
+            distanceMeters = BleBeaconHelper.estimateDistanceMeters(rounded),
+            proximityLabel = BleBeaconHelper.proximityCueArabic(rounded),
+            lastSeenAt = now,
+            sourceLabel = sourceLabel,
+            isExternalTag = isExternalTag
+        )
+    }
+
+    private fun onPairedBleTagHit(hit: MeshBeaconHit, showSignalToast: Boolean) {
+        val now = System.currentTimeMillis()
+        val label = hit.deviceName.ifBlank { AppPrefs.pairedBleTag.value?.name ?: "قطعة التتبع" }
+        viewModelScope.launch(Dispatchers.Main) {
+            updateTagRadarFromRssi(hit.rssi, label, isExternalTag = true, now = now)
+            val cur = _phone.value
+            val netRecent = (now - cur.lastNetAt) < 25_000L
+            val nextSrc = if (netRecent) "both" else "bt"
+            _phone.value = cur.copy(
+                paired = true,
+                lastBtAt = now,
+                btRssi = hit.rssi,
+                source = nextSrc
+            )
+            // Fallback car-location anchor when head-unit screen is powered off:
+            // if we have no car fix yet, or no recent net/mesh update and we're close to the hidden tag, anchor at phone GPS.
+            val carScreenStale = (now - cur.lastNetAt) > 90_000L && (now - cur.lastMeshAt) > 90_000L
+            if (cur.car == null || (carScreenStale && hit.rssi >= -68)) {
+                val origin = currentUserOrigin()
+                if (origin != null) {
+                    updatePhoneCar(Pt(origin.first, origin.second, now, spd = 0), now, nextSrc)
+                }
+            }
+            if (showSignalToast) {
+                val cue = BleBeaconHelper.proximityCueArabic(hit.rssi)
+                emitToast("📡 التقطنا $label (${hit.rssi} dBm) — $cue")
+            }
         }
     }
 
@@ -1652,6 +1750,12 @@ class SayaratiViewModel(
         val p = Pt(lat, lng, now, spd = hit.speedKmh)
         viewModelScope.launch(Dispatchers.Main) {
             val cur = _phone.value
+            updateTagRadarFromRssi(
+                rssi = hit.rssi,
+                sourceLabel = cur.carName.ifBlank { "شاشة سيارتي" },
+                isExternalTag = false,
+                now = now
+            )
             val netRecent = (now - cur.lastNetAt) < 25_000L
             val nextSrc = if (netRecent) "both" else "bt"
             _phone.value = cur.copy(
@@ -1674,6 +1778,96 @@ class SayaratiViewModel(
             }
             if (showSignalToast) {
                 emitToast("📶 لقينا سيارتك عبر البلوتوث! قوة الإشارة ${hit.rssi} dBm")
+            }
+        }
+    }
+
+    // ---- External BLE Tag (iBeacon / Air-style Tag) Discovery, Pairing & Proximity Radar ----
+    fun startBleTagDiscovery() {
+        discoveredTagMap.clear()
+        _discoveredBleTags.value = emptyList()
+        val err = ble.startNearbyTagDiscovery { tag ->
+            val key = tag.beaconKey.ifBlank { tag.address }
+            val existing = discoveredTagMap[key]
+            val mergedName = when {
+                existing != null && existing.name.isNotBlank() &&
+                    !existing.name.startsWith("جهاز بلوتوث") &&
+                    tag.name.startsWith("جهاز بلوتوث") -> existing.name
+                else -> tag.name
+            }
+            discoveredTagMap[key] = tag.copy(name = mergedName)
+            val cutoff = System.currentTimeMillis() - 15_000L
+            val sorted = discoveredTagMap.values
+                .filter { it.lastSeenAt >= cutoff }
+                .sortedWith(
+                    compareByDescending<DiscoveredBleTag> { it.tagType != "ble" }
+                        .thenByDescending { it.rssi }
+                )
+                .take(16)
+            _discoveredBleTags.value = sorted
+        }
+        if (err != null) {
+            _isDiscoveringBleTags.value = false
+            emitToast(err)
+            return
+        }
+        _isDiscoveringBleTags.value = true
+        bleTagDiscoveryJob?.cancel()
+        bleTagDiscoveryJob = viewModelScope.launch {
+            delay(25_000L)
+            stopBleTagDiscovery()
+        }
+    }
+
+    fun stopBleTagDiscovery() {
+        bleTagDiscoveryJob?.cancel()
+        bleTagDiscoveryJob = null
+        ble.stopNearbyTagDiscovery()
+        _isDiscoveringBleTags.value = false
+    }
+
+    fun pairBleTag(tag: DiscoveredBleTag, customName: String = "") {
+        stopBleTagDiscovery()
+        val finalName = customName.trim().ifBlank { tag.name.ifBlank { "قطعة تتبع السيارة" } }
+        val cfg = AppPrefs.BleTagConfig(
+            address = tag.address,
+            name = finalName,
+            tagType = tag.tagType,
+            beaconKey = tag.beaconKey,
+            pairedAt = System.currentTimeMillis()
+        )
+        AppPrefs.setPairedBleTag(cfg)
+        updateTagRadarFromRssi(tag.rssi, finalName, isExternalTag = true, now = System.currentTimeMillis())
+        emitToast("✅ تم ربط $finalName — رادار القرب (RSSI) شغّال حتى لو طُفيت الشاشة")
+        startTagRadarBoost()
+    }
+
+    fun unpairBleTag() {
+        AppPrefs.clearPairedBleTag()
+        if (_tagRadar.value.isExternalTag) {
+            _tagRadar.value = BleTagRadarState()
+        }
+        if (AppPrefs.mode.value == AppMode.PHONE && ble.isBluetoothReady()) {
+            ble.stopScan()
+            startPhoneHybridTracking()
+        }
+        emitToast("تم فك ربط قطعة التتبع")
+    }
+
+    fun startTagRadarBoost() {
+        val err = startConfiguredMeshScan(lowLatency = true, showSignalToast = false)
+        if (err != null) {
+            emitToast(err)
+            return
+        }
+        _phone.value = _phone.value.copy(btScanning = true, btAutoListening = true)
+        emitToast("📡 تم تفعيل رادار القرب (RSSI) بأعلى سرعة لمدة 45 ثانية")
+        btScanTimeoutJob?.cancel()
+        btScanTimeoutJob = viewModelScope.launch {
+            delay(45_000L)
+            _phone.value = _phone.value.copy(btScanning = false)
+            if (AppPrefs.mode.value == AppMode.PHONE && ble.isBluetoothReady()) {
+                startConfiguredMeshScan(lowLatency = false, showSignalToast = false)
             }
         }
     }
@@ -2199,15 +2393,17 @@ class SayaratiViewModel(
             if (AppPrefs.mode.value == AppMode.PHONE) startPhoneHybridTracking()
             return
         }
-        val err = ble.startMeshScan(acceptedBleKeys(), lowLatency = true) { hit ->
-            onBleMeshHit(hit, showSignalToast = true)
-        }
+        val err = startConfiguredMeshScan(lowLatency = true, showSignalToast = true)
         if (err != null) {
             emitToast(err)
             return
         }
         _phone.value = cur.copy(btScanning = true, btAutoListening = true)
-        emitToast("📶 جاري البحث السريع عن بلوتوث السيارة وشبكة سيارتي…")
+        val hasTag = AppPrefs.pairedBleTag.value != null
+        emitToast(
+            if (hasTag) "📶 جاري البحث السريع عن بلوتوث السيارة وقطعة التتبع المخفية…"
+            else "📶 جاري البحث السريع عن بلوتوث السيارة وشبكة سيارتي…"
+        )
         btScanTimeoutJob?.cancel()
         btScanTimeoutJob = viewModelScope.launch {
             delay(30_000L)
@@ -2219,9 +2415,7 @@ class SayaratiViewModel(
 
     private fun boostBleForCarSearch() {
         if (!ble.isBluetoothReady()) return
-        val err = ble.startMeshScan(acceptedBleKeys(), lowLatency = true) { hit ->
-            onBleMeshHit(hit, showSignalToast = false)
-        }
+        val err = startConfiguredMeshScan(lowLatency = true, showSignalToast = false)
         if (err == null) {
             _phone.value = _phone.value.copy(btScanning = true, btAutoListening = true)
             btScanTimeoutJob?.cancel()
@@ -2230,9 +2424,7 @@ class SayaratiViewModel(
                 _phone.value = _phone.value.copy(btScanning = false)
                 if (AppPrefs.mode.value == AppMode.PHONE) {
                     // Drop gracefully back to continuous BALANCED foreground scan
-                    ble.startMeshScan(acceptedBleKeys(), lowLatency = false) { hit ->
-                        onBleMeshHit(hit, showSignalToast = false)
-                    }
+                    startConfiguredMeshScan(lowLatency = false, showSignalToast = false)
                 }
             }
         }
@@ -2260,7 +2452,11 @@ class SayaratiViewModel(
             } else ""
             val srcAr = when (st.source) {
                 "both" -> "نت + بلوتوث$btQual"
-                "bt" -> "بلوتوث مباشر$btQual"
+                "bt" -> if (_tagRadar.value.isExternalTag && _tagRadar.value.active) {
+                    "قطعة التتبع$btQual"
+                } else {
+                    "بلوتوث مباشر$btQual"
+                }
                 "mesh" -> "شبكة سيارتي"
                 else -> "نت مباشر"
             }
@@ -2294,7 +2490,11 @@ class SayaratiViewModel(
             }
             pollRemoteCar()
             if (_phone.value.car == null) {
-                emitToast("📶 جاري البحث بالبلوتوث والنت — تأكد أن شاشة السيارة تعمل وبنفس الحساب أو مربوطة بالرمز")
+                val tag = AppPrefs.pairedBleTag.value
+                emitToast(
+                    if (tag != null) "📡 جاري البحث عبر قطعة التتبع (${tag.name}) والبلوتوث — اقترب من السيارة لتفعيل رادار القرب"
+                    else "📶 جاري البحث بالبلوتوث والنت — تأكد أن شاشة السيارة تعمل وبنفس الحساب أو مربوطة بالرمز"
+                )
             }
         }
     }

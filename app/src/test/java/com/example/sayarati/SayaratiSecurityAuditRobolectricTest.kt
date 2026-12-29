@@ -568,6 +568,88 @@ class SayaratiSecurityAuditRobolectricTest {
         assertTrue(solar.lastThirdOfNight.isNotBlank())
         assertTrue(solar.moon.illuminationPct in 0..100)
     }
+
+    @Test
+    fun `ble s2 xor coordinate encryption preserves compatibility parses ibeacon and persists ble tag`() {
+        val ownerKey = "car-secret-key-987"
+        val lat = 24.713612
+        val lng = 46.675321
+        val payload = com.example.sayarati.service.BeaconCodec.encode(ownerKey, lat, lng, 84)
+
+        // Exact S2 wire format preserved (22 bytes, "S2" header)
+        assertEquals(22, payload.size)
+        assertEquals(0x53.toByte(), payload[0])
+        assertEquals(0x32.toByte(), payload[1])
+
+        // Raw coordinate bytes [12..19] must NOT equal plaintext lat/lng
+        val rawBuf = java.nio.ByteBuffer.wrap(payload).order(java.nio.ByteOrder.BIG_ENDIAN)
+        assertTrue(
+            "Coordinate bytes must be XOR-obfuscated on air",
+            kotlin.math.abs(rawBuf.getInt(12) / 1e6 - lat) > 0.01 ||
+                kotlin.math.abs(rawBuf.getInt(16) / 1e6 - lng) > 0.01
+        )
+
+        // Passing stranger (no matching ownKey) receives anonymous tagId + speed, with lat/lng masked to 0.0 (Helper GPS mode)
+        val strangerHit = com.example.sayarati.service.BeaconCodec.decodeAnyMesh(payload, rssi = -71)
+        assertNotNull(strangerHit)
+        assertEquals(com.example.sayarati.service.BeaconCodec.meshTagOf(ownerKey), strangerHit!!.tagId)
+        assertEquals(84, strangerHit.speedKmh)
+        assertEquals(0.0, strangerHit.lat, 1e-9)
+        assertEquals(0.0, strangerHit.lng, 1e-9)
+
+        val wrongKeyHit = com.example.sayarati.service.BeaconCodec.decodeAnyMesh(
+            payload,
+            rssi = -71,
+            ownKeys = listOf("other-user-key")
+        )
+        assertNotNull(wrongKeyHit)
+        assertEquals(0.0, wrongKeyHit!!.lat, 1e-9)
+        assertEquals(0.0, wrongKeyHit.lng, 1e-9)
+
+        // Car owner holding matching key decrypts exact inner coordinates
+        val ownerHit = com.example.sayarati.service.BeaconCodec.decodeAnyMesh(
+            payload,
+            rssi = -60,
+            ownKeys = listOf("unrelated-key", ownerKey)
+        )
+        assertNotNull(ownerHit)
+        assertEquals(lat, ownerHit!!.lat, 1e-5)
+        assertEquals(lng, ownerHit.lng, 1e-5)
+        assertEquals(84, ownerHit.speedKmh)
+
+        // Apple iBeacon payload parser (0x02, 0x15 + 16-byte UUID + major 100 + minor 25)
+        val ibeaconBytes = ByteArray(23).apply {
+            this[0] = 0x02
+            this[1] = 0x15
+            for (i in 0 until 16) this[2 + i] = (i + 1).toByte()
+            this[18] = 0x00
+            this[19] = 0x64 // major = 100
+            this[20] = 0x00
+            this[21] = 0x19 // minor = 25
+            this[22] = (-59).toByte()
+        }
+        val parsedIbKey = com.example.sayarati.service.BeaconCodec.parseIBeaconKey(ibeaconBytes)
+        assertEquals("ibeacon:01020304-0506-0708-090a-0b0c0d0e0f10:100:25", parsedIbKey)
+
+        // RSSI distance estimator & proximity cue monotonicity
+        val nearM = com.example.sayarati.service.BleBeaconHelper.estimateDistanceMeters(-54)
+        val farM = com.example.sayarati.service.BleBeaconHelper.estimateDistanceMeters(-86)
+        assertTrue("Stronger RSSI should estimate shorter distance ($nearM vs $farM)", nearM < farM)
+        assertTrue(com.example.sayarati.service.BleBeaconHelper.proximityCueArabic(-52).contains("ملاصق"))
+
+        // AppPrefs paired BLE Tag persistence round-trip
+        val tagCfg = AppPrefs.BleTagConfig(
+            address = "AA:BB:CC:DD:EE:FF",
+            name = "تاق السيارة المخفي",
+            tagType = "ibeacon",
+            beaconKey = parsedIbKey!!,
+            pairedAt = 1_700_000_000_000L
+        )
+        AppPrefs.setPairedBleTag(tagCfg)
+        assertEquals(tagCfg, AppPrefs.pairedBleTag.value)
+        AppPrefs.clearPairedBleTag()
+        assertNull(AppPrefs.pairedBleTag.value)
+    }
 }
 
 

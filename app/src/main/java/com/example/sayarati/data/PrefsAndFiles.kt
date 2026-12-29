@@ -195,6 +195,17 @@ object AppPrefs {
     private val _emergencyPhone = MutableStateFlow("")
     val emergencyPhone: StateFlow<String> = _emergencyPhone.asStateFlow()
 
+    data class BleTagConfig(
+        val address: String,
+        val name: String,
+        val tagType: String = "ble",
+        val beaconKey: String = "",
+        val pairedAt: Long = 0L
+    )
+
+    private val _pairedBleTag = MutableStateFlow<BleTagConfig?>(null)
+    val pairedBleTag: StateFlow<BleTagConfig?> = _pairedBleTag.asStateFlow()
+
     private val _guardEnabled = MutableStateFlow(false)
     val guardEnabled: StateFlow<Boolean> = _guardEnabled.asStateFlow()
 
@@ -331,6 +342,7 @@ object AppPrefs {
         _meshEnabled.value = safeGetBoolean("mesh_enabled", true)
         _meshHelpedCount.value = safeGetInt("mesh_helped_count", 0)
         _emergencyPhone.value = safeGetString("emergency_phone", "") ?: ""
+        _pairedBleTag.value = runCatching { loadPairedBleTagFromPrefs() }.getOrNull()
         _guardEnabled.value = safeGetBoolean("guard_enabled", false)
         _autoGuardOnPark.value = safeGetBoolean("auto_guard_on_park", true)
         _hudLayoutCar.value = runCatching { loadHudLayout(phone = false) }.getOrDefault(defaultHudLayout(phone = false))
@@ -755,6 +767,40 @@ object AppPrefs {
         _emergencyPhone.value = clean
         editPrefs { putString("emergency_phone", clean) }
     }
+
+    private fun loadPairedBleTagFromPrefs(): BleTagConfig? {
+        val raw = safeGetString("paired_ble_tag_json", null) ?: return null
+        if (raw.isBlank()) return null
+        val o = JSONObject(raw)
+        val addr = o.optString("address", "").trim().uppercase()
+        val key = o.optString("beaconKey", "").trim().lowercase()
+        if (addr.isBlank() && key.isBlank()) return null
+        return BleTagConfig(
+            address = addr,
+            name = o.optString("name", "قطعة التتبع").trim().ifBlank { "قطعة التتبع" },
+            tagType = o.optString("tagType", "ble").trim().ifBlank { "ble" },
+            beaconKey = key,
+            pairedAt = o.optLong("pairedAt", 0L)
+        )
+    }
+
+    fun setPairedBleTag(tag: BleTagConfig?) {
+        _pairedBleTag.value = tag
+        if (tag == null) {
+            editPrefs { remove("paired_ble_tag_json") }
+        } else {
+            val json = JSONObject().apply {
+                put("address", tag.address.trim().uppercase())
+                put("name", tag.name.trim().take(48).ifBlank { "قطعة التتبع" })
+                put("tagType", tag.tagType.trim().ifBlank { "ble" })
+                put("beaconKey", tag.beaconKey.trim().lowercase())
+                put("pairedAt", if (tag.pairedAt > 0L) tag.pairedAt else System.currentTimeMillis())
+            }.toString()
+            editPrefs { putString("paired_ble_tag_json", json) }
+        }
+    }
+
+    fun clearPairedBleTag() = setPairedBleTag(null)
 
     // ---- Customizable Bottom Tabs ----
     fun allTabs(phone: Boolean): List<TabDef> = if (phone) phoneTabs else carTabs
