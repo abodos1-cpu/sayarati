@@ -285,6 +285,9 @@ object AppPrefs {
     private val _nightRoadDimmer = MutableStateFlow(false)
     val nightRoadDimmer: StateFlow<Boolean> = _nightRoadDimmer.asStateFlow()
 
+    private val _hiddenDesertCategories = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenDesertCategories: StateFlow<Set<String>> = _hiddenDesertCategories.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -406,6 +409,17 @@ object AppPrefs {
         }.getOrNull()
         _nightRoadDimmer.value = safeGetBoolean("night_road_dimmer_v1", false)
         _towerOperatorFilter.value = safeGetInt("tower_operator_filter_v1", 0)
+        _hiddenDesertCategories.value = safePrefs()?.getStringSet("hidden_desert_cats_v1", emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun setDesertCategoryVisible(groupId: String, visible: Boolean) {
+        val next = if (visible) _hiddenDesertCategories.value - groupId else _hiddenDesertCategories.value + groupId
+        _hiddenDesertCategories.value = next
+        editPrefs { putStringSet("hidden_desert_cats_v1", next) }
+    }
+
+    fun toggleDesertCategory(groupId: String) {
+        setDesertCategoryVisible(groupId, groupId in _hiddenDesertCategories.value)
     }
 
     fun setTowerOperatorFilter(net: Int) {

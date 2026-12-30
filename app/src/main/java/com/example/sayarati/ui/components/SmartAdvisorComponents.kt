@@ -93,6 +93,8 @@ import com.example.sayarati.data.AdvisorActionType
 import com.example.sayarati.data.AdvisorDrivingReply
 import com.example.sayarati.data.DirectGeminiRestClient
 import com.example.sayarati.data.Keys
+import com.example.sayarati.model.GeoMath
+import com.example.sayarati.model.Place
 import com.example.sayarati.service.HumanArabicVoiceService
 import com.example.sayarati.service.VoiceEngine
 import com.example.sayarati.ui.theme.SayAccent
@@ -194,12 +196,14 @@ fun SmartAdvisorCarCard(
     onReplayVoice: () -> Unit,
     onOpenFullAdvisor: () -> Unit,
     onDismiss: () -> Unit,
+    onNavigatePlace: (Place) -> Unit = {},
+    onShowPlaceOnMap: (Place) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isSpeaking by HumanArabicVoiceService.isSpeaking.collectAsState()
     LaunchedEffect(reply, isSpeaking) {
         if (!isSpeaking) {
-            delay(18_000L)
+            delay(if (reply.suggestedPlaces.isNotEmpty() || reply.searchingPlaces) 30_000L else 18_000L)
             onDismiss()
         }
     }
@@ -256,6 +260,16 @@ fun SmartAdvisorCarCard(
                 overflow = TextOverflow.Ellipsis
             )
 
+            if (reply.searchingPlaces || reply.suggestedPlaces.isNotEmpty()) {
+                AdvisorPlaceResultCards(
+                    places = reply.suggestedPlaces,
+                    searching = reply.searchingPlaces,
+                    onNavigatePlace = onNavigatePlace,
+                    onShowPlaceOnMap = onShowPlaceOnMap,
+                    compact = true
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -291,6 +305,137 @@ fun SmartAdvisorCarCard(
                         .testTag("advisor_card_open_sheet_btn")
                 ) {
                     Text("التفاصيل", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AdvisorPlaceResultCards(
+    places: List<Place>,
+    searching: Boolean,
+    onNavigatePlace: (Place) -> Unit,
+    onShowPlaceOnMap: (Place) -> Unit,
+    compact: Boolean = false
+) {
+    if (searching && places.isEmpty()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 9.dp)
+                .testTag("advisor_places_loading"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(color = SayGreen, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+            Text(
+                text = "جاري البحث عن أقرب 5 نتائج حقيقية حولك…",
+                color = SayTextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        return
+    }
+    if (places.isEmpty()) return
+
+    val listModifier = if (compact) {
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = 205.dp)
+            .verticalScroll(rememberScrollState())
+    } else {
+        Modifier.fillMaxWidth()
+    }
+
+    Column(
+        modifier = listModifier.testTag("advisor_places_list"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "📍 أقرب ${places.size} نتائج حقيقية (اضغط للعرض أو التوجيه المباشر):",
+            color = SayGreen,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Black
+        )
+        places.take(5).forEachIndexed { idx, place ->
+            Surface(
+                onClick = { onShowPlaceOnMap(place) },
+                shape = RoundedCornerShape(12.dp),
+                color = Color.White.copy(alpha = 0.07f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("advisor_place_card_$idx")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = place.icon.ifBlank { "📍" },
+                        fontSize = 18.sp
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = place.name,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val detailLine = buildString {
+                            place.dist?.let { append(GeoMath.fmtDist(it)) }
+                            val subText = place.sub.ifBlank { place.address }
+                            if (subText.isNotBlank()) {
+                                if (isNotEmpty()) append(" • ")
+                                append(subText)
+                            }
+                        }
+                        if (detailLine.isNotBlank()) {
+                            Text(
+                                text = detailLine,
+                                color = SayTextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { onNavigatePlace(place) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SayGreen),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("advisor_place_nav_$idx")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Directions,
+                            contentDescription = "توجيه إلى ${place.name}",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "ودّني",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -463,7 +608,9 @@ fun SmartAdvisorSheetContent(
     onExecuteAction: (AdvisorActionType, String) -> Unit,
     onOpenOfflineMaps: () -> Unit,
     onOpenDesertSos: () -> Unit,
-    onOpenConvoy: () -> Unit
+    onOpenConvoy: () -> Unit,
+    onNavigatePlace: (Place) -> Unit = {},
+    onShowPlaceOnMap: (Place) -> Unit = {}
 ) {
     val context = LocalContext.current
     val sheetScope = rememberCoroutineScope()
@@ -851,7 +998,9 @@ fun SmartAdvisorSheetContent(
                     }
                 },
                 onMic = { voiceCtrl.start() },
-                onExecuteAction = onExecuteAction
+                onExecuteAction = onExecuteAction,
+                onNavigatePlace = onNavigatePlace,
+                onShowPlaceOnMap = onShowPlaceOnMap
             )
             1 -> AdvisorKashtaTab(
                 advisor = advisor,
@@ -893,14 +1042,17 @@ private fun AdvisorChatTab(
     onInputChange: (String) -> Unit,
     onSend: (String) -> Unit,
     onMic: () -> Unit,
-    onExecuteAction: (AdvisorActionType, String) -> Unit
+    onExecuteAction: (AdvisorActionType, String) -> Unit,
+    onNavigatePlace: (Place) -> Unit,
+    onShowPlaceOnMap: (Place) -> Unit
 ) {
     val quickPrompts = listOf(
-        "أقرب كوفي هادئ على طريقي",
-        "أقرب محطة بنزين مفتوحة الآن",
-        "أفضل مطعم شعبي قريب",
-        "هل الجو مناسب للكشتة اليوم؟",
-        "خطّط لي رحلة بمحطتين"
+        "أقرب بنشر",
+        "أقرب صيدلية",
+        "مطعم قريب",
+        "ورشة سيارات",
+        "وين روضة خريم",
+        "هل الجو مناسب للكشتة اليوم؟"
     )
     Row(
         modifier = Modifier
@@ -957,6 +1109,15 @@ private fun AdvisorChatTab(
                             fontWeight = FontWeight.Black
                         )
                         Text(msg.text, color = Color.White, fontSize = 13.5.sp, lineHeight = 20.sp)
+                        if (!msg.isUser && (msg.searchingPlaces || msg.suggestedPlaces.isNotEmpty())) {
+                            AdvisorPlaceResultCards(
+                                places = msg.suggestedPlaces,
+                                searching = msg.searchingPlaces,
+                                onNavigatePlace = onNavigatePlace,
+                                onShowPlaceOnMap = onShowPlaceOnMap,
+                                compact = false
+                            )
+                        }
                         if (!msg.isUser && msg.actionType != AdvisorActionType.NONE) {
                             Button(
                                 onClick = { onExecuteAction(msg.actionType, msg.actionQuery) },

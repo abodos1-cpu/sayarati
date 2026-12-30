@@ -21,6 +21,28 @@ android {
         buildConfigField("String", "UPDATE_REPO", "\"$safeRepo\"")
         buildConfigField("int", "BUILD_NUMBER", "$rawBuildNum")
 
+        val envFile = rootProject.file(".env")
+        val envProps = mutableMapOf<String, String>()
+        if (envFile.exists()) {
+            envFile.readLines().forEach { rawLine ->
+                val line = rawLine.trim()
+                if (line.isNotEmpty() && !line.startsWith("#") && '=' in line) {
+                    val idx = line.indexOf('=')
+                    val k = line.substring(0, idx).trim()
+                    val v = line.substring(idx + 1).trim().trim('"', '\'')
+                    if (k.isNotEmpty()) envProps[k] = v
+                }
+            }
+        }
+        val rawTomTom = envProps["TOMTOM_API_KEY"]
+            ?: (project.findProperty("TOMTOM_API_KEY") as? String)
+            ?: System.getenv("TOMTOM_API_KEY")
+            ?: ""
+        val safeTomTom = rawTomTom.trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "TOMTOM_API_KEY", "\"$safeTomTom\"")
+
         vectorDrawables {
             useSupportLibrary = true
         }

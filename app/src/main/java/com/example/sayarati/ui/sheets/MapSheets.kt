@@ -2,6 +2,9 @@ package com.example.sayarati.ui.sheets
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -84,8 +87,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.WbSunny
 import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.data.DesertGuideEngine
+import com.example.sayarati.data.DesertPackImporter
 import com.example.sayarati.data.GeoAndRouting
 import com.example.sayarati.data.LocationLinkParser
 import com.example.sayarati.data.MapStyleEngine
@@ -140,22 +146,80 @@ fun LayersSheetContent(
 ) {
     val cfg by vm.mapConfig.collectAsState()
     val displayMode by AppPrefs.displayMode.collectAsState()
+    val hiddenDesertCats by AppPrefs.hiddenDesertCategories.collectAsState()
     val isNightUi by vm.isNightUi.collectAsState()
     val solarHint by vm.solarHint.collectAsState()
     val towersSyncing by vm.towersSyncing.collectAsState()
     val towersMetaRev by vm.towersMetaRev.collectAsState()
     val towerOpFilter by vm.towerOperatorFilter.collectAsState()
     val liveCell by vm.liveCellStatus.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showAddCustom by remember { mutableStateOf(false) }
     var gazetteerCount by remember { mutableIntStateOf(0) }
+    var customPackCount by remember { mutableIntStateOf(0) }
+    var desertCatCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var lastImportResult by remember { mutableStateOf<DesertPackImporter.ImportResult?>(null) }
+    var importingPack by remember { mutableStateOf(false) }
     var towersCount by remember { mutableIntStateOf(0) }
     var towersSyncText by remember { mutableStateOf(TowersRepo.lastSyncLabel()) }
     LaunchedEffect(Unit) {
-        gazetteerCount = withContext(Dispatchers.IO) { OsmNamesRepo.totalCount() }
+        withContext(Dispatchers.IO) {
+            gazetteerCount = OsmNamesRepo.totalCount()
+            customPackCount = OsmNamesRepo.customPackCount()
+            desertCatCounts = OsmNamesRepo.categoryCounts()
+        }
     }
     LaunchedEffect(towersMetaRev) {
         towersCount = withContext(Dispatchers.IO) { TowersRepo.totalCachedCount() }
         towersSyncText = TowersRepo.lastSyncLabel()
+    }
+    val desertPackLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importingPack = true
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val displayName = context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else ""
+                    }.orEmpty().ifBlank { uri.lastPathSegment.orEmpty() }
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        DesertGuideEngine.importDesertPackStream(stream, displayName)
+                    } ?: DesertPackImporter.ImportResult(
+                        0,
+                        0,
+                        OsmNamesRepo.customPackCount(),
+                        "خطأ",
+                        "تعذّر فتح الملف المختار"
+                    )
+                }.getOrElse {
+                    DesertPackImporter.ImportResult(
+                        0,
+                        0,
+                        OsmNamesRepo.customPackCount(),
+                        "خطأ",
+                        "تعذّر قراءة ملف معالم البر"
+                    )
+                }
+            }
+            importingPack = false
+            lastImportResult = res
+            withContext(Dispatchers.IO) {
+                gazetteerCount = OsmNamesRepo.totalCount()
+                customPackCount = OsmNamesRepo.customPackCount()
+                desertCatCounts = OsmNamesRepo.categoryCounts()
+            }
+            vm.emitToast(res.message)
+            if (res.importedCount > 0) {
+                vm.refreshDesertNamesAfterImport()
+            }
+        }
     }
 
     Column(
@@ -281,12 +345,228 @@ fun LayersSheetContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    "📚 ${String.format(Locale.US, "%,d", gazetteerCount)} معلم بري سعودي محفوظ بدون نت — شعبان، فياض، عروق، نقا، جبال، دحول ومحميات",
+                    "📚 ${String.format(Locale.US, "%,d", gazetteerCount)} معلم بري سعودي محفوظ بدون نت" +
+                        (if (customPackCount > 0) " (منها ${String.format(Locale.US, "%,d", customPackCount)} مستوردة)" else "") +
+                        " — شعبان، فياض، عروق، نقا، جبال، دحول ومحميات",
                     color = Color(0xFFD1FAE5),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
+            }
+        }
+
+        // Desert Landmark Pack Importer (GPX / KML) & Category Show/Hide Filters
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = SayTileBg,
+            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.38f)),
+            modifier = Modifier.fillMaxWidth().testTag("desert_pack_settings_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "معالم البر المستوردة والتصنيفات (رحال / السياري)",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "استورد آلاف مواقع البر من ملفات GPX أو KML وتحكّم بإظهار وإخفاء كل فئة",
+                            color = SayTextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    if (customPackCount > 0) {
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        OsmNamesRepo.clearCustomPack()
+                                        gazetteerCount = OsmNamesRepo.totalCount()
+                                        customPackCount = OsmNamesRepo.customPackCount()
+                                        desertCatCounts = OsmNamesRepo.categoryCounts()
+                                    }
+                                    lastImportResult = null
+                                    vm.refreshDesertNamesAfterImport()
+                                    vm.emitToast("تم مسح حزمة المعالم المستوردة وإبقاء المعالم الأساسية")
+                                }
+                            },
+                            modifier = Modifier.testTag("map_settings_clear_desert_pack_btn")
+                        ) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "مسح الحزمة المستوردة",
+                                tint = Color(0xFFF87171)
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        desertPackLauncher.launch(
+                            arrayOf(
+                                "application/gpx+xml",
+                                "application/vnd.google-earth.kml+xml",
+                                "application/xml",
+                                "text/xml",
+                                "application/geo+json",
+                                "application/json",
+                                "text/csv",
+                                "text/plain",
+                                "*/*"
+                            )
+                        )
+                    },
+                    enabled = !importingPack,
+                    colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("map_settings_import_desert_pack_btn")
+                ) {
+                    if (importingPack) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("جاري قراءة وتصنيف معالم البر…", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    } else {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "استيراد حزمة معالم البر (GPX/KML)",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                lastImportResult?.let { res ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SayGreen.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth().testTag("desert_pack_import_summary")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                res.message,
+                                color = Color(0xFFD1FAE5),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val stats = listOf(
+                                Triple("أودية", res.wadiCount, "#1565C0"),
+                                Triple("جبال", res.jabalCount, "#3E2723"),
+                                Triple("فياض", res.fayadCount, "#1B5E20"),
+                                Triple("نفود", res.nafudCount, "#C62828"),
+                                Triple("آبار", res.waterCount, "#1565C0")
+                            ).filter { it.second > 0 }
+                            if (stats.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    stats.forEach { (label, count, hex) ->
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                Modifier
+                                                    .size(8.dp)
+                                                    .background(parseColorSafe(hex), CircleShape)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                "$label: $count",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Category visibility toggles (show/hide per desert category)
+                Text(
+                    "إظهار / إخفاء فئات البر على الخريطة:",
+                    color = SayTextSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                val filterItems = listOf(
+                    Triple("wadi", "أودية وسبخات", "#1565C0"),
+                    Triple("jabal", "جبال ودحول", "#3E2723"),
+                    Triple("fayad", "فياض وروضات", "#1B5E20"),
+                    Triple("nafud", "نفود وطعوس", "#C62828"),
+                    Triple("water", "آبار وموارد", "#1565C0"),
+                    Triple("hijra", "هجر وقرى", "#1E1E1E")
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    filterItems.forEach { (groupId, label, hex) ->
+                        val visible = groupId !in hiddenDesertCats
+                        val count = desertCatCounts[groupId] ?: 0
+                        val dotColor = parseColorSafe(hex)
+                        FilterChip(
+                            selected = visible,
+                            onClick = { vm.setDesertCategoryVisible(groupId, !visible) },
+                            leadingIcon = {
+                                Box(
+                                    Modifier
+                                        .size(10.dp)
+                                        .background(if (visible) dotColor else SayMuted, CircleShape)
+                                )
+                            },
+                            label = {
+                                val countSuffix = if (count > 0) " ($count)" else ""
+                                Text(
+                                    "$label$countSuffix",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = dotColor.copy(alpha = 0.28f),
+                                selectedLabelColor = Color.White,
+                                containerColor = Color.White.copy(alpha = 0.05f),
+                                labelColor = SayMuted
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (visible) dotColor.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.14f)
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("desert_cat_filter_$groupId")
+                        )
+                    }
+                }
             }
         }
 
@@ -534,50 +814,35 @@ fun LayersSheetContent(
             }
         }
 
-        // Theme-adaptive Desert Legend
+        // Unified Rahhal Pro & Sahara Classic Category Color Legend (with crisp white halo)
         val isRahal = cfg.baseId == "theme" && cfg.themeId == "rahal"
         val isSahara = cfg.baseId == "theme" && cfg.themeId == "sahara"
         val legendTitle = when {
-            isRahal -> "دليل ألوان ثيم رحال للبر (تتكيف تلقائياً مع الزوم)"
-            isSahara -> "دليل ألوان ثيم الصحراء (تتكيف تلقائياً مع الزوم)"
-            else -> "دليل ألوان مسميات البر والمناطق (تتكيف تلقائياً مع الزوم)"
+            isRahal -> "دليل ألوان رحال الذهبي (Rahhal Pro) — تتدرج تلقائياً مع الزوم"
+            isSahara -> "دليل ألوان الصحراء الكلاسيكي (السياري) — تتدرج تلقائياً مع الزوم"
+            else -> "دليل ألوان معالم البر (هالة بيضاء + تدرّج زوم ذكي 6 / 9 / 11.5)"
         }
-        val legendItems = when {
-            isRahal -> listOf(
-                "عرق/طعس/نفود/نقا" to "#0E7490",
-                "غدير/بئر/قلتة/وادي" to "#1D4ED8",
-                "دحل/غار/جبل/قارة" to "#1E293B",
-                "روضة/فيضة" to "#166534",
-                "محمية ملكية" to "#3F7D20",
-                "هجرة/قرية" to "#991B1B"
-            )
-            isSahara -> listOf(
-                "هجرة/قرية/مركز" to "#B91C1C",
-                "محمية ملكية" to "#2E6F20",
-                "جبل/قمة ▲" to "#166534",
-                "فيضة/شعيب/طعس/دحل" to "#111827",
-                "نفود/عرق" to "#7C2D12",
-                "غدير/بئر/وادي 💧" to "#0369A1"
-            )
-            else -> listOf(
-                "هجرة/قرية" to "#DC2626",
-                "محمية ملكية" to "#16A34A",
-                "جبل/قمة ▲" to "#14532D",
-                "وادي/شعيب" to "#0284C7",
-                "فيضة/قاع" to "#06B6D4",
-                "روضة" to "#22C55E",
-                "نفود/عرق" to "#EA580C",
-                "طعس/نقا/دحل" to "#D97706",
-                "بئر/غدير 💧" to "#0EA5E9"
-            )
-        }
+        val legendItems = listOf(
+            "نفود وطعوس وعروق" to "#C62828",
+            "أودية وآبار وسبخات" to "#1565C0",
+            "فياض وروضات ومحميات" to "#1B5E20",
+            "جبال ودحول ولابات" to "#3E2723",
+            "هجر وقرى" to "#1E1E1E",
+            "ردميات ومدقات برية" to "#4A3B2C"
+        )
         Surface(shape = RoundedCornerShape(14.dp), color = SayTileBg) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(legendTitle, color = SayTextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     legendItems.forEach { (name, hex) ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(10.dp).background(parseColorSafe(hex), CircleShape))
+                            Box(
+                                Modifier
+                                    .size(11.dp)
+                                    .background(Color.White, CircleShape)
+                                    .padding(1.5.dp)
+                                    .background(parseColorSafe(hex), CircleShape)
+                            )
                             Spacer(Modifier.width(5.dp))
                             Text(name, color = Color.White, fontSize = 12.sp)
                         }
@@ -801,7 +1066,7 @@ fun SearchSheetContent(
             results = savedMatches
             errorMsg = null
         }
-        delay(280L)
+        delay(450L)
         loading = true
         errorMsg = null
         // Support pasting WhatsApp / Google Maps links or raw coordinates directly into Search!

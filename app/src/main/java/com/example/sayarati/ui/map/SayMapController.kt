@@ -47,6 +47,7 @@ import com.example.sayarati.graphics.MapBitmaps
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.IdentifyHit
+import com.example.sayarati.model.LiveViewportPoi
 import com.example.sayarati.model.MajorPoi
 import com.example.sayarati.model.NamedPlace
 import com.example.sayarati.model.Pin
@@ -470,48 +471,59 @@ class SayMapController {
                 )
             )
         }
-        // 3. Desert names (high-contrast Saudi desert cartographic styling with variable anchor auto-placement)
+        // Register crisp cartographic icon badges for Live City Services + Desert Categories
+        registerPoiAndDesertBadges(s)
+
+        // 3. Desert names (high-contrast Saudi desert cartographic styling with category icons & priority ranking)
         if (s.getSource("say-names-src") == null) {
             s.addSource(GeoJsonSource("say-names-src", emptyFc()))
             s.addLayer(
-                CircleLayer("say-names-dot", "say-names-src").withProperties(
-                    PropertyFactory.circleRadius(
-                        Expression.interpolate(
-                            Expression.linear(), Expression.zoom(),
-                            Expression.stop(5, 2.0f),
-                            Expression.stop(8, 3.0f),
-                            Expression.stop(12, 4.2f),
-                            Expression.stop(16, 5.5f)
-                        )
-                    ),
-                    PropertyFactory.circleColor(Expression.get("dotColor")),
-                    PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(1.5f)
-                )
+                CircleLayer("say-names-dot", "say-names-src").apply {
+                    minZoom = 6f
+                    setProperties(
+                        PropertyFactory.circleRadius(
+                            Expression.interpolate(
+                                Expression.linear(), Expression.zoom(),
+                                Expression.stop(6, 1.8f),
+                                Expression.stop(9, 2.4f),
+                                Expression.stop(12, 3.0f),
+                                Expression.stop(16, 3.6f)
+                            )
+                        ),
+                        PropertyFactory.circleColor(Expression.get("dotColor")),
+                        PropertyFactory.circleStrokeColor("#FFFFFF"),
+                        PropertyFactory.circleStrokeWidth(1.2f)
+                    )
+                }
             )
-            // Tier A: Major deserts, nafuds, reserves, iconic wadis & mountains (rank <= 2)
+            // Tier A: Major deserts, nafuds, reserves, iconic wadis & mountains (rank <= 2, zoom >= 6)
             s.addLayer(
                 SymbolLayer("say-names-major-txt", "say-names-src").apply {
+                    minZoom = 6f
                     setFilter(Expression.lte(Expression.get("rank"), Expression.literal(2)))
                     setProperties(
+                        PropertyFactory.iconImage(Expression.get("icon")),
+                        PropertyFactory.iconSize(0.60f),
+                        PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.iconAllowOverlap(false),
                         PropertyFactory.textField(Expression.get("name")),
                         PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
                         PropertyFactory.symbolSortKey(Expression.get("rank")),
                         PropertyFactory.textSize(
                             Expression.interpolate(
                                 Expression.linear(), Expression.zoom(),
-                                Expression.stop(4.5, 12.5f),
-                                Expression.stop(7, 15.5f),
-                                Expression.stop(10, 18.5f),
-                                Expression.stop(13, 21.0f),
-                                Expression.stop(16, 23.0f)
+                                Expression.stop(6, 13.5f),
+                                Expression.stop(9, 16.5f),
+                                Expression.stop(12, 19.5f),
+                                Expression.stop(16, 22.0f)
                             )
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(3.2f),
+                        PropertyFactory.textHaloWidth(2.2f),
                         PropertyFactory.textHaloBlur(0.2f),
-                        PropertyFactory.textRadialOffset(0.65f),
+                        PropertyFactory.textRadialOffset(0.95f),
                         PropertyFactory.textVariableAnchor(
                             arrayOf(
                                 Property.TEXT_ANCHOR_TOP,
@@ -532,29 +544,33 @@ class SayMapController {
                     )
                 }
             )
-            // Tier B: Prominent wadis, sha'ibs, 3rooq, rawdas, dahls, hijras & famous fayads (rank == 3)
+            // Tier B: Mountains, nafuds, major wadis & prominent landmarks (rank == 3, zoom >= 9)
             s.addLayer(
                 SymbolLayer("say-names-mid-txt", "say-names-src").apply {
+                    minZoom = 9f
                     setFilter(Expression.eq(Expression.get("rank"), Expression.literal(3)))
                     setProperties(
+                        PropertyFactory.iconImage(Expression.get("icon")),
+                        PropertyFactory.iconSize(0.54f),
+                        PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
                         PropertyFactory.textField(Expression.get("name")),
                         PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
                         PropertyFactory.symbolSortKey(Expression.get("rank")),
                         PropertyFactory.textSize(
                             Expression.interpolate(
                                 Expression.linear(), Expression.zoom(),
-                                Expression.stop(6.5, 11.2f),
-                                Expression.stop(9, 13.8f),
-                                Expression.stop(12, 16.5f),
-                                Expression.stop(15, 18.8f),
-                                Expression.stop(18, 20.5f)
+                                Expression.stop(9, 13.0f),
+                                Expression.stop(12, 16.0f),
+                                Expression.stop(15, 18.2f),
+                                Expression.stop(18, 20.0f)
                             )
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.9f),
+                        PropertyFactory.textHaloWidth(2.2f),
                         PropertyFactory.textHaloBlur(0.2f),
-                        PropertyFactory.textRadialOffset(0.6f),
+                        PropertyFactory.textRadialOffset(0.85f),
                         PropertyFactory.textVariableAnchor(
                             arrayOf(
                                 Property.TEXT_ANCHOR_TOP,
@@ -575,29 +591,33 @@ class SayMapController {
                     )
                 }
             )
-            // Tier C: Fine desert micro-landmarks — sha'ibs, dunes/ta3s, jibals, wells, qaras, fayads (rank >= 4)
+            // Tier C: Fayads, sha'ibs, wells, ta's, sabkhas & fine micro-landmarks (rank >= 4, zoom >= 11.5)
             s.addLayer(
                 SymbolLayer("say-names-txt", "say-names-src").apply {
+                    minZoom = 11.5f
                     setFilter(Expression.gte(Expression.get("rank"), Expression.literal(4)))
                     setProperties(
+                        PropertyFactory.iconImage(Expression.get("icon")),
+                        PropertyFactory.iconSize(0.48f),
+                        PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
                         PropertyFactory.textField(Expression.get("name")),
                         PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
                         PropertyFactory.symbolSortKey(Expression.get("rank")),
                         PropertyFactory.textSize(
                             Expression.interpolate(
                                 Expression.linear(), Expression.zoom(),
-                                Expression.stop(8, 10.6f),
-                                Expression.stop(10.5, 12.8f),
-                                Expression.stop(13, 15.0f),
-                                Expression.stop(16, 17.2f),
-                                Expression.stop(18.5, 19.0f)
+                                Expression.stop(11.5, 12.2f),
+                                Expression.stop(13.5, 14.8f),
+                                Expression.stop(16, 17.0f),
+                                Expression.stop(18.5, 18.8f)
                             )
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.6f),
+                        PropertyFactory.textHaloWidth(2.2f),
                         PropertyFactory.textHaloBlur(0.2f),
-                        PropertyFactory.textRadialOffset(0.55f),
+                        PropertyFactory.textRadialOffset(0.8f),
                         PropertyFactory.textVariableAnchor(
                             arrayOf(
                                 Property.TEXT_ANCHOR_TOP,
@@ -652,6 +672,52 @@ class SayMapController {
                         PropertyFactory.textKeepUpright(true),
                         PropertyFactory.textLetterSpacing(0f),
                         PropertyFactory.textOptional(true)
+                    )
+                }
+            )
+        }
+        // 4b. Live Everyday City Services (groceries, pharmacies, fuel, mosques, restaurants) at zoom >= 14.3
+        if (s.getSource("say-live-pois-src") == null) {
+            s.addSource(GeoJsonSource("say-live-pois-src", emptyFc()))
+            s.addLayer(
+                SymbolLayer("say-live-pois-layer", "say-live-pois-src").apply {
+                    minZoom = 14.2f
+                    setProperties(
+                        PropertyFactory.iconImage(Expression.get("icon")),
+                        PropertyFactory.iconSize(
+                            Expression.interpolate(
+                                Expression.linear(), Expression.zoom(),
+                                Expression.stop(14.2, 0.56f),
+                                Expression.stop(16.5, 0.72f),
+                                Expression.stop(19.0, 0.86f)
+                            )
+                        ),
+                        PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.symbolSortKey(Expression.get("rank")),
+                        PropertyFactory.textField(Expression.get("name")),
+                        PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                        PropertyFactory.textSize(
+                            Expression.interpolate(
+                                Expression.linear(), Expression.zoom(),
+                                Expression.stop(14.2, 11.0f),
+                                Expression.stop(16.5, 13.0f),
+                                Expression.stop(19.0, 14.8f)
+                            )
+                        ),
+                        PropertyFactory.textColor(Expression.get("color")),
+                        PropertyFactory.textHaloColor(Expression.get("halo")),
+                        PropertyFactory.textHaloWidth(2.4f),
+                        PropertyFactory.textHaloBlur(0.25f),
+                        PropertyFactory.textOffset(arrayOf(0f, 1.15f)),
+                        PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                        PropertyFactory.textMaxWidth(9.5f),
+                        PropertyFactory.textPadding(2.0f),
+                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textKeepUpright(true),
+                        PropertyFactory.textLetterSpacing(0f),
+                        PropertyFactory.textOptional(false)
                     )
                 }
             )
@@ -1252,7 +1318,10 @@ class SayMapController {
                 setVis("say-tower-focus-layer", true)
                 setVis("say-major-dot", true)
                 setVis("say-major-txt", true)
+                setVis("say-live-pois-layer", true)
                 setVis("say-names-dot", true)
+                setVis("say-names-major-txt", true)
+                setVis("say-names-mid-txt", true)
                 setVis("say-names-txt", true)
                 setVis("say-hazards-glow", true)
                 setVis("say-hazards-layer", true)
@@ -1268,7 +1337,10 @@ class SayMapController {
                 setVis("say-tower-focus-layer", false)
                 setVis("say-major-dot", false)
                 setVis("say-major-txt", false)
+                setVis("say-live-pois-layer", false)
                 setVis("say-names-dot", false)
+                setVis("say-names-major-txt", false)
+                setVis("say-names-mid-txt", false)
                 setVis("say-names-txt", false)
                 setVis("say-hazards-glow", false)
                 setVis("say-hazards-layer", false)
@@ -1284,7 +1356,10 @@ class SayMapController {
                 setVis("say-tower-focus-layer", false)
                 setVis("say-major-dot", false)
                 setVis("say-major-txt", false)
+                setVis("say-live-pois-layer", false)
                 setVis("say-names-dot", false)
+                setVis("say-names-major-txt", false)
+                setVis("say-names-mid-txt", false)
                 setVis("say-names-txt", false)
                 setVis("say-hazards-glow", true)
                 setVis("say-hazards-layer", true)
@@ -1902,8 +1977,158 @@ class SayMapController {
         }.getOrNull()
     }
 
+    private fun registerPoiAndDesertBadges(s: Style) = runCatching {
+        fun drawBadge(bgHex: String, glyph: String): android.graphics.Bitmap {
+            val size = 48
+            val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            val cx = size / 2f
+            val cy = size / 2f
+            val r = size * 0.43f
+            val shadow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb(80, 0, 0, 0)
+            }
+            canvas.drawCircle(cx, cy + 1.5f, r, shadow)
+            val bg = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.parseColor(bgHex)
+            }
+            canvas.drawCircle(cx, cy, r, bg)
+            val border = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = 3.2f
+            }
+            canvas.drawCircle(cx, cy, r - 1.5f, border)
+            val fg = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = 3.2f
+                strokeCap = android.graphics.Paint.Cap.ROUND
+                strokeJoin = android.graphics.Paint.Join.ROUND
+            }
+            val fillFg = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                style = android.graphics.Paint.Style.FILL
+            }
+            when (glyph) {
+                "cross" -> {
+                    canvas.drawLine(cx, cy - 8f, cx, cy + 8f, fg)
+                    canvas.drawLine(cx - 8f, cy, cx + 8f, cy, fg)
+                }
+                "cart" -> {
+                    canvas.drawRect(cx - 7f, cy - 3f, cx + 7f, cy + 6f, fillFg)
+                    canvas.drawArc(cx - 5f, cy - 9f, cx + 5f, cy + 1f, 180f, 180f, false, fg)
+                }
+                "fuel" -> {
+                    val p = android.graphics.Path().apply {
+                        moveTo(cx, cy - 9f)
+                        quadTo(cx + 8f, cy + 1f, cx, cy + 9f)
+                        quadTo(cx - 8f, cy + 1f, cx, cy - 9f)
+                        close()
+                    }
+                    canvas.drawPath(p, fillFg)
+                }
+                "mosque" -> {
+                    val p = android.graphics.Path().apply {
+                        moveTo(cx - 8f, cy + 6f)
+                        lineTo(cx - 8f, cy + 1f)
+                        quadTo(cx, cy - 11f, cx + 8f, cy + 1f)
+                        lineTo(cx + 8f, cy + 6f)
+                        close()
+                    }
+                    canvas.drawPath(p, fillFg)
+                }
+                "food" -> {
+                    canvas.drawLine(cx - 4f, cy - 8f, cx - 4f, cy + 8f, fg)
+                    canvas.drawLine(cx + 4f, cy - 8f, cx + 4f, cy + 8f, fg)
+                    canvas.drawCircle(cx + 4f, cy - 5f, 3.2f, fillFg)
+                }
+                "wadi" -> {
+                    val p = android.graphics.Path().apply {
+                        moveTo(cx - 9f, cy - 2f)
+                        quadTo(cx - 4f, cy - 7f, cx, cy - 2f)
+                        quadTo(cx + 4f, cy + 3f, cx + 9f, cy - 2f)
+                    }
+                    canvas.drawPath(p, fg)
+                    val p2 = android.graphics.Path().apply {
+                        moveTo(cx - 9f, cy + 4f)
+                        quadTo(cx - 4f, cy - 1f, cx, cy + 4f)
+                        quadTo(cx + 4f, cy + 9f, cx + 9f, cy + 4f)
+                    }
+                    canvas.drawPath(p2, fg)
+                }
+                "leaf" -> {
+                    val p = android.graphics.Path().apply {
+                        moveTo(cx, cy - 9f)
+                        quadTo(cx + 9f, cy - 2f, cx, cy + 8f)
+                        quadTo(cx - 9f, cy - 2f, cx, cy - 9f)
+                        close()
+                    }
+                    canvas.drawPath(p, fillFg)
+                }
+                "dune" -> {
+                    val p = android.graphics.Path().apply {
+                        moveTo(cx - 10f, cy + 6f)
+                        quadTo(cx - 2f, cy - 9f, cx + 10f, cy + 6f)
+                        close()
+                    }
+                    canvas.drawPath(p, fillFg)
+                }
+                "peak" -> {
+                    val p = android.graphics.Path().apply {
+                        moveTo(cx, cy - 9f)
+                        lineTo(cx + 9f, cy + 7f)
+                        lineTo(cx - 9f, cy + 7f)
+                        close()
+                    }
+                    canvas.drawPath(p, fillFg)
+                }
+                "drop" -> {
+                    val p = android.graphics.Path().apply {
+                        moveTo(cx, cy - 9f)
+                        quadTo(cx + 8f, cy + 2f, cx, cy + 9f)
+                        quadTo(cx - 8f, cy + 2f, cx, cy - 9f)
+                        close()
+                    }
+                    canvas.drawPath(p, fillFg)
+                }
+                else -> {
+                    val p = android.graphics.Path().apply {
+                        moveTo(cx, cy - 8f)
+                        lineTo(cx + 8f, cy)
+                        lineTo(cx, cy + 8f)
+                        lineTo(cx - 8f, cy)
+                        close()
+                    }
+                    canvas.drawPath(p, fillFg)
+                }
+            }
+            return bmp
+        }
+
+        val badges = listOf(
+            Triple("live-poi-grocery", "#16A34A", "cart"),
+            Triple("live-poi-pharmacy", "#DC2626", "cross"),
+            Triple("live-poi-fuel", "#EA580C", "fuel"),
+            Triple("live-poi-mosque", "#0D9488", "mosque"),
+            Triple("live-poi-restaurant", "#D97706", "food"),
+            Triple("desert-wadi", "#1565C0", "wadi"),
+            Triple("desert-fayad", "#1B5E20", "leaf"),
+            Triple("desert-dune", "#C62828", "dune"),
+            Triple("desert-jabal", "#3E2723", "peak"),
+            Triple("desert-water", "#1565C0", "drop"),
+            Triple("desert-hijra", "#1E1E1E", "diamond")
+        )
+        for ((key, color, glyph) in badges) {
+            if (s.getImage(key) == null) {
+                s.addImage(key, drawBadge(color, glyph))
+            }
+        }
+    }
+
     fun updateNames(list: List<NamedPlace>, darkBase: Boolean = false, themeId: String = "sahara") {
-        val halo = if (darkBase) "#0B1220" else "#FFFFFF"
+        // Crisp bright white halo (#FFFFFF, width 2.2) keeps saturated Rahhal/Sayyari category labels legible on every map
+        val halo = "#FFFFFF"
         val feats = JSONArray()
         list.forEach { p ->
             val txtColor = p.colorForTheme(themeId, darkBase)
@@ -1913,6 +2138,8 @@ class SayMapController {
                     p.lng,
                     JSONObject()
                         .put("name", sanitizeMapLabel(p.displayName))
+                        .put("kind", p.kind)
+                        .put("icon", p.iconBadgeKey)
                         .put("color", txtColor)
                         .put("dotColor", p.dotColorHex)
                         .put("halo", halo)
@@ -1926,9 +2153,31 @@ class SayMapController {
     fun updateMajorPois(list: List<MajorPoi>) {
         val feats = JSONArray()
         list.forEach { p ->
-            feats.put(pointFeature(p.lat, p.lng, JSONObject().put("name", sanitizeMapLabel(p.name)).put("color", p.colorHex)))
+            feats.put(pointFeature(p.lat, p.lng, JSONObject().put("name", sanitizeMapLabel(p.name)).put("kind", p.kind).put("color", p.colorHex)))
         }
         setGeoJson("say-major-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
+    }
+
+    fun updateLivePois(list: List<LiveViewportPoi>, darkBase: Boolean = false) {
+        val halo = if (darkBase) "#0B1220" else "#FFFFFF"
+        val feats = JSONArray()
+        list.forEach { p ->
+            feats.put(
+                pointFeature(
+                    p.lat,
+                    p.lng,
+                    JSONObject()
+                        .put("name", sanitizeMapLabel(p.name))
+                        .put("kind", p.kind)
+                        .put("category", p.kind)
+                        .put("icon", p.iconKey)
+                        .put("color", if (darkBase) p.satelliteColorHex else p.colorHex)
+                        .put("halo", halo)
+                        .put("rank", p.sortRank)
+                )
+            )
+        }
+        setGeoJson("say-live-pois-src", JSONObject().put("type", "FeatureCollection").put("features", feats).toString())
     }
 
     fun updateTracks(on: Boolean) {
@@ -1942,10 +2191,10 @@ class SayMapController {
                     minZoom = 7f
                     setFilter(Expression.eq(Expression.get("class"), Expression.literal("track")))
                     setProperties(
-                        PropertyFactory.lineColor("#B45309"),
-                        PropertyFactory.lineWidth(2.8f),
-                        PropertyFactory.lineOpacity(0.95f),
-                        PropertyFactory.lineDasharray(arrayOf(2f, 1.2f))
+                        PropertyFactory.lineColor("#4A3B2C"),
+                        PropertyFactory.lineWidth(2.4f),
+                        PropertyFactory.lineOpacity(0.92f),
+                        PropertyFactory.lineDasharray(arrayOf(3f, 2f))
                     )
                 }
                 s.addLayer(layer)

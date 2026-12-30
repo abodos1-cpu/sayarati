@@ -190,10 +190,11 @@ val kNearbyCats = listOf(
     NearbyCat("fuel", "محطة بنزين", "⛽", """["amenity"="fuel"]"""),
     NearbyCat("cafe", "كوفي", "☕", """["amenity"="cafe"]"""),
     NearbyCat("pharmacy", "صيدلية", "💊", """["amenity"="pharmacy"]"""),
-    NearbyCat("mosque", "مسجد", "🕌", """["amenity"="place_of_worship"]["religion"="muslim"]"""),
-    NearbyCat("restaurant", "مطعم", "🍽️", """["amenity"~"^(restaurant|fast_food)$"]"""),
+    NearbyCat("mosque", "مسجد", "🕌", """["amenity"="place_of_worship"]"""),
+    NearbyCat("restaurant", "مطعم", "🍽️", """["amenity"~"^(restaurant|fast_food|cafe)$"]"""),
     NearbyCat("hospital", "مستشفى", "🏥", """["amenity"~"^(hospital|clinic)$"]"""),
-    NearbyCat("market", "سوبرماركت", "🛒", """["shop"~"^(supermarket|convenience)$"]"""),
+    NearbyCat("market", "بقالة / تموينات", "🛒", """["shop"~"^(supermarket|convenience|grocery)$"]"""),
+    NearbyCat("car_repair", "بنشر / ورشة", "🔧", """["shop"~"^(car_repair|tyres)$"]"""),
     NearbyCat("atm", "صراف / بنك", "🏧", """["amenity"~"^(atm|bank)$"]"""),
     NearbyCat("hotel", "فندق", "🏨", """["tourism"~"^(hotel|motel|guest_house)$"]"""),
     NearbyCat("mall", "مول", "🛍️", """["shop"="mall"]"""),
@@ -342,83 +343,58 @@ data class NamedPlace(
     val displayName: String
         get() = name
 
-    /** Theme-aware cartographic label color matching Saudi desert maps (Sahara & Rahal themes + Satellite) */
-    fun colorForTheme(themeId: String, darkBase: Boolean): String {
-        if (darkBase) return satelliteColorHex
-        return when (themeId) {
-            "rahal" -> when (kind) {
-                "nafud", "ta3s" -> "#0E7490"   // عروق وطعوس ونفود ونقا — تركوازي رحال
-                "water", "wadi" -> "#1D4ED8"   // غدران وقلات وآبار وأودية — أزرق ملكي
-                "reserve" -> "#3F7D20"         // محميات ملكية — أخضر زيتوني هادئ
-                "hijra" -> "#991B1B"           // قرى وهجر — أحمر داكن
-                "rawda" -> "#166534"           // روضات — أخضر غامق
-                "dahl", "jabal", "fayad", "laba" -> "#1E293B" // دحول وغيران وجبال وقارات وفياض — حبري داكن
-                else -> "#1E293B"
-            }
-            "sahara" -> when (kind) {
-                "hijra" -> "#B91C1C"           // هجر وقرى ومراكز — أحمر الصحراء
-                "reserve" -> "#15803D"         // محميات ملكية — أخضر واضح
-                "jabal" -> "#14532D"           // جبال وقمم — أخضر جبلي داكن
-                "rawda" -> "#166534"           // روضات ورياض — أخضر زمردي
-                "water" -> "#0369A1"           // غدران وآبار وعيون — أزرق مائي
-                "nafud" -> "#7C2D12"           // نفود وعروق — بني صحراوي
-                "laba" -> "#334155"            // حرّات ولابة — رمادي بركاني
-                else -> "#111827"              // شعبان وفياض وطعوس ونقا ودحول — أسود صريح بهالة بيضاء
-            }
-            else -> colorHex
+    /** Category icon marker for distinct desert cartographic rendering */
+    val iconBadgeKey: String
+        get() = when (kind) {
+            "wadi", "sabkha" -> "desert-wadi"
+            "fayad", "rawda", "reserve" -> "desert-fayad"
+            "ta3s", "nafud" -> "desert-dune"
+            "jabal", "dahl", "laba" -> "desert-jabal"
+            "water" -> "desert-water"
+            "hijra" -> "desert-hijra"
+            else -> "desert-jabal"
         }
-    }
 
-    /** High-contrast colors for light desert topographic themes (matching Saudi kashta maps) */
+    /** Normalized category group ID for map settings filter toggles & summary counts */
+    val categoryGroup: String
+        get() = when (kind) {
+            "wadi", "sabkha" -> "wadi"
+            "jabal", "dahl", "laba" -> "jabal"
+            "fayad", "rawda", "reserve" -> "fayad"
+            "nafud", "ta3s" -> "nafud"
+            "water" -> "water"
+            "hijra" -> "hijra"
+            else -> "other"
+        }
+
+    /** Rahhal Pro & Sahara Classic cartographic label color (paired with crisp #FFFFFF 2.2px halo across all bases) */
+    fun colorForTheme(themeId: String, darkBase: Boolean): String = colorHex
+
+    /** Exact Rahhal Pro & Sahara Classic category-coded desert label colors */
     val colorHex: String
         get() = when (kind) {
-            "hijra" -> "#B91C1C"    // هجر وقرى ومراكز — أحمر عنابي واضح
-            "reserve" -> "#15803D"  // محميات ملكية ومتنزهات — أخضر غامق
-            "wadi" -> "#0F172A"     // أودية وشعبان وتلاع — أسود غامق واضح
-            "fayad" -> "#111827"    // فياض وقيعان وخبرا — أسود غامق
-            "rawda" -> "#166534"    // رياض وروضات — أخضر زمردي داكن
-            "ta3s" -> "#7C2D12"     // طعوس ونقا ونازيات — بني رملي غامق
-            "nafud" -> "#9A3412"    // نفود وعروق وصحاري — برتقالي بني داكن
-            "jabal" -> "#14532D"    // جبال وقمم وهضاب — أخضر جبلي داكن
-            "dahl" -> "#3B0764"     // دحول وغيران وكهوف — بنفسجي صخري داكن
-            "laba" -> "#334155"     // حرّات ولابة — رمادي بركاني داكن
-            "water" -> "#0369A1"    // آبار وغدران وعيون — أزرق مائي
-            else -> "#1E293B"
+            "nafud", "ta3s" -> "#C62828"                 // نفود وطعوس — أحمر قرمزي
+            "wadi", "water", "sabkha" -> "#1565C0"       // أودية وآبار وسبخات — أزرق بحري غامق
+            "fayad", "rawda", "reserve" -> "#1B5E20"     // فياض وروضات ومحميات — أخضر غامق
+            "jabal", "dahl", "laba" -> "#3E2723"         // جبال ودحول ولابات — بني غامق فحمي
+            "hijra" -> "#1E1E1E"                         // هجر وقرى — أسود فحمي
+            else -> "#1E1E1E"
         }
 
-    /** Bright high-contrast colors for dark satellite imagery */
+    /** High-contrast variant retained for dark-only badges */
     val satelliteColorHex: String
         get() = when (kind) {
-            "hijra" -> "#FCA5A5"
-            "reserve" -> "#86EFAC"
-            "wadi" -> "#BAE6FD"
-            "fayad" -> "#67E8F9"
-            "rawda" -> "#4ADE80"
-            "ta3s" -> "#FCD34D"
-            "nafud" -> "#FDBA74"
-            "jabal" -> "#FDE047"
-            "dahl" -> "#E9D5FF"
-            "laba" -> "#CBD5E1"
-            "water" -> "#38BDF8"
+            "nafud", "ta3s" -> "#EF5350"
+            "wadi", "water", "sabkha" -> "#42A5F5"
+            "fayad", "rawda", "reserve" -> "#66BB6A"
+            "jabal", "dahl", "laba" -> "#BCAAA4"
+            "hijra" -> "#E2E8F0"
             else -> "#FFFFFF"
         }
 
-    /** Dot / marker accent color */
+    /** Dot / marker accent color aligned with category colors */
     val dotColorHex: String
-        get() = when (kind) {
-            "hijra" -> "#DC2626"
-            "reserve" -> "#16A34A"
-            "wadi" -> "#0284C7"
-            "fayad" -> "#06B6D4"
-            "rawda" -> "#22C55E"
-            "ta3s" -> "#0891B2"
-            "nafud" -> "#EA580C"
-            "jabal" -> "#475569"
-            "dahl" -> "#7E22CE"
-            "laba" -> "#64748B"
-            "water" -> "#0EA5E9"
-            else -> "#64748B"
-        }
+        get() = colorHex
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("n", name)
@@ -477,6 +453,76 @@ data class MajorPoi(
             kind = o.getString("k"),
             lat = o.getDouble("la"),
             lng = o.getDouble("lo")
+        )
+    }
+}
+
+/** Live everyday city service POI rendered on the map at zoom >= 14.5 with distinct badge & clickable Arabic label */
+data class LiveViewportPoi(
+    val name: String,
+    val kind: String, // "grocery", "pharmacy", "fuel", "mosque", "restaurant"
+    val lat: Double,
+    val lng: Double,
+    val sub: String = ""
+) {
+    val labelAr: String
+        get() = when (kind) {
+            "grocery" -> "تموينات / بقالة"
+            "pharmacy" -> "صيدلية"
+            "fuel" -> "محطة بنزين"
+            "mosque" -> "مسجد"
+            "restaurant" -> "مطعم / كوفي"
+            else -> "خدمة"
+        }
+
+    val iconKey: String
+        get() = "live-poi-$kind"
+
+    val colorHex: String
+        get() = when (kind) {
+            "grocery" -> "#16A34A"
+            "pharmacy" -> "#DC2626"
+            "fuel" -> "#EA580C"
+            "mosque" -> "#0D9488"
+            "restaurant" -> "#D97706"
+            else -> "#2563EB"
+        }
+
+    val satelliteColorHex: String
+        get() = when (kind) {
+            "grocery" -> "#86EFAC"
+            "pharmacy" -> "#FCA5A5"
+            "fuel" -> "#FDBA74"
+            "mosque" -> "#5EEAD4"
+            "restaurant" -> "#FCD34D"
+            else -> "#93C5FD"
+        }
+
+    val sortRank: Int
+        get() = when (kind) {
+            "fuel" -> 1
+            "pharmacy" -> 2
+            "grocery" -> 3
+            "mosque" -> 4
+            "restaurant" -> 5
+            else -> 6
+        }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("n", name)
+        put("k", kind)
+        put("la", lat)
+        put("lo", lng)
+        if (sub.isNotBlank()) put("s", sub)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): LiveViewportPoi = LiveViewportPoi(
+            name = o.getString("n"),
+            kind = o.getString("k"),
+            lat = o.getDouble("la"),
+            lng = o.getDouble("lo"),
+            sub = o.optString("s", "")
         )
     }
 }

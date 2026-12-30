@@ -1754,7 +1754,17 @@ fun MainMapScreen(
                             advisorInitialTab = 0
                             sheet = ActiveSheet.AI_ADVISOR
                         },
-                        onDismiss = { vm.dismissAdvisorCarCard() }
+                        onDismiss = { vm.dismissAdvisorCarCard() },
+                        onNavigatePlace = { p ->
+                            vm.dismissAdvisorCarCard()
+                            sheet = ActiveSheet.NONE
+                            vm.startNavigation(p.lat, p.lng, p.name)
+                        },
+                        onShowPlaceOnMap = { p ->
+                            vm.dismissAdvisorCarCard()
+                            sheet = ActiveSheet.NONE
+                            vm.showPlacesOnMap(p.name, listOf(p), selectedIndex = 0)
+                        }
                     )
                 }
                 if (showAdvisorErrorCard) {
@@ -2628,7 +2638,8 @@ fun MainMapScreen(
                             vm.navigateToCampSpot()
                         },
                         onToggleBackTrail = { vm.toggleBackMode() },
-                        backTrailActive = backMode
+                        backTrailActive = backMode,
+                        onDesertPackChanged = { vm.refreshDesertNamesAfterImport() }
                     )
                 }
                 ActiveSheet.SHORTCUT_PICKER -> ShortcutPickerSheetContent(
@@ -2714,7 +2725,15 @@ fun MainMapScreen(
                     onExecuteAction = { act, q -> executeAdvisorAction(act, q) },
                     onOpenOfflineMaps = { sheet = ActiveSheet.OFFLINE },
                     onOpenDesertSos = { sheet = ActiveSheet.DESERT_SOS },
-                    onOpenConvoy = { sheet = ActiveSheet.CONVOY }
+                    onOpenConvoy = { sheet = ActiveSheet.CONVOY },
+                    onNavigatePlace = { p ->
+                        sheet = ActiveSheet.NONE
+                        vm.startNavigation(p.lat, p.lng, p.name)
+                    },
+                    onShowPlaceOnMap = { p ->
+                        sheet = ActiveSheet.NONE
+                        vm.showPlacesOnMap(p.name, listOf(p), selectedIndex = 0)
+                    }
                 )
                 ActiveSheet.TRIP_PLANNER -> MultiStopPlannerSheetContent(
                     vm = vm,

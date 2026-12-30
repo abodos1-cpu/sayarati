@@ -5,7 +5,10 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.provider.OpenableColumns
 import android.view.Surface as AndroidSurface
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -26,11 +29,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Mosque
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,7 +69,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.DesertGuideEngine
+import com.example.sayarati.data.DesertPackImporter
 import com.example.sayarati.data.DesertWeather
+import com.example.sayarati.data.OsmNamesRepo
 import com.example.sayarati.model.ConvoyCampSpot
 import com.example.sayarati.ui.components.FireAndCampDiagramCard
 import com.example.sayarati.ui.components.KashtaAllInOneCompassCard
@@ -77,7 +84,9 @@ import com.example.sayarati.ui.theme.SayMuted
 import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayTextSecondary
 import com.example.sayarati.ui.theme.SayTileBg
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -99,7 +108,8 @@ fun DesertGuideSheetContent(
     onSetCampHere: (() -> Unit)? = null,
     onNavigateToCamp: (() -> Unit)? = null,
     onToggleBackTrail: (() -> Unit)? = null,
-    backTrailActive: Boolean = false
+    backTrailActive: Boolean = false,
+    onDesertPackChanged: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -111,6 +121,43 @@ fun DesertGuideSheetContent(
     var weather by remember(lat, lng) { mutableStateOf<DesertWeather?>(null) }
     var loadingWeather by remember(lat, lng) { mutableStateOf(true) }
     var activeTab by remember { mutableIntStateOf(0) }
+
+    // Custom offline desert names pack importer (GPX / KML / GeoJSON / CSV via zero-permission SAF)
+    var totalDesertNames by remember { mutableIntStateOf(OsmNamesRepo.totalCount()) }
+    var customPackCount by remember { mutableIntStateOf(OsmNamesRepo.customPackCount()) }
+    var importingPack by remember { mutableStateOf(false) }
+    var packStatusMsg by remember { mutableStateOf<String?>(null) }
+
+    val packPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importingPack = true
+        packStatusMsg = null
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val fileName = runCatching {
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull().orEmpty()
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.let { stream ->
+                        DesertPackImporter.importStream(stream, fileName)
+                    } ?: DesertPackImporter.ImportResult(0, 0, OsmNamesRepo.customPackCount(), "", "تعذر قراءة الملف المختار")
+                }.getOrElse {
+                    DesertPackImporter.ImportResult(0, 0, OsmNamesRepo.customPackCount(), "", "حدث خطأ أثناء قراءة الملف")
+                }
+            }
+            importingPack = false
+            totalDesertNames = OsmNamesRepo.totalCount()
+            customPackCount = res.totalCustomCount
+            packStatusMsg = res.message
+            if (res.importedCount > 0) {
+                onDesertPackChanged?.invoke()
+            }
+        }
+    }
 
     var deviceAzimuth by remember { mutableFloatStateOf(0f) }
     var devicePitch by remember { mutableFloatStateOf(0f) }
@@ -567,6 +614,115 @@ fun DesertGuideSheetContent(
                     color = SayMuted,
                     fontSize = 11.sp
                 )
+            }
+        }
+
+        // Offline Desert Names Pack Card (GPX / KML / GeoJSON / CSV — Zero-Permission SAF)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = SayTileBg,
+            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "🗺️ حزم أسماء البر (أودية، فياض، شعبان، آبار)",
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = SayGreen.copy(alpha = 0.18f)
+                    ) {
+                        Text(
+                            "$totalDesertNames معلم",
+                            color = SayGreen,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Text(
+                    "استورد ملفات مواقع برية جاهزة بصيغة GPX أو KML أو GeoJSON أو CSV لتظهر فوراً على الخريطة وفي البحث بدون إنترنت.",
+                    color = SayTextSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+                if (customPackCount > 0) {
+                    Text(
+                        "الحزمة المخصصة المستوردة حالياً: $customPackCount معلم بري محفوظ بدون نت ✅",
+                        color = Color(0xFF86EFAC),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                packStatusMsg?.let { msg ->
+                    Text(
+                        msg,
+                        color = if (msg.contains("✅")) SayGreen else SayAmber,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (!importingPack) {
+                                packPickerLauncher.launch(arrayOf("*/*"))
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("desert_pack_import_btn")
+                    ) {
+                        if (importingPack) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        } else {
+                            Icon(Icons.Filled.UploadFile, contentDescription = "استيراد حزمة أسماء بر", tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("استيراد حزمة أسماء بر", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        }
+                    }
+                    if (customPackCount > 0) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { OsmNamesRepo.clearCustomPack() }
+                                    totalDesertNames = OsmNamesRepo.totalCount()
+                                    customPackCount = OsmNamesRepo.customPackCount()
+                                    packStatusMsg = "تم مسح الحزمة المخصصة والعودة للقاعدة الأساسية"
+                                    onDesertPackChanged?.invoke()
+                                }
+                            },
+                            border = BorderStroke(1.dp, SayRed.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("desert_pack_clear_btn")
+                        ) {
+                            Icon(Icons.Filled.DeleteOutline, contentDescription = "مسح الحزمة المخصصة", tint = SayRed, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("مسح", color = SayRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(10.dp))

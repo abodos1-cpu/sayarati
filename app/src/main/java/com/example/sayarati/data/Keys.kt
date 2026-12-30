@@ -38,11 +38,25 @@ object Keys {
     val sentinel: String
         get() = get("sentinel")
 
+    private val builtInTomTomKey: String
+        get() = com.example.sayarati.BuildConfig.TOMTOM_API_KEY.trim()
+            .takeIf { isSet(it) }
+            .orEmpty()
+
+    fun hasBuiltInTomTomKey(): Boolean = builtInTomTomKey.isNotBlank()
+
+    fun hasCustomTomTomKey(): Boolean = isSet(get("tomtom"))
+
     val tomTom: String
-        get() = get("tomtom")
+        get() = get("tomtom").ifBlank { builtInTomTomKey }
 
     val googleRoutes: String
         get() = get("google_routes")
+
+    val googlePlaces: String
+        get() = get("google_places")
+
+    fun hasGooglePlacesKey(): Boolean = isSet(googlePlaces)
 
     val elevenLabs: String
         get() = get("elevenlabs")
@@ -61,7 +75,8 @@ object Keys {
 
     fun hasGeminiKey(): Boolean = isSet(gemini)
 
-    fun isSet(v: String): Boolean = v.isNotBlank() && !v.startsWith("YOUR")
+    fun isSet(v: String): Boolean =
+        v.isNotBlank() && !v.startsWith("YOUR") && !v.endsWith("_DEFAULT_VALUE")
 
     fun raw(key: String): String = get(key)
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
 import com.example.sayarati.model.ConvoyCampSpot
+import com.example.sayarati.model.NamedPlace
 import com.example.sayarati.model.Pt
 import java.io.File
 import java.text.SimpleDateFormat
@@ -11,19 +12,40 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
+data class GpxWaypoint(
+    val name: String,
+    val lat: Double,
+    val lng: Double,
+    val type: String = "",
+    val desc: String = ""
+)
+
 data class GpxImportResult(
     val name: String,
     val points: List<Pt>,
-    val campSpot: ConvoyCampSpot?
+    val campSpot: ConvoyCampSpot?,
+    val waypoints: List<GpxWaypoint> = emptyList()
 )
 
 /**
- * Pure Kotlin GPX 1.1 encoder/decoder for offline desert safe-trail sharing among convoy members.
+ * Pure Kotlin GPX 1.1 encoder/decoder for offline desert safe-trail sharing AND bulk desert
+ * landmark packs (supporting tens of thousands of `<wpt>` tags with `<name>`, `<type>`, `<desc>`).
  * Works 100% offline with zero extra dependencies and uses Android FileProvider (zero storage permissions).
  */
 object GpxTrailCodec {
 
     private const val MAX_IMPORT_POINTS = 10_000
+    private const val MAX_IMPORT_WAYPOINTS = 50_000
+
+    private val LAT_ATTR_RE = Regex("""\blat\s*=\s*["']([-+]?\d+(?:\.\d+)?)["']""", RegexOption.IGNORE_CASE)
+    private val LON_ATTR_RE = Regex("""\blon\s*=\s*["']([-+]?\d+(?:\.\d+)?)["']""", RegexOption.IGNORE_CASE)
+    private val WPT_TAG_RE = Regex("""<wpt\b([^>]*)>([\s\S]*?)</wpt>""", RegexOption.IGNORE_CASE)
+    private val RTEPT_TAG_RE = Regex("""<rtept\b([^>]*)>([\s\S]*?)</rtept>""", RegexOption.IGNORE_CASE)
+    private val NAME_TAG_RE = Regex("""<name\b[^>]*>([\s\S]*?)</name>""", RegexOption.IGNORE_CASE)
+    private val TYPE_TAG_RE = Regex("""<(?:type|sym)\b[^>]*>([\s\S]*?)</(?:type|sym)>""", RegexOption.IGNORE_CASE)
+    private val DESC_TAG_RE = Regex("""<(?:desc|cmt)\b[^>]*>([\s\S]*?)</(?:desc|cmt)>""", RegexOption.IGNORE_CASE)
+    private val CDATA_RE = Regex("""<!\[CDATA\[([\s\S]*?)]]>""")
+    private val STRIP_TAGS_RE = Regex("""<[^>]+>""")
 
     private fun xmlEscape(raw: String): String = raw
         .replace("&", "&amp;")
@@ -31,6 +53,18 @@ object GpxTrailCodec {
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
         .replace("'", "&apos;")
+
+    private fun cleanXmlText(raw: String, maxLen: Int = 80): String = raw
+        .replace(CDATA_RE, "$1")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace(STRIP_TAGS_RE, "")
+        .trim()
+        .take(maxLen)
 
     private fun isoUtc(ms: Long): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
@@ -91,20 +125,81 @@ object GpxTrailCodec {
     }
 
     /**
-     * Parses a GPX 1.1/1.0 XML document (tracks `<trkpt>`, routes `<rtept>`, and optional `<wpt>` camp pin).
+     * Extracts ALL `<wpt>` waypoints (with `<name>`, `<type>`/`<sym>`, and `<desc>`/`<cmt>`)
+     * from a GPX document, supporting any attribute order and up to 50,000 landmarks.
+     */
+    fun parseWaypoints(xml: String): Pair<List<GpxWaypoint>, Int> {
+        if (xml.isBlank()) return emptyList<GpxWaypoint>() to 0
+        val out = ArrayList<GpxWaypoint>(256)
+        var skipped = 0
+
+        fun scanTag(regex: Regex) {
+            for (m in regex.findAll(xml)) {
+                if (out.size >= MAX_IMPORT_WAYPOINTS) break
+                val attrs = m.groupValues[1]
+                val body = m.groupValues[2]
+                val lat = LAT_ATTR_RE.find(attrs)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                val lng = LON_ATTR_RE.find(attrs)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                if (lat == null || lng == null || !lat.isFinite() || !lng.isFinite() ||
+                    lat !in -90.0..90.0 || lng !in -180.0..180.0 || (lat == 0.0 && lng == 0.0)
+                ) {
+                    skipped++
+                    continue
+                }
+                val rawName = NAME_TAG_RE.find(body)?.groupValues?.getOrNull(1)?.let { cleanXmlText(it, 80) }.orEmpty()
+                val rawType = TYPE_TAG_RE.find(body)?.groupValues?.getOrNull(1)?.let { cleanXmlText(it, 48) }.orEmpty()
+                val rawDesc = DESC_TAG_RE.find(body)?.groupValues?.getOrNull(1)?.let { cleanXmlText(it, 120) }.orEmpty()
+                if (rawName.isBlank()) {
+                    skipped++
+                    continue
+                }
+                out.add(GpxWaypoint(name = rawName, lat = lat, lng = lng, type = rawType, desc = rawDesc))
+            }
+        }
+
+        scanTag(WPT_TAG_RE)
+        // Fallback to named <rtept> entries only if the GPX file contains zero <wpt> tags
+        if (out.isEmpty()) {
+            scanTag(RTEPT_TAG_RE)
+        }
+        return out to skipped
+    }
+
+    /**
+     * Converts GPX waypoints directly into classified `NamedPlace` records aligned with Rahhal/Sayyari zoom tiers.
+     */
+    fun parseWaypointsToNamedPlaces(xml: String): Pair<List<NamedPlace>, Int> {
+        val (wpts, skippedInitial) = parseWaypoints(xml)
+        var skipped = skippedInitial
+        val places = ArrayList<NamedPlace>(wpts.size)
+        for (w in wpts) {
+            if (w.name.length < 2) {
+                skipped++
+                continue
+            }
+            val kind = OsmNamesRepo.classifyCustomDesertKind(w.name, w.type, w.desc)
+            val rank = when (kind) {
+                "reserve", "nafud" -> 2
+                "jabal", "wadi", "dahl", "laba" -> 3
+                else -> 4
+            }
+            places.add(NamedPlace(name = w.name, kind = kind, lat = w.lat, lng = w.lng, rank = rank))
+        }
+        return places to skipped
+    }
+
+    /**
+     * Parses a GPX 1.1/1.0 XML document (tracks `<trkpt>`, routes `<rtept>`, optional camp pin,
+     * AND all `<wpt>` desert waypoints with `<name>`, `<type>`, `<desc>`).
      */
     fun parseGpx(xml: String): GpxImportResult {
-        if (xml.isBlank()) return GpxImportResult("مسار مستورد", emptyList(), null)
+        if (xml.isBlank()) return GpxImportResult("مسار مستورد", emptyList(), null, emptyList())
 
-        val nameMatch = Regex("""<trk>[\s\S]*?<name>(.*?)</name>""", RegexOption.IGNORE_CASE).find(xml)
-            ?: Regex("""<name>(.*?)</name>""", RegexOption.IGNORE_CASE).find(xml)
+        val nameMatch = Regex("""<trk>[\s\S]*?<name>([\s\S]*?)</name>""", RegexOption.IGNORE_CASE).find(xml)
+            ?: Regex("""<metadata>[\s\S]*?<name>([\s\S]*?)</name>""", RegexOption.IGNORE_CASE).find(xml)
+            ?: Regex("""<name>([\s\S]*?)</name>""", RegexOption.IGNORE_CASE).find(xml)
         val rawName = nameMatch?.groupValues?.getOrNull(1)
-            ?.replace("&amp;", "&")
-            ?.replace("&lt;", "<")
-            ?.replace("&gt;", ">")
-            ?.replace("&quot;", "\"")
-            ?.replace("&apos;", "'")
-            ?.trim()
+            ?.let { cleanXmlText(it, 80) }
             .orEmpty()
             .ifBlank { "مسار كشتة مستورد" }
 
@@ -128,24 +223,25 @@ object GpxTrailCodec {
             }
         }
 
-        // Parse optional camp waypoint (<wpt>)
-        val wptRegex = Regex(
-            """<wpt\b[^>]*\blat=["'](-?\d+(?:\.\d+)?)["'][^>]*\blon=["'](-?\d+(?:\.\d+)?)["'][^>]*>([\s\S]*?)</wpt>""",
-            RegexOption.IGNORE_CASE
-        )
-        val wptMatch = wptRegex.find(xml)
-        val campSpot = wptMatch?.let { m ->
-            val lat = m.groupValues[1].toDoubleOrNull()
-            val lng = m.groupValues[2].toDoubleOrNull()
-            val body = m.groupValues[3]
-            val wptName = Regex("""<name>(.*?)</name>""", RegexOption.IGNORE_CASE)
-                .find(body)?.groupValues?.getOrNull(1)?.trim().orEmpty().ifBlank { "موقع المخيم" }
-            if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
-                ConvoyCampSpot(name = wptName, lat = lat, lng = lng, setBy = "GPX")
-            } else null
+        // Parse ALL <wpt> waypoints (not just the first!)
+        val (waypoints, _) = parseWaypoints(xml)
+        val campWpt = waypoints.firstOrNull { it.type.equals("CAMP", ignoreCase = true) }
+            ?: if (waypoints.size == 1 && points.size >= 2) waypoints.first() else null
+        val campSpot = campWpt?.let { w ->
+            ConvoyCampSpot(
+                name = w.name.ifBlank { "موقع المخيم" },
+                lat = w.lat,
+                lng = w.lng,
+                setBy = "GPX"
+            )
         }
 
-        return GpxImportResult(name = rawName, points = points, campSpot = campSpot)
+        return GpxImportResult(
+            name = rawName,
+            points = points,
+            campSpot = campSpot,
+            waypoints = waypoints
+        )
     }
 
     /**

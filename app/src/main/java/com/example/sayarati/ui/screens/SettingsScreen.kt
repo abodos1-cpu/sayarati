@@ -109,6 +109,7 @@ fun SettingsScreen(
     var mapTiler by remember { mutableStateOf(Keys.raw("maptiler")) }
     var sentinel by remember { mutableStateOf(Keys.raw("sentinel")) }
     var googleRoutes by remember { mutableStateOf(Keys.raw("google_routes")) }
+    var googlePlaces by remember { mutableStateOf(Keys.raw("google_places")) }
     var tomTom by remember { mutableStateOf(Keys.raw("tomtom")) }
 
     // Hidden OBD-II / Traccar backup tracker fields
@@ -591,9 +592,56 @@ fun SettingsScreen(
                     tag = "key_google_routes_input"
                 )
                 KeyField(
-                    label = "مفتاح TomTom Traffic API (مجاني 2500 طلب/يوم — اختياري)",
-                    hint = "xxxxxxxx...",
-                    helper = "مصدر بديل فائق الدقة للزحام الحي والحوادث وتلوين المسار المباشر",
+                    label = "مفتاح Google Places API (New) — البحث عن المحلات (اختياري)",
+                    hint = "AIzaSy...",
+                    helper = "يُظهر أدق المحلات والبقالات والصيدليات والمحطات والمطاعم مرتّبة الأقرب فالأقرب (يعمل التطبيق مجاناً بدونه عبر OpenStreetMap)",
+                    value = googlePlaces,
+                    onValueChange = { googlePlaces = it },
+                    tag = "key_google_places_input"
+                )
+                val hasBuiltInTomTom = Keys.hasBuiltInTomTomKey()
+                val hasCustomTomTom = Keys.isSet(tomTom)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (hasBuiltInTomTom || hasCustomTomTom) SayGreen.copy(alpha = 0.14f) else SayAccent.copy(alpha = 0.12f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasBuiltInTomTom || hasCustomTomTom) SayGreen.copy(alpha = 0.45f) else SayAccent.copy(alpha = 0.4f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tomtom_status_badge")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                hasCustomTomTom -> "TomTom: مفعّل بمفتاح مخصص ✅"
+                                hasBuiltInTomTom -> "TomTom: مفعّل تلقائياً (مدمج في التطبيق) ✅"
+                                else -> "TomTom: جاهز للتفعيل التلقائي عبر TOMTOM_API_KEY"
+                            },
+                            color = if (hasBuiltInTomTom || hasCustomTomTom) SayGreen else SayAccent,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            text = if (hasBuiltInTomTom && !hasCustomTomTom) {
+                                "يعمل تلقائياً للبحث العام الذكي والزحام الحي — اترك الخانة أدناه فارغة أو أدخل مفتاحاً آخر للتغيير فقط."
+                            } else {
+                                "يدعم البحث السريع عن المحلات والخدمات في السعودية + الزحام الحي (2500 طلب مجاني/يوم مع كاش ذكي 15 دقيقة)."
+                            },
+                            color = SayTextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+                KeyField(
+                    label = "مفتاح TomTom (تعديل اختياري فقط)",
+                    hint = if (hasBuiltInTomTom) "اتركه فارغاً لاستخدام المفتاح المدمج" else "أدخل مفتاح TomTom...",
+                    helper = "للبحث العام الذكي عن البقالات والصيدليات والمحطات والمطاعم والورش والزحام الحي",
                     value = tomTom,
                     onValueChange = { tomTom = it },
                     tag = "key_tomtom_input"
@@ -639,6 +687,7 @@ fun SettingsScreen(
                     onClick = {
                         Keys.set("gemini", gemini)
                         Keys.set("google_routes", googleRoutes)
+                        Keys.set("google_places", googlePlaces)
                         Keys.set("tomtom", tomTom)
                         Keys.set("firebase", firebase)
                         Keys.set("opencellid", openCellId)

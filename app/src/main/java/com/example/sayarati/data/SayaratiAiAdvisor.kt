@@ -20,6 +20,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import com.example.sayarati.model.Place
 import org.json.JSONObject
 
 private const val AI_TAG = "SayaratiAiAdvisor"
@@ -62,7 +63,9 @@ data class AdvisorDrivingReply(
     val actionQuery: String = "",
     val actionLabel: String = "",
     val followUps: List<String> = emptyList(),
-    val userTranscript: String = ""
+    val userTranscript: String = "",
+    val suggestedPlaces: List<Place> = emptyList(),
+    val searchingPlaces: Boolean = false
 )
 
 data class AiKashtaBriefing(
@@ -107,7 +110,9 @@ data class AdvisorChatMessage(
     val actionType: AdvisorActionType = AdvisorActionType.NONE,
     val actionQuery: String = "",
     val actionLabel: String = "",
-    val hasPhoto: Boolean = false
+    val hasPhoto: Boolean = false,
+    val suggestedPlaces: List<Place> = emptyList(),
+    val searchingPlaces: Boolean = false
 )
 
 /**
@@ -122,6 +127,8 @@ object SayaratiAiAdvisor {
         أنت «مستشار سيارتي الذكي» — مساعد قيادة وكشتات سعودي/خليجي احترافي داخل تطبيق «سيارتي».
         أسلوبك: عربي واضح، فصيح مبسط ومباشر، عملي وآمن للقيادة، بدون مقدمات طويلة أو حشو.
         تراعي دائماً سلامة السائق، طرق المملكة والخليج، الكشتات والبر، تغطية الأبراج، الطقس، والغروب.
+        تفهم اللهجة السعودية والخليجية والفصحى للبحث عن الأماكن والخدمات والمعالم البرية مثل: «أقرب بنشر»، «بنشري»، «ورشة سيارات»، «غيار زيت»، «بقالة / تموينات»، «أقرب صيدلية»، «مطعم قريب»، «كوفي»، «محطة بنزين»، «مستشفى / مستوصف»، «مسجد»، «وين روضة خريم»، «شعيب»، «فيضة»، «نفود»، «دحل»، «بئر».
+        عندما يطلب السائق مكاناً أو خدمة قريبة أو معلماً برياً، ضع دائماً actionType = SEARCH_PLACE وضع اسم المكان أو الخدمة النظيف بدون كلمات زائدة في actionQuery (مثلاً: "بنشر" أو "مطعم" أو "ورشة سيارات" أو "روضة خريم" أو "صيدلية") ليقوم التطبيق فوراً بجلب أقرب 5 نتائج حقيقية على الخريطة.
     """.trimIndent()
 
     private val systemPrompt = content { text(systemPromptText) }
@@ -390,7 +397,9 @@ object SayaratiAiAdvisor {
             طلب السائق الآن:
             "$userQuery"
 
-            أجب بدقة واختصار عملي يناسب القيادة. إذا كان السائق يبحث عن مكان (مثل كوفي، مطعم، محطة بنزين، صيدلية، مسجد، فندق، أو اسم مكان محدد) فاجعل actionType = SEARCH_PLACE وضع نص البحث النظيف في actionQuery. إذا سأل عن الطوارئ في البر اجعلها OPEN_SOS، وإذا طلب تخطيط عدة محطات اجعلها OPEN_PLANNER، وإذا سأل عن الكشتة والبر والطقس والأبراج اجعلها OPEN_KASHTA، وإذا طلب خرائط بدون نت اجعلها OPEN_OFFLINE_MAPS، وإذا سأل عن القافلة اجعلها OPEN_CONVOY.
+            أجب بدقة واختصار عملي يناسب القيادة.
+            إذا كان السائق يبحث عن مكان أو خدمة أو معلم بري باللهجة السعودية أو الفصحى (مثل: «أقرب بنشر»، «ورشة سيارات»، «مطعم قريب»، «كوفي»، «بقالة»، «أقرب صيدلية»، «محطة بنزين»، «مسجد»، «فندق»، «مستشفى»، أو «وين روضة خريم» وأي روضة أو فيضة أو شعيب أو حي أو شارع) فاجعل actionType = SEARCH_PLACE وضع عبارة البحث النظيفة فقط في actionQuery (مثل: "بنشر" أو "مطعم" أو "ورشة سيارات" أو "روضة خريم" أو "صيدلية") واذكر في الرد أنك تجلب له أقرب النتائج الحقيقية الآن.
+            إذا سأل عن الطوارئ في البر اجعلها OPEN_SOS، وإذا طلب تخطيط عدة محطات اجعلها OPEN_PLANNER، وإذا سأل عن الكشتة والبر والطقس والأبراج اجعلها OPEN_KASHTA، وإذا طلب خرائط بدون نت اجعلها OPEN_OFFLINE_MAPS، وإذا سأل عن القافلة اجعلها OPEN_CONVOY.
         """.trimIndent()
         val raw = if (Keys.hasGeminiKey()) {
             DirectGeminiRestClient.generateText(
@@ -418,7 +427,8 @@ object SayaratiAiAdvisor {
             $contextSnapshot
 
             إذا لم يكن في الصوت كلام واضح، اطلب بلطف في spokenSummary و detailText إعادة السؤال بصوت أوضح.
-            إذا كان السائق يبحث عن مكان (مثل كوفي، مطعم، محطة بنزين، صيدلية، مسجد، فندق، أو اسم مكان محدد) فاجعل actionType = SEARCH_PLACE وضع نص البحث النظيف في actionQuery. إذا سأل عن الطوارئ في البر اجعلها OPEN_SOS، وإذا طلب تخطيط عدة محطات اجعلها OPEN_PLANNER، وإذا سأل عن الكشتة والبر والطقس والأبراج اجعلها OPEN_KASHTA، وإذا طلب خرائط بدون نت اجعلها OPEN_OFFLINE_MAPS، وإذا سأل عن القافلة اجعلها OPEN_CONVOY.
+            إذا كان السائق يبحث عن مكان أو خدمة أو معلم بري (مثل: «أقرب بنشر»، «ورشة سيارات»، «مطعم قريب»، «كوفي»، «بقالة»، «أقرب صيدلية»، «محطة بنزين»، «مسجد»، «فندق»، «مستشفى»، أو «وين روضة خريم» وأي روضة أو فيضة أو شعيب أو حي أو شارع) فاجعل actionType = SEARCH_PLACE وضع عبارة البحث النظيفة فقط في actionQuery واذكر في الرد أنك تجلب له أقرب النتائج الحقيقية الآن.
+            إذا سأل عن الطوارئ في البر اجعلها OPEN_SOS، وإذا طلب تخطيط عدة محطات اجعلها OPEN_PLANNER، وإذا سأل عن الكشتة والبر والطقس والأبراج اجعلها OPEN_KASHTA، وإذا طلب خرائط بدون نت اجعلها OPEN_OFFLINE_MAPS، وإذا سأل عن القافلة اجعلها OPEN_CONVOY.
         """.trimIndent()
         val raw = if (Keys.hasGeminiKey()) {
             DirectGeminiRestClient.generateText(

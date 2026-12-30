@@ -22,6 +22,7 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.sayarati.data.AdvisorActionType
 import com.example.sayarati.data.AdvisorChatMessage
 import com.example.sayarati.data.AdvisorDrivingReply
 import com.example.sayarati.data.AiCarIssueAdvice
@@ -35,6 +36,7 @@ import com.example.sayarati.data.DesertGuideEngine
 import com.example.sayarati.data.FileStore
 import com.example.sayarati.data.GeoAndRouting
 import com.example.sayarati.data.Keys
+import com.example.sayarati.data.LiveServicesRepo
 import com.example.sayarati.data.LocationLinkParser
 import com.example.sayarati.data.MajorPoisRepo
 import com.example.sayarati.data.MapConfigState
@@ -2999,8 +3001,13 @@ class SayaratiViewModel(
                 mapController.updateTowers(emptyList())
                 mapController.updateTowerFocus(null, null, null, showGuideLine = false)
             }
-            if (cfg.has("nolabels")) mapController.updateMajorPois(emptyList())
-            else launch { refreshMajor(fetch = false) }
+            if (cfg.has("nolabels")) {
+                mapController.updateMajorPois(emptyList())
+                mapController.updateLivePois(emptyList(), cfg.isDarkBase)
+            } else {
+                launch { refreshMajor(fetch = false) }
+                launch { refreshLivePois(fetch = false) }
+            }
         }
     }
 
@@ -3019,7 +3026,10 @@ class SayaratiViewModel(
                 }
             }
             if (cfg.has("towers")) launch { refreshTowers() }
-            if (!cfg.has("nolabels")) launch { refreshMajor(fetch = true) }
+            if (!cfg.has("nolabels")) {
+                launch { refreshMajor(fetch = true) }
+                launch { refreshLivePois(fetch = true) }
+            }
         }
     }
 
@@ -3177,13 +3187,14 @@ class SayaratiViewModel(
             zoom < 10.0 -> 700
             else -> 950
         }
+        val hiddenCats = AppPrefs.hiddenDesertCategories.value
         // Always draw bundled 10,600+ offline Saudi desert names immediately across all zooms
-        val preList = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = cap)
+        val preList = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = cap, hiddenGroups = hiddenCats)
         mapController.updateNames(preList, darkBase = dark, themeId = cfg.themeId)
         if (!fetch || zoom < 8.5) return null
         val msg = OsmNamesRepo.ensure(s, w, n, e)
         if (msg != null) {
-            val updated = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = cap)
+            val updated = OsmNamesRepo.inBounds(s, w, n, e, zoom = zoom, limit = cap, hiddenGroups = AppPrefs.hiddenDesertCategories.value)
             mapController.updateNames(updated, darkBase = dark, themeId = cfg.themeId)
         }
         return msg
@@ -3197,6 +3208,48 @@ class SayaratiViewModel(
         val n = bounds.latitudeNorth; val e = bounds.longitudeEast
         if (fetch) MajorPoisRepo.ensure(s, w, n, e)
         mapController.updateMajorPois(MajorPoisRepo.inBounds(s, w, n, e))
+    }
+
+    /** Renders nearby groceries, pharmacies, fuel stations, mosques & restaurants at zoom >= 14.5 with local cache. */
+    private suspend fun refreshLivePois(fetch: Boolean) {
+        val cam = mapController.camera.value
+        val cfg = MapStyleEngine.config.value
+        if (cam.zoom < 14.5 || cfg.has("nolabels")) {
+            mapController.updateLivePois(emptyList(), darkBase = cfg.isDarkBase)
+            return
+        }
+        val bounds = mapController.visibleBounds() ?: return
+        val s = bounds.latitudeSouth; val w = bounds.longitudeWest
+        val n = bounds.latitudeNorth; val e = bounds.longitudeEast
+        // Instant 0ms draw from disk/memory cache
+        val cached = LiveServicesRepo.inBounds(s, w, n, e, limit = 130)
+        mapController.updateLivePois(cached, darkBase = cfg.isDarkBase)
+        if (!fetch) return
+        val added = LiveServicesRepo.ensure(s, w, n, e)
+        if (added > 0) {
+            val fresh = LiveServicesRepo.inBounds(s, w, n, e, limit = 130)
+            mapController.updateLivePois(fresh, darkBase = cfg.isDarkBase)
+        }
+    }
+
+    /** Immediately reloads desert names on the map after importing or clearing a custom GPX/KML/GeoJSON/CSV pack. */
+    fun refreshDesertNamesAfterImport() {
+        viewModelScope.launch {
+            if (!MapStyleEngine.config.value.has("names")) {
+                MapStyleEngine.setOverlay("names", true)
+            }
+            refreshNames(fetch = false)
+        }
+    }
+
+    /** Shows or hides a desert landmark category (wadi, jabal, fayad, nafud, water, hijra) and updates the map live. */
+    fun setDesertCategoryVisible(groupId: String, visible: Boolean) {
+        AppPrefs.setDesertCategoryVisible(groupId, visible)
+        viewModelScope.launch {
+            if (MapStyleEngine.config.value.has("names")) {
+                refreshNames(fetch = false)
+            }
+        }
     }
 
     fun downloadTowers() {
@@ -3329,13 +3382,27 @@ class SayaratiViewModel(
     }
 
     /**
-     * Imports a shared GPX desert trail offline, draws it in high-contrast emerald on the map,
-     * optionally imports its camp spot, and fits the map camera to the route.
+     * Imports a shared GPX desert trail AND/OR multi-waypoint desert landmark pack offline:
+     * - Draws tracks in high-contrast emerald on the map and fits camera bounds.
+     * - Imports camp pin if marked as CAMP.
+     * - Persists all desert `<wpt>` landmarks into OsmNamesRepo so they render with Rahhal/Sayyari
+     *   category colors and appear immediately in closest-first offline search.
      */
     fun importGpxTrailFromXml(xml: String): Int {
         val parsed = com.example.sayarati.data.GpxTrailCodec.parseGpx(xml)
+        val nonCampWaypoints = parsed.waypoints.filterNot { it.type.equals("CAMP", ignoreCase = true) }
+        var addedLandmarks = 0
+        if (nonCampWaypoints.isNotEmpty()) {
+            val res = com.example.sayarati.data.DesertGuideEngine.importDesertPackText(xml, "imported.gpx")
+            addedLandmarks = res.importedCount
+            refreshDesertNamesAfterImport()
+            if (parsed.points.size < 2) {
+                emitToast(res.message)
+                return addedLandmarks
+            }
+        }
         if (parsed.points.size < 2) {
-            emitToast("ملف GPX لا يحتوي على مسار صالح")
+            emitToast("ملف GPX لا يحتوي على مسار أو معالم صالحة")
             return 0
         }
         val pts = parsed.points
@@ -3349,7 +3416,8 @@ class SayaratiViewModel(
         val boundsPts = pts.map { it.lat to it.lng }
         mapController.fitConvoyPoints(boundsPts)
         val campSuffix = if (parsed.campSpot != null) " + موقع المخيم ⛺" else ""
-        emitToast("📥 تم تحميل المسار الآمن «${parsed.name}» (${pts.size} نقطة$campSuffix) — جاهز للمتابعة بدون إنترنت ✅")
+        val wptSuffix = if (addedLandmarks > 0) " + $addedLandmarks معلم بري 🏜️" else ""
+        emitToast("📥 تم تحميل المسار الآمن «${parsed.name}» (${pts.size} نقطة$campSuffix$wptSuffix) — جاهز للمتابعة بدون إنترنت ✅")
         return pts.size
     }
 
@@ -5183,10 +5251,41 @@ class SayaratiViewModel(
         }
     }
 
+    private var advisorPlacesJob: Job? = null
+
+    private fun enrichAdvisorReplyWithLivePlaces(
+        aiMsgId: Long,
+        query: String,
+        updateFloatingCard: Boolean
+    ) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank()) return
+        advisorPlacesJob?.cancel()
+        advisorPlacesJob = viewModelScope.launch {
+            val origin = currentUserOrigin() ?: (mapController.camera.value.lat to mapController.camera.value.lng)
+            val places = runCatching {
+                GeoAndRouting.search(cleanQuery, origin.first, origin.second)
+            }.getOrDefault(emptyList()).take(5)
+
+            _advisor.value = _advisor.value.let { st ->
+                val updatedMessages = st.chatMessages.map { m ->
+                    if (m.id == aiMsgId) {
+                        m.copy(suggestedPlaces = places, searchingPlaces = false)
+                    } else m
+                }
+                val updatedCard = if (updateFloatingCard && st.floatingCard != null) {
+                    st.floatingCard.copy(suggestedPlaces = places, searchingPlaces = false)
+                } else st.floatingCard
+                st.copy(floatingCard = updatedCard, chatMessages = updatedMessages)
+            }
+        }
+    }
+
     fun askSmartAdvisor(query: String, speakReply: Boolean = true, showFloatingCard: Boolean = true) {
         val clean = query.trim()
         if (clean.isEmpty()) return
         advisorJob?.cancel()
+        advisorPlacesJob?.cancel()
         advisorJob = viewModelScope.launch {
             val userMsg = AdvisorChatMessage(isUser = true, text = clean)
             _advisor.value = _advisor.value.copy(
@@ -5197,13 +5296,22 @@ class SayaratiViewModel(
             runCatching {
                 val snapshot = buildDrivingContextSnapshot()
                 SayaratiAiAdvisor.askDrivingAssistant(clean, snapshot)
-            }.onSuccess { reply ->
+            }.onSuccess { rawReply ->
+                val shouldSearchPlaces = rawReply.actionType == AdvisorActionType.SEARCH_PLACE ||
+                    rawReply.actionType == AdvisorActionType.SEARCH_NEARBY_CATEGORY
+                val searchQuery = rawReply.actionQuery.ifBlank { clean }
+                val reply = if (shouldSearchPlaces) {
+                    rawReply.copy(actionQuery = searchQuery, searchingPlaces = true)
+                } else rawReply
+                val aiMsgId = System.currentTimeMillis() + 1L
                 val aiMsg = AdvisorChatMessage(
+                    id = aiMsgId,
                     isUser = false,
                     text = reply.detailText.ifBlank { reply.spokenSummary },
                     actionType = reply.actionType,
                     actionQuery = reply.actionQuery,
-                    actionLabel = reply.actionLabel
+                    actionLabel = reply.actionLabel,
+                    searchingPlaces = shouldSearchPlaces
                 )
                 _advisor.value = _advisor.value.copy(
                     loading = false,
@@ -5211,6 +5319,13 @@ class SayaratiViewModel(
                     floatingCard = if (showFloatingCard) reply else _advisor.value.floatingCard,
                     chatMessages = (_advisor.value.chatMessages + aiMsg).takeLast(14)
                 )
+                if (shouldSearchPlaces) {
+                    enrichAdvisorReplyWithLivePlaces(
+                        aiMsgId = aiMsgId,
+                        query = searchQuery,
+                        updateFloatingCard = showFloatingCard
+                    )
+                }
                 if (speakReply && reply.spokenSummary.isNotBlank()) {
                     VoiceEngine.sayAdvisorReply(reply.spokenSummary)
                 }
@@ -5234,20 +5349,31 @@ class SayaratiViewModel(
             return
         }
         advisorJob?.cancel()
+        advisorPlacesJob?.cancel()
         advisorJob = viewModelScope.launch {
             _advisor.value = _advisor.value.copy(loading = true, error = null)
             runCatching {
                 val snapshot = buildDrivingContextSnapshot()
                 SayaratiAiAdvisor.askDrivingAssistantAudio(audioBytes, mimeType, snapshot)
-            }.onSuccess { reply ->
-                val heard = reply.userTranscript.ifBlank { "رسالة صوتية" }
-                val userMsg = AdvisorChatMessage(isUser = true, text = "🎤 $heard")
+            }.onSuccess { rawReply ->
+                val heard = rawReply.userTranscript.ifBlank { "رسالة صوتية" }
+                val shouldSearchPlaces = rawReply.actionType == AdvisorActionType.SEARCH_PLACE ||
+                    rawReply.actionType == AdvisorActionType.SEARCH_NEARBY_CATEGORY
+                val searchQuery = rawReply.actionQuery.ifBlank { rawReply.userTranscript }
+                val reply = if (shouldSearchPlaces && searchQuery.isNotBlank()) {
+                    rawReply.copy(actionQuery = searchQuery, searchingPlaces = true)
+                } else rawReply
+                val nowId = System.currentTimeMillis()
+                val userMsg = AdvisorChatMessage(id = nowId, isUser = true, text = "🎤 $heard")
+                val aiMsgId = nowId + 1L
                 val aiMsg = AdvisorChatMessage(
+                    id = aiMsgId,
                     isUser = false,
                     text = reply.detailText.ifBlank { reply.spokenSummary },
                     actionType = reply.actionType,
                     actionQuery = reply.actionQuery,
-                    actionLabel = reply.actionLabel
+                    actionLabel = reply.actionLabel,
+                    searchingPlaces = shouldSearchPlaces && searchQuery.isNotBlank()
                 )
                 _advisor.value = _advisor.value.copy(
                     loading = false,
@@ -5255,6 +5381,13 @@ class SayaratiViewModel(
                     floatingCard = if (showFloatingCard) reply else _advisor.value.floatingCard,
                     chatMessages = (_advisor.value.chatMessages + userMsg + aiMsg).takeLast(14)
                 )
+                if (shouldSearchPlaces && searchQuery.isNotBlank()) {
+                    enrichAdvisorReplyWithLivePlaces(
+                        aiMsgId = aiMsgId,
+                        query = searchQuery,
+                        updateFloatingCard = showFloatingCard
+                    )
+                }
                 if (speakReply && reply.spokenSummary.isNotBlank()) {
                     VoiceEngine.sayAdvisorReply(reply.spokenSummary)
                 }

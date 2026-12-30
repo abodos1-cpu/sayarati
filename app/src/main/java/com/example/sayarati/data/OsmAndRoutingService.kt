@@ -415,97 +415,372 @@ object GeoAndRouting {
         )
     }
 
+    private const val SEARCH_CACHE_MAX_ENTRIES = 80
+    private const val SEARCH_CACHE_TTL_MS = 15L * 60_000L
+
+    private data class SearchCacheEntry(
+        val tsMs: Long,
+        val results: List<Place>
+    )
+
+    private val searchCacheLock = Any()
+    private val searchLruCache = object : LinkedHashMap<String, SearchCacheEntry>(SEARCH_CACHE_MAX_ENTRIES + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SearchCacheEntry>?): Boolean =
+            size > SEARCH_CACHE_MAX_ENTRIES
+    }
+
+    internal fun buildSearchCacheKey(query: String, lat: Double?, lng: Double?): String {
+        val normQ = SaudiSearchSynonyms.normalizeArabic(query.trim())
+        // ~500m spatial bucket so small GPS drift hits cache and preserves daily TomTom quota
+        val latBucket = lat?.let { kotlin.math.round(it * 200.0).toInt() } ?: Int.MIN_VALUE
+        val lngBucket = lng?.let { kotlin.math.round(it * 200.0).toInt() } ?: Int.MIN_VALUE
+        return "$normQ|$latBucket|$lngBucket"
+    }
+
+    internal fun getCachedSearch(key: String, nowMs: Long = System.currentTimeMillis()): List<Place>? =
+        synchronized(searchCacheLock) {
+            val entry = searchLruCache[key] ?: return null
+            if (nowMs - entry.tsMs > SEARCH_CACHE_TTL_MS) {
+                searchLruCache.remove(key)
+                return null
+            }
+            entry.results
+        }
+
+    internal fun putCachedSearch(key: String, results: List<Place>, nowMs: Long = System.currentTimeMillis()) {
+        if (results.isEmpty()) return
+        synchronized(searchCacheLock) {
+            searchLruCache[key] = SearchCacheEntry(nowMs, results)
+        }
+    }
+
+    internal fun clearSearchCacheForTest() {
+        synchronized(searchCacheLock) {
+            searchLruCache.clear()
+        }
+    }
+
     suspend fun search(q: String, lat: Double? = null, lng: Double? = null): List<Place> = withContext(Dispatchers.IO) {
         val trimmed = q.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+
+        val cacheKey = buildSearchCacheKey(trimmed, lat, lng)
+        getCachedSearch(cacheKey)?.let { cached ->
+            return@withContext cached
+        }
+
         val queries = linkedSetOf(trimmed)
-        val stripped = trimmed.replaceFirst(Regex("^\\s*(حي|حى|مدينة|شارع)\\s+"), "")
+        val stripped = trimmed.replaceFirst(Regex("^\\s*(حي|حى|مدينة|شارع|اقرب|أقرب|وين|أين|اين|ابغى|أبغى|ابي|أبي)\\s+"), "").trim()
         if (stripped != trimmed && stripped.isNotEmpty()) queries.add(stripped)
 
-        // Check if query matches one of our quick categories (e.g. user typed "كوفي" or "مطعم" or "بنزين")
-        val matchedCat = matchCategoryKeyword(trimmed)
-        if (matchedCat != null && lat != null && lng != null) {
-            val catPlaces = runCatching { findNearby(matchedCat, lat, lng) }.getOrDefault(emptyList())
-            if (catPlaces.isNotEmpty()) return@withContext catPlaces
-        }
+        // Check if query matches our Saudi dialect synonym dictionary (e.g. "بقالة", "تموينات", "صيدلية", "بنشر", "غيار زيت", "بوفيه", "مستوصف")
+        val synonymMatch = SaudiSearchSynonyms.match(trimmed)
+        val tomTomQuery = stripped.ifBlank { trimmed }
 
-        // Run Photon + Nominatim + optional MapTiler + local Overpass name-match in parallel with strict 4.5s timeout
-        val all = coroutineScope {
-            val tasks = mutableListOf<kotlinx.coroutines.Deferred<List<Place>>>()
+        // Run in parallel:
+        // 1) TomTom Fuzzy Search API v2 (priority for Saudi cities, groceries, pharmacies, fuel, restaurants, cafes, workshops, tire shops, streets)
+        // 2) Local Saudi Desert Gazetteer + imported GPX/KML desert packs (instant offline hits for rawdat/sha'ib/nafud/dahl/wells)
+        // 3) Saudi dialect synonym nearby search + Google Places (if configured)
+        // 4) Photon + Nominatim + MapTiler + Progressive Overpass (fallback)
+        val (remotePlaces, localDesert) = coroutineScope {
+            val remoteTasks = mutableListOf<kotlinx.coroutines.Deferred<List<Place>>>()
+
+            if (Keys.isSet(Keys.tomTom)) {
+                remoteTasks.add(async {
+                    withTimeoutOrNull(4_800L) {
+                        runCatching { searchTomTom(tomTomQuery, lat, lng) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                })
+            }
+
+            if (synonymMatch != null && lat != null && lng != null) {
+                remoteTasks.add(async {
+                    withTimeoutOrNull(4_800L) {
+                        runCatching { findNearby(synonymMatch.cat, lat, lng) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                })
+            }
+
+            if (GooglePlacesClient.isAvailable()) {
+                remoteTasks.add(async {
+                    withTimeoutOrNull(4_800L) {
+                        runCatching { GooglePlacesClient.searchText(tomTomQuery, lat, lng, radiusMeters = 20_000.0) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
+                })
+            }
+
             for (term in queries) {
-                tasks.add(async { withTimeoutOrNull(4_500L) { runCatching { searchPhoton(term, lat, lng) }.getOrDefault(emptyList()) }.orEmpty() })
-                tasks.add(async { withTimeoutOrNull(4_500L) { runCatching { searchNominatim(term, lat, lng) }.getOrDefault(emptyList()) }.orEmpty() })
+                remoteTasks.add(async { withTimeoutOrNull(4_500L) { runCatching { searchPhoton(term, lat, lng) }.getOrDefault(emptyList()) }.orEmpty() })
+                remoteTasks.add(async { withTimeoutOrNull(4_500L) { runCatching { searchNominatim(term, lat, lng) }.getOrDefault(emptyList()) }.orEmpty() })
                 if (Keys.isSet(Keys.mapTiler)) {
-                    tasks.add(async { withTimeoutOrNull(4_500L) { runCatching { searchMapTiler(term, lat, lng) }.getOrDefault(emptyList()) }.orEmpty() })
+                    remoteTasks.add(async { withTimeoutOrNull(4_500L) { runCatching { searchMapTiler(term, lat, lng) }.getOrDefault(emptyList()) }.orEmpty() })
                 }
             }
-            if (lat != null && lng != null && trimmed.length >= 2) {
-                tasks.add(async { searchOverpassByNameNear(trimmed, lat, lng) })
+
+            if (lat != null && lng != null && tomTomQuery.length >= 2) {
+                remoteTasks.add(async { searchOverpassByNameProgressive(tomTomQuery, lat, lng) })
             }
-            tasks.awaitAll().flatten()
+
+            val desertTask = async {
+                val primaryHits = OsmNamesRepo.searchByName(trimmed, originLat = lat, originLng = lng)
+                val extraHits = if (stripped != trimmed && stripped.length >= 2) {
+                    OsmNamesRepo.searchByName(stripped, originLat = lat, originLng = lng)
+                } else emptyList()
+                (primaryHits + extraHits)
+                    .distinctBy { "${it.name}|${"%.4f".format(Locale.US, it.lat)}|${"%.4f".format(Locale.US, it.lng)}" }
+                    .map { n ->
+                        Place(
+                            name = n.name,
+                            sub = OsmNamesRepo.kindLabelAr(n.kind),
+                            lat = n.lat,
+                            lng = n.lng,
+                            dist = if (lat != null && lng != null) GeoMath.meters(lat, lng, n.lat, n.lng) else null,
+                            icon = when (n.kind) {
+                                "jabal", "laba" -> "⛰️"
+                                "dahl" -> "🕳️"
+                                "wadi", "sabkha" -> "🏜️"
+                                "fayad", "rawda" -> "🌿"
+                                "reserve" -> "🌳"
+                                "water" -> "💧"
+                                "hijra" -> "🏘️"
+                                "ta3s", "nafud" -> "🐪"
+                                else -> "🧭"
+                            },
+                            categoryId = "landmark",
+                            categoryLabel = OsmNamesRepo.kindLabelAr(n.kind),
+                            popularityPct = 74,
+                            popularityLabel = "معلم بري معروف",
+                            peakStatus = "مناسب للرحلات والكشتات"
+                        )
+                    }
+            }
+
+            remoteTasks.awaitAll().flatten() to desertTask.await()
         }
 
-        val localDesert = OsmNamesRepo.searchByName(trimmed).map { n ->
-            Place(
-                name = n.name,
-                sub = OsmNamesRepo.kindLabelAr(n.kind),
-                lat = n.lat,
-                lng = n.lng,
-                dist = if (lat != null && lng != null) GeoMath.meters(lat, lng, n.lat, n.lng) else null,
-                icon = when (n.kind) {
-                    "jabal", "laba" -> "⛰️"
-                    "dahl" -> "🕳️"
-                    "wadi" -> "🏜️"
-                    "fayad", "rawda" -> "🌿"
-                    "reserve" -> "🌳"
-                    "water" -> "💧"
-                    "hijra" -> "🏘️"
-                    else -> "🧭"
-                },
-                categoryId = "landmark",
-                categoryLabel = OsmNamesRepo.kindLabelAr(n.kind),
-                popularityPct = 74,
-                popularityLabel = "معلم بري معروف",
-                peakStatus = "مناسب للرحلات والكشتات"
+        val merged = deduplicateAndSortClosestFirst(remotePlaces + localDesert, lat, lng, limit = 28)
+        if (merged.isNotEmpty()) {
+            putCachedSearch(cacheKey, merged)
+        }
+        merged
+    }
+
+    /**
+     * TomTom Fuzzy Search API v2 tuned for Saudi Arabia (`countrySet=SA`, `language=ar`).
+     * Searches within 50 km around user first; if fewer than 3 hits return, widens to kingdom-wide automatically.
+     */
+    private fun searchTomTom(q: String, lat: Double?, lng: Double?): List<Place> {
+        val key = Keys.tomTom
+        if (!Keys.isSet(key) || q.isBlank()) return emptyList()
+        val base = "https://api.tomtom.com/search/2/search/${enc(q)}.json" +
+            "?key=${enc(key)}&language=ar&countrySet=SA&limit=15&typeahead=true&idxSet=POI,Str,Geo,PAD"
+        val nearResults = if (lat != null && lng != null) {
+            val rawNear = httpGetFast("$base&lat=$lat&lon=$lng&radius=50000")
+            if (rawNear != null) parseTomTomSearchResponse(rawNear, lat, lng) else emptyList()
+        } else {
+            emptyList()
+        }
+        if (lat != null && lng != null && nearResults.size >= 3) {
+            return nearResults
+        }
+        val wideUrl = if (lat != null && lng != null) "$base&lat=$lat&lon=$lng" else base
+        val rawWide = httpGetFast(wideUrl) ?: return nearResults
+        val wideResults = parseTomTomSearchResponse(rawWide, lat, lng)
+        return if (nearResults.isEmpty()) wideResults else (nearResults + wideResults)
+    }
+
+    internal fun parseTomTomSearchResponse(raw: String, originLat: Double?, originLng: Double?): List<Place> {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
+        val results = root.optJSONArray("results") ?: return emptyList()
+        val out = mutableListOf<Place>()
+        for (i in 0 until results.length()) {
+            val item = results.optJSONObject(i) ?: continue
+            val pos = item.optJSONObject("position") ?: continue
+            val la = pos.optDouble("lat", Double.NaN)
+            val lo = pos.optDouble("lon", Double.NaN)
+            if (!la.isFinite() || !lo.isFinite()) continue
+
+            val poi = item.optJSONObject("poi")
+            val addr = item.optJSONObject("address")
+            val freeform = addr?.optString("freeformAddress").orEmpty().trim()
+            val poiName = poi?.optString("name").orEmpty().trim()
+            val name = poiName.ifBlank {
+                freeform.ifBlank {
+                    listOf(
+                        addr?.optString("streetName").orEmpty().trim(),
+                        addr?.optString("municipalitySubdivision").orEmpty().trim(),
+                        addr?.optString("municipality").orEmpty().trim()
+                    ).filter { it.isNotBlank() }.joinToString("، ")
+                }
+            }
+            if (name.isBlank()) continue
+
+            val rawCats = mutableListOf<String>()
+            val catsArr = poi?.optJSONArray("categories")
+            if (catsArr != null) {
+                for (cIdx in 0 until catsArr.length()) {
+                    catsArr.optString(cIdx).trim().takeIf { it.isNotBlank() }?.let(rawCats::add)
+                }
+            }
+            val resultType = item.optString("type").trim()
+            val (catId, catLabel, icon) = mapTomTomCategory(rawCats, resultType)
+
+            val subParts = mutableListOf<String>()
+            if (catLabel.isNotBlank() && !name.contains(catLabel, ignoreCase = true)) {
+                subParts.add(catLabel)
+            }
+            if (freeform.isNotBlank() && freeform != name) {
+                subParts.add(freeform)
+            }
+            val sub = subParts.joinToString(" • ").ifBlank {
+                listOf(
+                    addr?.optString("municipalitySubdivision").orEmpty().trim(),
+                    addr?.optString("municipality").orEmpty().trim(),
+                    addr?.optString("countrySubdivision").orEmpty().trim()
+                ).filter { it.isNotBlank() && it != name }.joinToString("، ")
+            }
+
+            val dist = if (originLat != null && originLng != null) {
+                GeoMath.meters(originLat, originLng, la, lo)
+            } else {
+                item.optDouble("dist", Double.NaN).takeIf { it.isFinite() }
+            }
+
+            val phone = poi?.optString("phone").orEmpty().trim()
+            val website = poi?.optString("url").orEmpty().trim()
+            val itemId = item.optString("id").trim()
+
+            out.add(
+                Place(
+                    name = name,
+                    sub = sub,
+                    lat = la,
+                    lng = lo,
+                    dist = dist,
+                    icon = icon,
+                    categoryId = catId,
+                    categoryLabel = catLabel,
+                    phone = phone,
+                    website = website,
+                    address = freeform.ifBlank { sub },
+                    popularityPct = if (poi != null) 78 else 65,
+                    popularityLabel = if (poi != null) "بيانات TomTom الموثّقة" else "موقع وعنوان TomTom",
+                    peakStatus = if (catLabel.isNotBlank()) catLabel else "متاح الآن",
+                    osmId = if (itemId.isNotBlank()) "tomtom/$itemId" else "tomtom/$i"
+                )
             )
         }
+        return out
+    }
 
-        val seen = mutableSetOf<String>()
+    private fun mapTomTomCategory(categories: List<String>, resultType: String): Triple<String, String, String> {
+        val joined = categories.joinToString(" ").lowercase(Locale.ROOT)
+        return when {
+            "petrol" in joined || "gas" in joined || "fuel" in joined || "بنزين" in joined || "وقود" in joined ->
+                Triple("fuel", "محطة وقود", "⛽")
+            "pharmacy" in joined || "drug" in joined || "صيدل" in joined ->
+                Triple("pharmacy", "صيدلية", "💊")
+            "supermarket" in joined || "grocery" in joined || "convenience" in joined || "market" in joined || "بقال" in joined || "تموين" in joined ->
+                Triple("market", "تموينات / بقالة", "🛒")
+            "coffee" in joined || "cafe" in joined || "café" in joined || "قهو" in joined || "مقهى" in joined ->
+                Triple("cafe", "كوفي / مقهى", "☕")
+            "restaurant" in joined || "fast food" in joined || "food" in joined || "مطعم" in joined ->
+                Triple("restaurant", "مطعم", "🍽️")
+            "repair" in joined || "tire" in joined || "tyre" in joined || "garage" in joined || "auto" in joined || "mechanic" in joined || "ورش" in joined || "بنشر" in joined ->
+                Triple("car_repair", "ورشة / بنشر", "🔧")
+            "hospital" in joined || "clinic" in joined || "medical" in joined || "doctor" in joined || "مستشف" in joined || "عياد" in joined ->
+                Triple("hospital", "مستشفى / عيادة", "🏥")
+            "mosque" in joined || "place of worship" in joined || "مسجد" in joined || "جامع" in joined ->
+                Triple("mosque", "مسجد", "🕌")
+            "hotel" in joined || "motel" in joined || "resort" in joined || "فندق" in joined ->
+                Triple("hotel", "فندق / شقق", "🏨")
+            "bank" in joined || "atm" in joined || "بنك" in joined || "صراف" in joined ->
+                Triple("bank", "بنك / صراف", "🏧")
+            "park" in joined || "garden" in joined || "حديق" in joined || "منتزه" in joined ->
+                Triple("park", "منتزه / حديقة", "🌳")
+            resultType.equals("Street", ignoreCase = true) || resultType.equals("Cross Street", ignoreCase = true) ->
+                Triple("street", "شارع / طريق", "🛣️")
+            resultType.equals("Geography", ignoreCase = true) ->
+                Triple("place", "حي / منطقة", "🏙️")
+            categories.isNotEmpty() ->
+                Triple("poi", categories.first(), "📍")
+            else ->
+                Triple("place", "موقع", "📍")
+        }
+    }
+
+    private fun placePriorityScore(p: Place): Int {
+        var score = 0
+        if (p.osmId.startsWith("tomtom/")) score += 40
+        if (p.osmId.startsWith("gplaces/")) score += 35
+        if (p.address.isNotBlank()) score += 10
+        if (p.categoryLabel.isNotBlank()) score += 8
+        if (p.phone.isNotBlank()) score += 5
+        if (p.categoryId == "landmark") score += 12
+        return score
+    }
+
+    /** Deduplicates places within 80 meters (keeping richest TomTom/Google/local metadata) and strictly sorts closest-first by real meters. */
+    internal fun deduplicateAndSortClosestFirst(
+        raw: List<Place>,
+        originLat: Double?,
+        originLng: Double?,
+        limit: Int = 28
+    ): List<Place> {
+        val enriched = raw.map { p ->
+            val d = if (originLat != null && originLng != null) {
+                GeoMath.meters(originLat, originLng, p.lat, p.lng)
+            } else p.dist
+            if (d != p.dist) p.copy(dist = d) else p
+        }
+        val sorted = if (originLat != null && originLng != null) {
+            enriched.sortedWith(
+                compareBy<Place> { it.dist ?: Double.POSITIVE_INFINITY }
+                    .thenByDescending { placePriorityScore(it) }
+            )
+        } else {
+            enriched.sortedByDescending { placePriorityScore(it) }
+        }
+
         val out = mutableListOf<Place>()
-        for (p in localDesert + all) {
-            val k = "${p.name.lowercase(Locale.US)}|${"%.3f".format(Locale.US, p.lat)}|${"%.3f".format(Locale.US, p.lng)}"
-            if (seen.add(k)) {
-                val withDist = if (p.dist == null && lat != null && lng != null) {
-                    p.copy(dist = GeoMath.meters(lat, lng, p.lat, p.lng))
-                } else p
-                out.add(withDist)
+        for (candidate in sorted) {
+            val normCand = SaudiSearchSynonyms.normalizeArabic(candidate.name)
+            val dupIndex = out.indexOfFirst { existing ->
+                val distApart = GeoMath.meters(existing.lat, existing.lng, candidate.lat, candidate.lng)
+                if (distApart >= 80.0) return@indexOfFirst false
+                val normExist = SaudiSearchSynonyms.normalizeArabic(existing.name)
+                val similarName = normExist == normCand ||
+                    (normExist.length >= 3 && normCand.contains(normExist)) ||
+                    (normCand.length >= 3 && normExist.contains(normCand))
+                val sameCat = existing.categoryId.isNotBlank() && existing.categoryId == candidate.categoryId
+                similarName || sameCat || distApart < 25.0
+            }
+            if (dupIndex == -1) {
+                out.add(candidate)
+                if (out.size >= limit) break
+            } else {
+                // Upgrade existing duplicate if candidate has noticeably richer metadata (e.g., TomTom over bare OSM)
+                val existing = out[dupIndex]
+                if (placePriorityScore(candidate) > placePriorityScore(existing) + 10) {
+                    val keepDist = minOf(
+                        existing.dist ?: Double.POSITIVE_INFINITY,
+                        candidate.dist ?: Double.POSITIVE_INFINITY
+                    ).takeIf { it.isFinite() }
+                    out[dupIndex] = candidate.copy(dist = keepDist)
+                }
             }
         }
-        if (lat != null && lng != null) {
-            out.sortBy { it.dist ?: Double.POSITIVE_INFINITY }
-        }
-        out.take(24)
+        return if (originLat != null && originLng != null) {
+            out.sortedBy { it.dist ?: Double.POSITIVE_INFINITY }
+        } else out
     }
 
-    private fun matchCategoryKeyword(q: String): NearbyCat? {
-        val low = q.lowercase(Locale.US).trim()
-        val id = when {
-            low in setOf("كوفي", "قهوة", "قهوه", "كافيه", "مقهى", "cafe", "coffee") -> "cafe"
-            low in setOf("مطعم", "مطاعم", "اكل", "أكل", "غداء", "عشاء", "restaurant") -> "restaurant"
-            low in setOf("بنزين", "محطة", "محطه", "محطة بنزين", "وقود", "fuel", "gas") -> "fuel"
-            low in setOf("صيدلية", "صيدليه", "pharmacy") -> "pharmacy"
-            low in setOf("مسجد", "جامع", "مصلى", "mosque") -> "mosque"
-            low in setOf("مستشفى", "مستشفي", "عيادة", "طوارئ", "hospital") -> "hospital"
-            low in setOf("سوبرماركت", "بقالة", "بقاله", "تموينات", "market") -> "market"
-            low in setOf("صراف", "صرافة", "بنك", "atm", "bank") -> "atm"
-            low in setOf("فندق", "فنادق", "شقق", "hotel") -> "hotel"
-            low in setOf("مول", "سوق", "مجمع", "mall") -> "mall"
-            low in setOf("معالم", "سياحة", "منتزه", "حديقة", "landmark") -> "landmark"
-            else -> null
-        } ?: return null
-        return com.example.sayarati.model.kNearbyCats.firstOrNull { it.id == id }
-    }
+    internal suspend fun queryOverpassFastPublic(query: String, timeoutMs: Long = 5_500L): JSONObject? =
+        raceOverpassFast(query, timeoutMs = timeoutMs)
 
-    private suspend fun searchOverpassByNameNear(term: String, lat: Double, lng: Double): List<Place> {
+    /** Progressive circular name search around user: 3 km -> 10 km -> 30 km (stops as soon as enough close hits are found). */
+    private suspend fun searchOverpassByNameProgressive(term: String, lat: Double, lng: Double): List<Place> {
         if (!lat.isFinite() || !lng.isFinite() || lat !in -90.0..90.0 || lng !in -180.0..180.0) {
             return emptyList()
         }
@@ -515,27 +790,32 @@ object GeoAndRouting {
             .trim()
             .take(48)
         if (safe.length < 2) return emptyList()
-        val q = "[out:json][timeout:6];nwr(around:12000,$lat,$lng)[\"name\"~\"$safe\",i];out center tags 20;"
-        val json = raceOverpassFast(q, timeoutMs = 4_200L) ?: return emptyList()
-        val els = json.optJSONArray("elements") ?: return emptyList()
-        val out = mutableListOf<Place>()
-        for (i in 0 until els.length()) {
-            val m = els.optJSONObject(i) ?: continue
-            val tags = m.optJSONObject("tags") ?: continue
-            val la: Double
-            val lo: Double
-            if (m.has("lat")) {
-                la = m.getDouble("lat"); lo = m.getDouble("lon")
-            } else {
-                val ctr = m.optJSONObject("center") ?: continue
-                la = ctr.getDouble("lat"); lo = ctr.getDouble("lon")
+
+        val collected = mutableListOf<Place>()
+        val radii = listOf(3_000, 10_000, 30_000)
+        for (radius in radii) {
+            val q = "[out:json][timeout:6];nwr(around:$radius,$lat,$lng)[\"name\"~\"$safe\",i];out center tags 24;"
+            val json = raceOverpassFast(q, timeoutMs = 3_800L) ?: continue
+            val els = json.optJSONArray("elements") ?: continue
+            for (i in 0 until els.length()) {
+                val m = els.optJSONObject(i) ?: continue
+                val tags = m.optJSONObject("tags") ?: continue
+                val la: Double
+                val lo: Double
+                if (m.has("lat")) {
+                    la = m.getDouble("lat"); lo = m.getDouble("lon")
+                } else {
+                    val ctr = m.optJSONObject("center") ?: continue
+                    la = ctr.getDouble("lat"); lo = ctr.getDouble("lon")
+                }
+                val name = tags.optString("name:ar").ifEmpty { tags.optString("name") }
+                if (name.isBlank()) continue
+                val osmKey = "${m.optString("type")}/${m.optLong("id")}"
+                collected.add(buildRichPlace(name, la, lo, lat, lng, tags, osmId = osmKey, clusterCount = els.length()))
             }
-            val name = tags.optString("name:ar").ifEmpty { tags.optString("name") }
-            if (name.isBlank()) continue
-            val osmKey = "${m.optString("type")}/${m.optLong("id")}"
-            out.add(buildRichPlace(name, la, lo, lat, lng, tags, osmId = osmKey, clusterCount = els.length()))
+            if (collected.size >= 6) break
         }
-        return out
+        return collected
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
@@ -638,18 +918,35 @@ object GeoAndRouting {
                 .sortedBy { it.dist }
         }
 
-        // Fast progressive radii: 3.5 km first (instant in cities), expand to 12 km only if sparse
-        val radii = listOf(3500, 12000)
-        var overpassSucceeded = false
+        // Optional Google Places API (New) with rankPreference = DISTANCE (3 km -> 10 km -> 30 km)
+        val googleResults = mutableListOf<Place>()
+        if (GooglePlacesClient.isAvailable()) {
+            for (r in listOf(3_000.0, 10_000.0, 30_000.0)) {
+                val gp = runCatching { GooglePlacesClient.searchNearby(cat, lat, lng, radiusMeters = r, maxResults = 20) }
+                    .getOrDefault(emptyList())
+                if (gp.isNotEmpty()) {
+                    googleResults.addAll(gp)
+                    if (googleResults.size >= 8) break
+                }
+            }
+            if (googleResults.size >= 6) {
+                val merged = deduplicateAndSortClosestFirst(googleResults, lat, lng, limit = 24)
+                nearbyCache[cat.id] = NearbyCacheEntry(lat, lng, now, merged)
+                return@withContext merged
+            }
+        }
+
+        // Progressive circular radii: 3 km -> 10 km -> 30 km (then Kingdom-wide Photon/Nominatim fallback if empty!)
+        val radii = listOf(3_000, 10_000, 30_000)
+        var overpassSucceeded = googleResults.isNotEmpty()
+        val overpassOut = mutableListOf<Place>()
         for (radius in radii) {
-            val q = "[out:json][timeout:8];nwr(around:$radius,$lat,$lng)${cat.filter};out center tags 60;"
-            val json = raceOverpassFast(q, timeoutMs = 6_000L)
+            val q = "[out:json][timeout:8];nwr(around:$radius,$lat,$lng)${cat.filter};out center tags 65;"
+            val json = raceOverpassFast(q, timeoutMs = 5_800L)
             if (json != null) {
                 overpassSucceeded = true
                 val els = json.optJSONArray("elements") ?: continue
                 val totalCount = els.length()
-                val seen = mutableSetOf<String>()
-                val out = mutableListOf<Place>()
                 for (i in 0 until totalCount) {
                     val m = els.optJSONObject(i) ?: continue
                     val tags = m.optJSONObject("tags") ?: JSONObject()
@@ -668,10 +965,8 @@ object GeoAndRouting {
                         .ifEmpty { tags.optString("brand:ar") }
                         .ifEmpty { tags.optString("brand") }
                         .ifEmpty { cat.label }
-                    val dedupKey = "${name.lowercase(Locale.US)}|${"%.4f".format(Locale.US, la)}|${"%.4f".format(Locale.US, lo)}"
-                    if (!seen.add(dedupKey)) continue
                     val osmKey = "${m.optString("type")}/${m.optLong("id")}"
-                    out.add(
+                    overpassOut.add(
                         buildRichPlace(
                             name = name,
                             lat = la,
@@ -685,31 +980,18 @@ object GeoAndRouting {
                         )
                     )
                 }
-                if (out.size >= 3 || radius == radii.last()) {
-                    if (out.isNotEmpty()) {
-                        out.sortBy { it.dist ?: Double.POSITIVE_INFINITY }
-                        val top = out.take(20)
-                        nearbyCache[cat.id] = NearbyCacheEntry(lat, lng, now, top)
-                        return@withContext top
-                    }
-                }
+                if (overpassOut.size >= 5) break
             }
         }
 
-        // Seamless fallback via Photon + Nominatim when Overpass mirrors are congested
-        val fallbackTerms = when (cat.id) {
-            "cafe" -> listOf("كوفي", "cafe")
-            "restaurant" -> listOf("مطعم", "restaurant")
-            "fuel" -> listOf("محطة بنزين", "fuel")
-            "pharmacy" -> listOf("صيدلية", "pharmacy")
-            "mosque" -> listOf("مسجد", "mosque")
-            "hospital" -> listOf("مستشفى", "hospital")
-            "market" -> listOf("سوبرماركت", "supermarket")
-            "atm" -> listOf("بنك", "bank")
-            "hotel" -> listOf("فندق", "hotel")
-            "mall" -> listOf("مول", "mall")
-            else -> listOf(cat.label)
+        val combinedNear = deduplicateAndSortClosestFirst(googleResults + overpassOut, lat, lng, limit = 24)
+        if (combinedNear.isNotEmpty()) {
+            nearbyCache[cat.id] = NearbyCacheEntry(lat, lng, now, combinedNear)
+            return@withContext combinedNear
         }
+
+        // Seamless Kingdom-wide fallback via Photon + Nominatim when local 30 km ring has no results or Overpass is busy
+        val fallbackTerms = SaudiSearchSynonyms.fallbackTermsForCategory(cat.id, cat.label)
         val fb = coroutineScope {
             fallbackTerms.flatMap { term ->
                 listOf(
@@ -717,23 +999,18 @@ object GeoAndRouting {
                     async { withTimeoutOrNull(4_500L) { runCatching { searchNominatim(term, lat, lng) }.getOrDefault(emptyList()) }.orEmpty() }
                 )
             }.awaitAll().flatten()
+        }.map { p ->
+            p.copy(
+                icon = cat.icon,
+                categoryId = cat.id,
+                categoryLabel = cat.label,
+                dist = GeoMath.meters(lat, lng, p.lat, p.lng)
+            )
         }
-            .filter { (it.dist ?: GeoMath.meters(lat, lng, it.lat, it.lng)) <= 25_000.0 }
-            .distinctBy { "${it.name}|${"%.3f".format(Locale.US, it.lat)}|${"%.3f".format(Locale.US, it.lng)}" }
-            .map { p ->
-                p.copy(
-                    icon = cat.icon,
-                    categoryId = cat.id,
-                    categoryLabel = cat.label,
-                    dist = p.dist ?: GeoMath.meters(lat, lng, p.lat, p.lng)
-                )
-            }
-            .sortedBy { it.dist ?: Double.POSITIVE_INFINITY }
-            .take(16)
-
-        if (fb.isNotEmpty()) {
-            nearbyCache[cat.id] = NearbyCacheEntry(lat, lng, now, fb)
-            return@withContext fb
+        val mergedFb = deduplicateAndSortClosestFirst(fb, lat, lng, limit = 20)
+        if (mergedFb.isNotEmpty()) {
+            nearbyCache[cat.id] = NearbyCacheEntry(lat, lng, now, mergedFb)
+            return@withContext mergedFb
         }
         if (!overpassSucceeded) {
             throw RuntimeException("search_network_busy")
@@ -1814,16 +2091,26 @@ object TowersRepo {
     }
 }
 
-/** Desert place names (10,600+ offline Saudi gazetteer from GeoNames SA + curated desert landmarks + live Overpass cache) */
+/** Desert place names (10,600+ offline Saudi gazetteer + 33 Saudi desert terms + live Overpass/Wikidata cache + custom GPX/KML/GeoJSON/CSV packs) */
 object OsmNamesRepo {
     private const val FILE = "names_cache3.jsonl"
+    private const val CUSTOM_PACK_FILE = "custom_desert_pack.jsonl"
     private const val CELL = 0.5
-    private const val RE = "^(ال)?(وادي|شعيب|شعبان|شعيبات|تلعة|تلاع|فياض|فيضة|روضة|رباض|رياض|رديفة|ردايف|خبرا|خبراء|خبة|طعس|طعوس|نفود|عرق|عريق|عريقات|نقا|نقيان|نازية|نوازي|جبل|جبال|قويرة|قارة|أبرق|برقاء|ضلع|شعفة|لابة|قاع|جو|بطن|قري|قدير|غدير|دحل|غار|كهف|ثنية|هضبة|حرة|خشم|بئر|بير|قليب|قلبان|عين|قلتة|محمية|منتزه|متنزه|هجرة|قرية|مركز)"
+    // Covers ALL 33 Saudi desert terms + plural/colloquial forms
+    internal const val RE =
+        "^(ال)?(وادي|شعيب|شعبان|شعيبات|تلعة|تلاع|سبخة|سبخه|سبخات|فياض|فيضة|فيضه|روضة|روضه|رباض|رياض|رديفة|ردايف|" +
+            "خبرا|خبراء|خبة|طعس|طعوس|نفود|عرق|عريق|عروق|عريقات|نقا|نقيان|نازية|نوازي|" +
+            "جبل|جبال|قويرة|قارة|قاره|أبرق|ابرق|برقاء|ضلع|أضلاع|اضلاع|شعفة|لابة|قاع|جو|بطن|قري|" +
+            "قدير|غدير|دحل|دحول|غار|غيران|كهف|ثنية|هضبة|حرة|خشم|ريع|حزم|حزوم|رجم|رجوم|نقرة|نقره|سحاة|سحاه|" +
+            "بئر|بير|قليب|قلبان|عد|عدود|عين|عيون|قلتة|قلته|مورد|موارد|محمية|منتزه|متنزه|هجرة|هجره|قرية|مركز)"
+    private val ARABIC_CHAR_RE = Regex("[\\u0600-\\u06FF]")
 
     private val seen = mutableSetOf<String>()
     private var allCache: MutableList<NamedPlace>? = null
     private val grid = HashMap<Long, MutableList<NamedPlace>>(1024)
     private val majorList = mutableListOf<NamedPlace>()
+    private val customList = mutableListOf<NamedPlace>()
+    @Volatile private var customCountCache: Int = 0
 
     private fun cellKey(lat: Double, lng: Double): Long {
         val i = floor(lat / CELL).toInt()
@@ -1839,59 +2126,161 @@ object OsmNamesRepo {
 
     fun totalCount(): Int = load().size
 
+    fun customPackCount(): Int {
+        load()
+        return customCountCache
+    }
+
+    fun categoryCounts(onlyCustom: Boolean = false): Map<String, Int> {
+        val list = load()
+        val src = if (onlyCustom) customList else list
+        val counts = linkedMapOf(
+            "wadi" to 0,
+            "jabal" to 0,
+            "fayad" to 0,
+            "nafud" to 0,
+            "water" to 0,
+            "hijra" to 0
+        )
+        synchronized(this) {
+            for (p in src) {
+                val g = p.categoryGroup
+                if (g in counts) {
+                    counts[g] = (counts[g] ?: 0) + 1
+                }
+            }
+        }
+        return counts
+    }
+
+    private fun containsArabic(s: String): Boolean = ARABIC_CHAR_RE.containsMatchIn(s)
+
     fun kindLabelAr(kind: String): String = when (kind) {
         "wadi" -> "وادي / شعيب"
-        "fayad" -> "فيضة / قاع / خبرا"
-        "rawda" -> "روضة / رياض"
-        "ta3s" -> "طعس / نقا / نازية"
-        "nafud" -> "نفود / عرق"
-        "jabal" -> "جبل / قارة / خشم"
+        "sabkha" -> "سبخة / قاع ملحي"
+        "fayad" -> "فيضة / خبرا / نقرة / سحاة"
+        "rawda" -> "روضة / رباض"
+        "ta3s" -> "طعس / طعوس / نقا"
+        "nafud" -> "نفود / عرق / عريق"
+        "jabal" -> "جبل / ضلع / قارة / خشم / حزم / ريع / رجم"
         "dahl" -> "دحل / غار / كهف"
         "laba" -> "حرة / لابة"
         "reserve" -> "محمية / متنزه بري"
         "hijra" -> "هجرة / قرية / مركز"
-        "water" -> "غدير / بئر / قلتة"
+        "water" -> "بئر / قليب / عد / عين / غدير / مورد"
         else -> "معلم بري"
     }
 
-    private fun kindOf(n: String, tags: JSONObject): String {
-        val s = n.removePrefix("ال")
+    /** Classifies any Arabic desert landmark name (and optional OSM tags / pack hint) into one of the desert categories. */
+    internal fun kindOf(n: String, tags: JSONObject = JSONObject()): String {
+        val trimmed = n.trim()
+        val s = trimmed
+            .removePrefix("ال")
+            .replace('أ', 'ا')
+            .replace('إ', 'ا')
+            .replace('آ', 'ا')
+            .replace('ة', 'ه')
+            .trim()
+        val firstWord = s.substringBefore(' ').trim()
+
         if (tags.optString("boundary") == "protected_area" || tags.optString("leisure") == "nature_reserve") return "reserve"
-        if (s.startsWith("محمية") || s.startsWith("منتزه") || s.startsWith("متنزه")) return "reserve"
-        if (s.startsWith("دحل") || s.startsWith("غار") || s.startsWith("كهف") || tags.optString("natural") == "cave_entrance") return "dahl"
-        if (s.startsWith("هجرة") || s.startsWith("قرية") || s.startsWith("مركز")) return "hijra"
+        if (s.startsWith("محميه") || s.startsWith("منتزه") || s.startsWith("متنزه")) return "reserve"
+        if (s.startsWith("دحل") || s.startsWith("دحول") || s.startsWith("غار") || s.startsWith("غيران") ||
+            s.startsWith("كهف") || tags.optString("natural") == "cave_entrance"
+        ) return "dahl"
+        if (s.startsWith("هجره") || s.startsWith("قريه") || s.startsWith("مركز")) return "hijra"
         val pl = tags.optString("place")
         if (pl in setOf("village", "hamlet", "isolated_dwelling")) return "hijra"
+
+        // Water sources: بئر، بير، قليب، عد، عين، غدير، مورد، قلتة
         if (s.startsWith("بئر") || s.startsWith("بير") || s.startsWith("قليب") || s.startsWith("قلبان") ||
-            s.startsWith("عين") || s.startsWith("غدير") || s.startsWith("قلتة") || s.startsWith("بحيرة") || s.startsWith("شلال")
+            firstWord == "عد" || s.startsWith("عدود") ||
+            s.startsWith("عين") || s.startsWith("عيون") || s.startsWith("غدير") ||
+            s.startsWith("مورد") || s.startsWith("موارد") || s.startsWith("قلته") ||
+            s.startsWith("بحيره") || s.startsWith("شلال")
         ) return "water"
         if (tags.optString("man_made") == "water_well" || tags.optString("natural") == "spring") return "water"
-        if (s.startsWith("وادي") || s.startsWith("شعيب") || s.startsWith("شعبان") || s.startsWith("تلعة") || s.startsWith("تلاع") || s.startsWith("دعب")) return "wadi"
-        if (s.startsWith("فياض") || s.startsWith("فيضة") || s.startsWith("قاع") || s.startsWith("قدير") ||
-            s.startsWith("رديفة") || s.startsWith("ردايف") || s.startsWith("خبرا") || s.startsWith("خبراء") ||
-            s.startsWith("جو ") || s.startsWith("قري ") || s.startsWith("بطن ") || s.startsWith("سبخة")
+
+        // Sabkha (salt flats): سبخة، سبخات
+        if (s.startsWith("سبخه") || s.startsWith("سبخات")) return "sabkha"
+
+        // Wadis & Sha'ibs: وادي، شعيب، شعبان، تلعة
+        if (s.startsWith("وادي") || s.startsWith("شعيب") || s.startsWith("شعبان") ||
+            s.startsWith("تلعه") || s.startsWith("تلاع") || s.startsWith("دعب")
+        ) return "wadi"
+
+        // Fayads, Khabras, Rawdas, Nuqra, Saha: فيضة، فياض، روضة، رباض، خبراء، خبرا، نقرة، سحاة
+        if (s.startsWith("روضه") || s.startsWith("رباض") || s.startsWith("رياض")) return "rawda"
+        if (s.startsWith("فياض") || s.startsWith("فيضه") || s.startsWith("قاع") || s.startsWith("قدير") ||
+            s.startsWith("رديفه") || s.startsWith("ردايف") || s.startsWith("خبرا") || s.startsWith("خبراء") ||
+            s.startsWith("نقره") || s.startsWith("سحاه") ||
+            s.startsWith("جو ") || s.startsWith("قري ") || s.startsWith("بطن ")
         ) return "fayad"
-        if (s.startsWith("روضة") || s.startsWith("رباض") || s.startsWith("رياض")) return "rawda"
-        if (s.startsWith("لابة") || s.startsWith("حرة")) return "laba"
-        if (s.startsWith("جبل") || s.startsWith("جبال") || s.startsWith("هضبة") || s.startsWith("خشم") ||
-            s.startsWith("ثنية") || s.startsWith("قويرة") || s.startsWith("قارة") || s.startsWith("أبرق") ||
-            s.startsWith("برقاء") || s.startsWith("ضلع") || s.startsWith("جال") || s.startsWith("شعفة")
+
+        if (s.startsWith("لابه") || s.startsWith("حره")) return "laba"
+
+        // Mountains, Ridges, Peaks, Escarpments: جبل، ضلع، أبرق، خشم، ريع، حزم، قارة، رجم
+        if (s.startsWith("جبل") || s.startsWith("جبال") || s.startsWith("هضبه") || s.startsWith("خشم") ||
+            s.startsWith("ريع") || s.startsWith("حزم") || s.startsWith("حزوم") ||
+            s.startsWith("رجم") || s.startsWith("رجوم") ||
+            s.startsWith("ثنيه") || s.startsWith("قويره") || s.startsWith("قاره") || s.startsWith("ابرق") ||
+            s.startsWith("برقاء") || s.startsWith("ضلع") || s.startsWith("اضلاع") ||
+            s.startsWith("جال") || s.startsWith("شعفه")
         ) return "jabal"
-        val nat = tags.optString("natural")
-        if (nat in setOf("peak", "ridge", "saddle", "plateau", "escarpment")) return "jabal"
+
+        // Dunes & Sands: طعس، طعوس، نفود، عرق، عريق، نقا، نازية
         if (s.startsWith("طعس") || s.startsWith("طعوس") || s.startsWith("نقا") || s.startsWith("نقيان") ||
-            s.startsWith("نازية") || s.startsWith("نوازي") || s.startsWith("خبة") || s.startsWith("زبارة")
+            s.startsWith("نازيه") || s.startsWith("نوازي") || s.startsWith("خبه") || s.startsWith("زباره")
         ) return "ta3s"
         if (s.startsWith("نفود") || s.startsWith("عرق") || s.startsWith("عريق") || s.startsWith("عروق")) return "nafud"
-        if (tags.optString("waterway") == "wadi" || nat == "valley") return "wadi"
-        if (nat == "sand" || nat == "dune_field" || nat == "dune") return "nafud"
+
+        // OSM Tag fallback (captures ALL Arabic natural features even without prefix, e.g. "الصمان", "التنهات", "خريم")
+        val nat = tags.optString("natural")
+        val ww = tags.optString("waterway")
+        if (ww in setOf("wadi", "stream") || nat == "valley") return "wadi"
+        if (nat in setOf("wetland", "heath")) return "fayad"
+        if (nat in setOf("peak", "ridge", "saddle", "plateau", "cliff", "rock", "escarpment")) return "jabal"
+        if (nat in setOf("sand", "dune_field", "dune")) return "nafud"
+        if (pl == "locality" && containsArabic(trimmed)) return "fayad"
         return "other"
     }
 
+    internal fun classifyCustomDesertKind(name: String, hintKind: String = "", descHint: String = ""): String {
+        val h = hintKind.trim().lowercase(Locale.US)
+        if (h in setOf("wadi", "sabkha", "fayad", "rawda", "ta3s", "nafud", "jabal", "dahl", "laba", "reserve", "hijra", "water")) {
+            return h
+        }
+        // Recognize common English/Garmin GPX <type>/<sym> strings
+        when {
+            h.contains("wadi") || h.contains("valley") || h.contains("stream") || h.contains("shaib") -> return "wadi"
+            h.contains("sabkha") || h.contains("salt") -> return "sabkha"
+            h.contains("well") || h.contains("water") || h.contains("spring") -> return "water"
+            h.contains("dune") || h.contains("sand") || h.contains("nafud") -> return "nafud"
+            h.contains("mountain") || h.contains("peak") || h.contains("summit") || h.contains("jabal") -> return "jabal"
+            h.contains("cave") || h.contains("dahl") -> return "dahl"
+            h.contains("oasis") || h.contains("meadow") || h.contains("fayad") || h.contains("rawda") -> return "fayad"
+            h.contains("park") || h.contains("reserve") -> return "reserve"
+            h.contains("village") || h.contains("town") || h.contains("hijra") -> return "hijra"
+        }
+        // Check Arabic name first, then Arabic <type>, then <desc>
+        val fromName = kindOf(name, JSONObject())
+        if (fromName != "other") return fromName
+        if (hintKind.isNotBlank()) {
+            val fromHint = kindOf(hintKind, JSONObject())
+            if (fromHint != "other") return fromHint
+        }
+        if (descHint.isNotBlank()) {
+            val fromDesc = kindOf(descHint, JSONObject())
+            if (fromDesc != "other") return fromDesc
+        }
+        return "fayad"
+    }
+
     private fun rankForOsm(kind: String, tags: JSONObject): Int = when (kind) {
-        "reserve" -> 2
+        "reserve", "nafud" -> 2
         "hijra" -> if (tags.optString("place") == "village") 3 else 4
-        "jabal", "nafud", "dahl" -> 3
+        "wadi", "jabal", "dahl", "laba" -> 3
+        "fayad", "rawda", "water", "ta3s", "sabkha" -> 4
         else -> 4
     }
 
@@ -1908,6 +2297,8 @@ object OsmNamesRepo {
         val list = mutableListOf<NamedPlace>()
         grid.clear()
         majorList.clear()
+        customList.clear()
+        customCountCache = 0
         // 1. Load curated iconic Saudi desert landmarks FIRST (highest-priority wadis, sha'ibs, nafuds, jibals, fayads)
         FileStore.appContext?.let { ctx ->
             runCatching {
@@ -1942,7 +2333,20 @@ object OsmNamesRepo {
                 }
             }
         }
-        // 2. Load locally cached Overpass discoveries
+        // 3. Load user-imported custom desert packs (GPX / KML / GeoJSON / CSV) saved offline
+        for (r in FileStore.readAll(CUSTOM_PACK_FILE)) {
+            runCatching {
+                val p = NamedPlace.fromJson(r)
+                val k = "${p.name}|${"%.2f".format(Locale.US, p.lat)}|${"%.2f".format(Locale.US, p.lng)}"
+                if (seen.add(k)) {
+                    list.add(p)
+                    indexPlace(p)
+                    customList.add(p)
+                    customCountCache++
+                }
+            }
+        }
+        // 4. Load locally cached Overpass + Wikidata discoveries
         for (r in FileStore.readAll(FILE)) {
             runCatching {
                 val p = NamedPlace.fromJson(r)
@@ -1957,28 +2361,124 @@ object OsmNamesRepo {
         return list
     }
 
-    fun searchByName(query: String): List<NamedPlace> {
+    /** Appends imported desert landmarks permanently to offline storage and merges immediately into RAM index. */
+    @Synchronized
+    fun appendCustomPack(places: List<NamedPlace>): Int {
+        val list = load()
+        val buf = StringBuilder(places.size * 64)
+        var added = 0
+        for (p in places) {
+            val k = "${p.name}|${"%.2f".format(Locale.US, p.lat)}|${"%.2f".format(Locale.US, p.lng)}"
+            if (seen.add(k)) {
+                list.add(p)
+                indexPlace(p)
+                customList.add(p)
+                buf.append("${p.toJson()}\n")
+                customCountCache++
+                added++
+            }
+        }
+        if (added > 0) {
+            runCatching { FileStore.file(CUSTOM_PACK_FILE).appendText(buf.toString()) }
+        }
+        return added
+    }
+
+    /** Clears imported custom desert pack file and reloads clean built-in + Overpass index. */
+    @Synchronized
+    fun clearCustomPack() {
+        runCatching { FileStore.file(CUSTOM_PACK_FILE).delete() }
+        allCache = null
+        seen.clear()
+        grid.clear()
+        majorList.clear()
+        customList.clear()
+        customCountCache = 0
+        load()
+    }
+
+    fun searchByName(
+        query: String,
+        originLat: Double? = null,
+        originLng: Double? = null,
+        limit: Int = 25
+    ): List<NamedPlace> {
         val q = query.trim()
         if (q.length < 2) return emptyList()
-        return load()
-            .filter { it.name.contains(q, ignoreCase = true) }
-            .sortedWith(compareBy<NamedPlace> { !it.name.startsWith(q) }.thenBy { it.rank }.thenBy { it.name.length })
-            .take(15)
+        val normQ = SaudiSearchSynonyms.normalizeArabic(q)
+        val matches = synchronized(this) {
+            load().filter { p ->
+                p.name.contains(q, ignoreCase = true) ||
+                    SaudiSearchSynonyms.normalizeArabic(p.name).contains(normQ)
+            }
+        }
+        val sorted = if (originLat != null && originLng != null && originLat.isFinite() && originLng.isFinite()) {
+            // Strict closest-first sorting by real geodesic meters
+            matches.sortedBy { GeoMath.meters(originLat, originLng, it.lat, it.lng) }
+        } else {
+            matches.sortedWith(compareBy<NamedPlace> { !it.name.startsWith(q) }.thenBy { it.rank }.thenBy { it.name.length })
+        }
+        return sorted.take(limit)
+    }
+
+    /** Optional Wikidata SPARQL nearby Arabic desert features lookup for extra Rahal-grade coverage. */
+    private fun queryWikidataDesertCell(s: Double, w: Double, n: Double, e: Double): List<NamedPlace> {
+        return runCatching {
+            val sparql = """
+                SELECT ?itemLabel ?coord WHERE {
+                  SERVICE wikibase:box {
+                    ?item wdt:P625 ?coord .
+                    bd:serviceParam wikibase:cornerSouthWest "Point($w $s)"^^geo:wktLiteral .
+                    bd:serviceParam wikibase:cornerNorthEast "Point($e $n)"^^geo:wktLiteral .
+                  }
+                  ?item wdt:P31/wdt:P279* ?type .
+                  VALUES ?type { wd:Q8502 wd:Q39816 wd:Q187956 wd:Q25391 wd:Q43483 wd:Q124714 wd:Q35509 wd:Q1681353 wd:Q532 }
+                  SERVICE wikibase:label { bd:serviceParam wikibase:language "ar" . }
+                } LIMIT 80
+            """.trimIndent()
+            val url = "https://query.wikidata.org/sparql?format=json&query=${URLEncoder.encode(sparql, "UTF-8")}"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", HttpShared.USER_AGENT)
+                .header("Accept", "application/sparql-results+json")
+                .build()
+            val body = HttpShared.client.newBuilder()
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build()
+                .newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
+                ?: return emptyList()
+            val bindings = JSONObject(body).optJSONObject("results")?.optJSONArray("bindings") ?: return emptyList()
+            val pointRe = Regex("""Point\(\s*([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)\s*\)""", RegexOption.IGNORE_CASE)
+            val out = mutableListOf<NamedPlace>()
+            for (i in 0 until bindings.length()) {
+                val row = bindings.optJSONObject(i) ?: continue
+                val label = row.optJSONObject("itemLabel")?.optString("value")?.trim().orEmpty()
+                if (label.length < 2 || !containsArabic(label)) continue
+                val wkt = row.optJSONObject("coord")?.optString("value").orEmpty()
+                val m = pointRe.find(wkt) ?: continue
+                val lo = m.groupValues[1].toDoubleOrNull() ?: continue
+                val la = m.groupValues[2].toDoubleOrNull() ?: continue
+                val kind = kindOf(label, JSONObject()).let { if (it == "other") "fayad" else it }
+                out.add(NamedPlace(label, kind, la, lo, rank = 3))
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 
     private fun fetchCell(i: Int, j: Int): Int? {
         val s = i * CELL; val w = j * CELL; val n = s + CELL; val e = w + CELL
         val bb = "($s,$w,$n,$e)"
         val q = "[out:json][timeout:40];(" +
-            """nwr["waterway"="wadi"]["name"]$bb;""" +
-            """nwr["natural"~"^(valley|sand|dune|dune_field|peak|ridge|cave_entrance|saddle|plateau|rock|cliff|escarpment|spring)$"]["name"]$bb;""" +
+            """nwr["waterway"~"^(wadi|stream)$"]["name"]$bb;""" +
+            """nwr["natural"~"^(valley|sand|dune|dune_field|peak|ridge|cave_entrance|saddle|plateau|rock|cliff|escarpment|spring|heath|wetland)$"]["name"]$bb;""" +
             """nwr["boundary"="protected_area"]["name"]$bb;""" +
             """nwr["leisure"="nature_reserve"]["name"]$bb;""" +
-            """node["place"~"^(village|hamlet|isolated_dwelling)$"]["name"]$bb;""" +
+            """node["place"~"^(locality|village|hamlet|isolated_dwelling)$"]["name"]$bb;""" +
             """nwr["place"="locality"]["name"~"$RE"]$bb;""" +
             """nwr["natural"]["name"~"$RE"]$bb;""" +
             """node["man_made"="water_well"]["name"]$bb;""" +
-            ");out center 1800;"
+            ");out center 2200;"
         val data = httpPostOverpass(q) ?: return null
         val els = data.optJSONArray("elements") ?: return 0
         val list = load()
@@ -2001,6 +2501,18 @@ object OsmNamesRepo {
             if (kind == "other") continue
             val p = NamedPlace(name, kind, la, lo, rank = rankForOsm(kind, tags))
             val k = "${p.name}|${"%.1f".format(Locale.US, la)}|${"%.1f".format(Locale.US, lo)}"
+            if (!seen.add(k)) continue
+            synchronized(this) {
+                list.add(p)
+                indexPlace(p)
+            }
+            out.append("${p.toJson()}\n")
+            added++
+        }
+        // Enrich with Wikidata Arabic desert features in this cell and persist permanently offline
+        val wikiPlaces = queryWikidataDesertCell(s, w, n, e)
+        for (p in wikiPlaces) {
+            val k = "${p.name}|${"%.1f".format(Locale.US, p.lat)}|${"%.1f".format(Locale.US, p.lng)}"
             if (!seen.add(k)) continue
             synchronized(this) {
                 list.add(p)
@@ -2043,21 +2555,32 @@ object OsmNamesRepo {
         n: Double,
         e: Double,
         zoom: Double = 12.0,
-        limit: Int = 500
+        limit: Int = 500,
+        hiddenGroups: Set<String> = emptySet()
     ): List<NamedPlace> = withContext(Dispatchers.IO) {
         load()
+        // Smart Rahhal/Sayyari zoom tiers:
+        // < 6.0 -> hidden (avoids continental clutter)
+        // 6.0 ..< 9.0 -> Tier A major landmarks (rank <= 2)
+        // 9.0 ..< 11.5 -> Tier B mountains, nafuds, major wadis (rank <= 3)
+        // >= 11.5 -> Tier C fayads, sha'ibs, wells, ta's, sabkhas (all ranks <= 5)
         val maxRank = when {
-            zoom < 5.2 -> 1
-            zoom < 6.5 -> 2
-            zoom < 8.0 -> 3
-            zoom < 9.4 -> 4
+            zoom < 6.0 -> return@withContext emptyList()
+            zoom < 9.0 -> 2
+            zoom < 11.5 -> 3
             else -> 5
         }
         val cy = (s + n) / 2.0
         val cx = (w + e) / 2.0
+        val hasHidden = hiddenGroups.isNotEmpty()
         val candidates: List<NamedPlace> = synchronized(this@OsmNamesRepo) {
             if (maxRank <= 2) {
-                majorList.filter { it.rank <= maxRank && it.lat in s..n && it.lng in w..e }
+                majorList.filter { p ->
+                    p.rank <= maxRank &&
+                        p.lat in s..n &&
+                        p.lng in w..e &&
+                        (!hasHidden || p.categoryGroup !in hiddenGroups)
+                }
             } else {
                 val i0 = floor(s / CELL).toInt()
                 val i1 = floor(n / CELL).toInt()
@@ -2065,8 +2588,14 @@ object OsmNamesRepo {
                 val j1 = floor(e / CELL).toInt()
                 val totalCells = (i1 - i0 + 1) * (j1 - j0 + 1)
                 if (totalCells > 225) {
-                    // Wide regional view — scan majorList + rank 3 directly
-                    allCache?.filter { it.rank <= maxRank && it.lat in s..n && it.lng in w..e }.orEmpty()
+                    // Wide regional view — scan allCache directly with rank & category filter
+                    allCache?.filter { p ->
+                        p.kind != "other" &&
+                            p.rank <= maxRank &&
+                            p.lat in s..n &&
+                            p.lng in w..e &&
+                            (!hasHidden || p.categoryGroup !in hiddenGroups)
+                    }.orEmpty()
                 } else {
                     val out = ArrayList<NamedPlace>(256)
                     for (i in i0..i1) {
@@ -2074,7 +2603,12 @@ object OsmNamesRepo {
                             val cellKey = (i.toLong() shl 32) or (j.toLong() and 0xFFFFFFFFL)
                             val bucket = grid[cellKey] ?: continue
                             for (p in bucket) {
-                                if (p.kind != "other" && p.rank <= maxRank && p.lat in s..n && p.lng in w..e) {
+                                if (p.kind != "other" &&
+                                    p.rank <= maxRank &&
+                                    p.lat in s..n &&
+                                    p.lng in w..e &&
+                                    (!hasHidden || p.categoryGroup !in hiddenGroups)
+                                ) {
                                     out.add(p)
                                 }
                             }
@@ -2084,10 +2618,47 @@ object OsmNamesRepo {
                 }
             }
         }
-        candidates.sortedWith(
-            compareBy<NamedPlace> { it.rank }
-                .thenBy { (it.lat - cy).pow(2) + (it.lng - cx).pow(2) }
-        ).take(limit)
+        fun distSq(p: NamedPlace): Double = (p.lat - cy).pow(2) + (p.lng - cx).pow(2)
+        if (candidates.size <= limit || maxRank <= 2) {
+            return@withContext candidates.sortedWith(
+                compareBy<NamedPlace> { it.rank }.thenBy { distSq(it) }
+            ).take(limit)
+        }
+        // Balanced tier-quota allocation so high-density 15k+ GPX packs never starve nearby mountains/wadis/fayads
+        val tierA = ArrayList<NamedPlace>()
+        val tierB = ArrayList<NamedPlace>()
+        val tierC = ArrayList<NamedPlace>()
+        for (p in candidates) {
+            when {
+                p.rank <= 2 -> tierA.add(p)
+                p.rank == 3 -> tierB.add(p)
+                else -> tierC.add(p)
+            }
+        }
+        tierA.sortBy { distSq(it) }
+        tierB.sortBy { distSq(it) }
+        tierC.sortBy { distSq(it) }
+
+        val out = ArrayList<NamedPlace>(limit)
+        val capA = if (maxRank >= 4) (limit * 0.25).toInt() else (limit * 0.40).toInt()
+        val capB = if (maxRank >= 4) (limit * 0.35).toInt() else (limit - capA)
+        val takeA = minOf(tierA.size, capA)
+        val takeB = minOf(tierB.size, capB)
+        val takeC = if (maxRank >= 4) minOf(tierC.size, limit - takeA - takeB) else 0
+        for (i in 0 until takeA) out.add(tierA[i])
+        for (i in 0 until takeB) out.add(tierB[i])
+        for (i in 0 until takeC) out.add(tierC[i])
+        // Roll over any remaining unused budget from closest remaining items across tiers
+        if (out.size < limit) {
+            val leftovers = ArrayList<NamedPlace>()
+            for (i in takeA until tierA.size) leftovers.add(tierA[i])
+            for (i in takeB until tierB.size) leftovers.add(tierB[i])
+            for (i in takeC until tierC.size) leftovers.add(tierC[i])
+            leftovers.sortBy { distSq(it) }
+            val need = limit - out.size
+            for (i in 0 until minOf(need, leftovers.size)) out.add(leftovers[i])
+        }
+        out
     }
 }
 
@@ -2368,7 +2939,22 @@ object SmartIdentify {
             out.add(IdentifyHit(mp.name, "$kindAr • محفوظ بدون نت", ic, Color(col), d / m - 10, mp.lat, mp.lng))
         }
 
-        // Exact tap match against 10,643 bundled offline Saudi desert landmarks
+        // Cached Live Viewport Services (groceries, pharmacies, fuel, mosques, restaurants)
+        for (lp in LiveServicesRepo.nearbyForIdentify(lat, lng, poiTol)) {
+            val d = GeoMath.meters(lat, lng, lp.lat, lp.lng)
+            val (ic, col) = when (lp.kind) {
+                "grocery" -> Icons.Filled.Storefront to 0xFF16A34AL
+                "pharmacy" -> Icons.Filled.LocalHospital to 0xFFDC2626L
+                "fuel" -> Icons.Filled.LocalGasStation to 0xFFEA580CL
+                "mosque" -> Icons.Filled.Mosque to 0xFF0D9488L
+                "restaurant" -> Icons.Filled.Restaurant to 0xFFD97706L
+                else -> Icons.Filled.Place to 0xFF2563EBL
+            }
+            val sub = listOf(lp.labelAr, lp.sub).filter { it.isNotBlank() }.joinToString(" • ")
+            out.add(IdentifyHit(lp.name, sub, ic, Color(col), d / m - 12, lp.lat, lp.lng))
+        }
+
+        // Exact tap match against 10,643 bundled offline Saudi desert landmarks + imported custom packs
         val dl = max(0.0012, 50.0 * m / 111000.0)
         var exactLandmarkFound = false
         for (n in OsmNamesRepo.inBounds(lat - dl, lng - dl, lat + dl, lng + dl, zoom = 15.0)) {

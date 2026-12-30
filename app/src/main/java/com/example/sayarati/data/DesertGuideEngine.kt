@@ -624,4 +624,21 @@ object DesertGuideEngine {
     private fun acosDeg(x: Double): Double = acos(x) * 180.0 / PI
     private fun atan2Deg(y: Double, x: Double): Double = atan2(y, x) * 180.0 / PI
     private fun acotDeg(x: Double): Double = atan(1.0 / x) * 180.0 / PI
+
+    /** Imports a GPX / KML / GeoJSON / CSV desert landmark pack, classifies all waypoints, persists offline, and returns category totals. */
+    fun importDesertPackText(rawText: String, fileNameHint: String = ""): DesertPackImporter.ImportResult =
+        DesertPackImporter.importText(rawText, fileNameHint)
+
+    /** Stream variant for zero-permission Android SAF OpenDocument imports. */
+    fun importDesertPackStream(stream: java.io.InputStream, fileNameHint: String = ""): DesertPackImporter.ImportResult =
+        DesertPackImporter.importStream(stream, fileNameHint)
+
+    /** Offline closest-first search across all bundled Saudi desert landmarks + user-imported GPX/KML packs. */
+    fun searchOfflineDesertLandmarks(
+        query: String,
+        originLat: Double? = null,
+        originLng: Double? = null,
+        limit: Int = 25
+    ): List<com.example.sayarati.model.NamedPlace> =
+        OsmNamesRepo.searchByName(query, originLat = originLat, originLng = originLng, limit = limit)
 }
