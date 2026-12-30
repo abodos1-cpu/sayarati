@@ -175,11 +175,21 @@ object MapStyleEngine {
 
     private fun loadInitial(): MapConfigState {
         return runCatching {
+            val custom = loadCustomMaps()
+            val rawBase = normalizeBaseId(AppPrefs.mapBase)
+            val safeBase = when {
+                rawBase == "theme" -> "theme"
+                custom.any { it.id == rawBase } -> rawBase
+                else -> {
+                    val def = builtinBaseMaps.firstOrNull { it.id == rawBase }
+                    if (def != null && isAvailable(def)) rawBase else "google_hybrid"
+                }
+            }
             MapConfigState(
                 themeId = normalizeThemeId(AppPrefs.mapTheme),
-                baseId = normalizeBaseId(AppPrefs.mapBase),
+                baseId = safeBase,
                 overlays = AppPrefs.mapOverlays,
-                customMaps = loadCustomMaps()
+                customMaps = custom
             )
         }.getOrElse { MapConfigState() }
     }
@@ -247,6 +257,10 @@ object MapStyleEngine {
     }
 
     fun allBaseMaps(): List<BaseMapDef> = builtinBaseMaps + _config.value.customMaps
+
+    /** Returns only maps ready to use immediately (free maps + custom maps + optional-key maps only if their key was manually entered). */
+    fun visibleBaseMaps(): List<BaseMapDef> =
+        builtinBaseMaps.filter { isAvailable(it) } + _config.value.customMaps
 
     fun isAvailable(b: BaseMapDef): Boolean = when (b.keyName) {
         null -> true
@@ -319,7 +333,7 @@ object MapStyleEngine {
         val cur = _config.value
         val nextCustom = cur.customMaps.filterNot { it.id == id }
         saveCustomMaps(nextCustom)
-        val nextBase = if (cur.baseId == id) "theme" else cur.baseId
+        val nextBase = if (cur.baseId == id) "google_hybrid" else cur.baseId
         AppPrefs.mapBase = nextBase
         _config.value = cur.copy(customMaps = nextCustom, baseId = nextBase)
     }
@@ -860,13 +874,22 @@ object MapStyleEngine {
             // Cap street-level zoom so Mali/Adreno car head-unit GPUs never produce pink/cyan DEM artifacts at zoom 16-19
             put("maxzoom", 14.5)
             put("paint", JSONObject().apply {
-                put("hillshade-exaggeration", 0.55)
-                put("hillshade-shadow-color", "#5A4A32")
+                // Subtle terrain relief that never washes out city grids, buildings, or road lines
+                put("hillshade-exaggeration", 0.26)
+                put("hillshade-shadow-color", "#6B5B45")
                 put("hillshade-highlight-color", "#FFFFFF")
                 put("hillshade-accent-color", accentColor)
             })
         }
-        insertLayerBefore(style, layers, hillshade) { it == "line" || it == "symbol" }
+        // Strictly below water, buildings (fill & fill-extrusion), roads (line), and labels (symbol)
+        insertLayerBeforeLayer(style, layers, hillshade) { l ->
+            val type = l.optString("type")
+            val id = l.optString("id").lowercase(Locale.US)
+            type == "line" ||
+                type == "symbol" ||
+                type == "fill-extrusion" ||
+                (type == "fill" && (id.contains("water") || id.contains("building") || id.contains("road") || id.contains("aeroway")))
+        }
     }
 
     private fun latestRainRadarPath(): String? {
@@ -934,7 +957,7 @@ object MapStyleEngine {
             for (i in 0 until curLayers.length()) {
                 val l = curLayers.getJSONObject(i)
                 if (l.optString("id") == "say-hillshade") {
-                    l.optJSONObject("paint")?.put("hillshade-exaggeration", (0.55 + opacity * 0.35).coerceAtMost(0.85))
+                    l.optJSONObject("paint")?.put("hillshade-exaggeration", (0.26 + opacity * 0.16).coerceAtMost(0.38))
                     l.optJSONObject("paint")?.put("hillshade-accent-color", lineColor)
                 }
             }
@@ -1024,11 +1047,20 @@ object MapStyleEngine {
         newLayer: JSONObject,
         predicate: (String) -> Boolean
     ) {
+        insertLayerBeforeLayer(style, layers, newLayer) { predicate(it.optString("type")) }
+    }
+
+    private fun insertLayerBeforeLayer(
+        style: JSONObject,
+        layers: JSONArray,
+        newLayer: JSONObject,
+        predicate: (JSONObject) -> Boolean
+    ) {
         val next = JSONArray()
         var inserted = false
         for (i in 0 until layers.length()) {
             val l = layers.getJSONObject(i)
-            if (!inserted && predicate(l.optString("type"))) {
+            if (!inserted && predicate(l)) {
                 next.put(newLayer)
                 inserted = true
             }

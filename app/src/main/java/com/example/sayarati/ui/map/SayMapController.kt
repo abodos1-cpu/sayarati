@@ -41,9 +41,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.CarIconConfig
+import com.example.sayarati.data.MapStyleEngine
 import com.example.sayarati.data.MapVisualConfig
+import com.example.sayarati.data.OsmNamesRepo
 import com.example.sayarati.graphics.Car3DRenderer
 import com.example.sayarati.graphics.MapBitmaps
+import com.example.sayarati.model.DrivingEnvMode
 import com.example.sayarati.model.FollowMode
 import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.IdentifyHit
@@ -57,9 +60,15 @@ import com.example.sayarati.model.RoadHazard
 import com.example.sayarati.model.Tower
 import com.example.sayarati.model.TrafficSegment
 import com.example.sayarati.model.TrafficSeverity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.MapLibre
@@ -183,6 +192,8 @@ class SayMapController {
     var map: MapLibreMap? = null
         private set
     private var style: Style? = null
+    private val ctrlScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var desertRestoreJob: Job? = null
 
     private val _camera = MutableStateFlow(CameraSnapshot())
     val camera: StateFlow<CameraSnapshot> = _camera.asStateFlow()
@@ -231,6 +242,9 @@ class SayMapController {
     private var cachedHazardConvoyCode: String = ""
     private var cachedSearchResults: List<Place> = emptyList()
     private var cachedSearchSelectedIdx: Int = -1
+    private var cachedDesertNames: List<NamedPlace> = emptyList()
+    private var cachedDesertDarkBase: Boolean = false
+    private var cachedDesertThemeId: String = "sahara"
     private val addedPinImages = mutableSetOf<String>()
     private val addedTowerImages = mutableSetOf<String>()
     private val addedHazardImages = mutableSetOf<String>()
@@ -280,6 +294,7 @@ class SayMapController {
         m.addOnCameraIdleListener {
             refreshCarProjection(AppPrefs.carIcon.value)
             refreshUserProjection()
+            style?.let { applyTowerClusterZoomVisibility(it) }
         }
     }
 
@@ -291,10 +306,13 @@ class SayMapController {
         addedHazardImages.clear()
         addedSearchImages.clear()
         ensureBaseSourcesAndLayers(s)
+        // Always immediately re-attach built-in Saudi desert gazetteer + imported GPX landmarks on every style/theme switch!
+        restoreDesertNamesOnStyle()
         sync3dBuildingsOverlay(s)
         mapVisualCfg = AppPrefs.mapVisual.value
         applyMapVisualToStyle(s)
         applyFocusModeToStyle(s)
+        applyTowerClusterZoomVisibility(s)
         if (altRoutePts.isNotEmpty()) updateAlternativeRoutes(altRoutePts)
         if (routeRemainingPts.size >= 2 || routePassedPts.size >= 2) {
             updateRouteProgress(routePassedPts, routeRemainingPts, routePassedStartIdx)
@@ -324,7 +342,58 @@ class SayMapController {
         refreshUserProjection()
     }
 
+    /** Re-populates say-names-src from cached or live OsmNamesRepo (built-in Saudi gazetteer + custom GPX pack) immediately after setStyle. */
+    private fun restoreDesertNamesOnStyle() {
+        desertRestoreJob?.cancel()
+        val cfg = MapStyleEngine.config.value
+        if (!cfg.has("names")) {
+            setGeoJson("say-names-src", emptyFc())
+            return
+        }
+        if (cachedDesertNames.isNotEmpty()) {
+            updateNames(cachedDesertNames, darkBase = cfg.isDarkBase, themeId = cfg.themeId)
+            return
+        }
+        val cam = _camera.value
+        val bounds = visibleBounds()
+        val s: Double; val w: Double; val n: Double; val e: Double
+        if (bounds != null && bounds.latitudeNorth > bounds.latitudeSouth && bounds.longitudeEast > bounds.longitudeWest) {
+            s = bounds.latitudeSouth; w = bounds.longitudeWest
+            n = bounds.latitudeNorth; e = bounds.longitudeEast
+        } else {
+            val span = (360.0 / Math.pow(2.0, cam.zoom.coerceIn(4.0, 16.0))).coerceIn(0.08, 8.0)
+            s = cam.lat - span; n = cam.lat + span
+            w = cam.lng - span; e = cam.lng + span
+        }
+        val hidden = AppPrefs.hiddenDesertCategories.value
+        desertRestoreJob = ctrlScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                OsmNamesRepo.inBounds(
+                    s, w, n, e,
+                    zoom = cam.zoom,
+                    limit = 900,
+                    hiddenGroups = hidden
+                )
+            }
+            val latestCfg = MapStyleEngine.config.value
+            if (style != null && latestCfg.has("names") && loaded.isNotEmpty()) {
+                updateNames(loaded, darkBase = latestCfg.isDarkBase, themeId = latestCfg.themeId)
+            }
+        }
+    }
+
+    private fun applyTowerClusterZoomVisibility(s: Style) {
+        val isCity = AppPrefs.drivingEnvMode.value == DrivingEnvMode.CITY
+        val zoom = _camera.value.zoom
+        val hideClusters = focusMode != MapFocusMode.NORMAL || (isCity && zoom >= 12.0)
+        val vis = if (hideClusters) Property.NONE else Property.VISIBLE
+        s.getLayer("say-towers-cluster-bg")?.setProperties(PropertyFactory.visibility(vis))
+        s.getLayer("say-towers-cluster-count")?.setProperties(PropertyFactory.visibility(vis))
+    }
+
     fun detach() {
+        desertRestoreJob?.cancel()
+        desertRestoreJob = null
         carAnimator?.cancel()
         carAnimator = null
         userAnimator?.cancel()
@@ -759,26 +828,27 @@ class SayMapController {
                     emptyFc(),
                     GeoJsonOptions()
                         .withCluster(true)
-                        .withClusterRadius(56)
-                        .withClusterMaxZoom(13)
+                        .withClusterRadius(48)
+                        .withClusterMaxZoom(11)
                 )
             )
-            // Smart cluster badges (frosted dark core + luminous step-colored ring — eliminates city clutter!)
+            // Subtle compact cluster badges capped below zoom 12 so street & shop labels in cities are never covered
             s.addLayer(
                 CircleLayer("say-towers-cluster-bg", "say-towers-src").apply {
+                    maxZoom = 12f
                     setFilter(Expression.has("point_count"))
                     setProperties(
                         PropertyFactory.circleRadius(
                             Expression.step(
                                 Expression.get("point_count"),
-                                Expression.literal(16.5f),
-                                Expression.stop(15, 20.5f),
-                                Expression.stop(50, 24.5f)
+                                Expression.literal(11.0f),
+                                Expression.stop(15, 13.5f),
+                                Expression.stop(50, 16.0f)
                             )
                         ),
                         PropertyFactory.circleColor("#0B1220"),
-                        PropertyFactory.circleOpacity(0.90f),
-                        PropertyFactory.circleStrokeWidth(2.6f),
+                        PropertyFactory.circleOpacity(0.65f),
+                        PropertyFactory.circleStrokeWidth(1.6f),
                         PropertyFactory.circleStrokeColor(
                             Expression.step(
                                 Expression.get("point_count"),
@@ -787,17 +857,18 @@ class SayMapController {
                                 Expression.stop(50, "#F59E0B")
                             )
                         ),
-                        PropertyFactory.circleStrokeOpacity(0.95f)
+                        PropertyFactory.circleStrokeOpacity(0.75f)
                     )
                 }
             )
             s.addLayer(
                 SymbolLayer("say-towers-cluster-count", "say-towers-src").apply {
+                    maxZoom = 12f
                     setFilter(Expression.has("point_count"))
                     setProperties(
                         PropertyFactory.textField(Expression.get("point_count_abbreviated")),
                         PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
-                        PropertyFactory.textSize(12.5f),
+                        PropertyFactory.textSize(10.5f),
                         PropertyFactory.textColor("#FFFFFF"),
                         PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
                         PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
@@ -1366,6 +1437,7 @@ class SayMapController {
             }
         }
         applyMapVisualToStyle(s)
+        applyTowerClusterZoomVisibility(s)
     }
 
     fun updateStart(pt: Pt?) {
@@ -2127,6 +2199,9 @@ class SayMapController {
     }
 
     fun updateNames(list: List<NamedPlace>, darkBase: Boolean = false, themeId: String = "sahara") {
+        cachedDesertNames = list
+        cachedDesertDarkBase = darkBase
+        cachedDesertThemeId = themeId
         // Crisp bright white halo (#FFFFFF, width 2.2) keeps saturated Rahhal/Sayyari category labels legible on every map
         val halo = "#FFFFFF"
         val feats = JSONArray()

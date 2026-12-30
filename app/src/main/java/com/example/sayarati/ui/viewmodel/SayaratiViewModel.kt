@@ -2961,10 +2961,15 @@ class SayaratiViewModel(
         _smartCommute.value = preferred?.takeIf { it.distanceMeters > 350.0 }
     }
 
+    private var userImportedCustomDesertPack: Boolean = false
+    private var lastDrawnStyleKey: String = ""
+
     // ---- Map Overlays & Idle Refresh ----
     fun redrawOverlays() {
         val cfg = MapStyleEngine.config.value
         val mode = AppPrefs.mode.value
+        val styleSwitched = lastDrawnStyleKey.isNotEmpty() && lastDrawnStyleKey != cfg.styleKey
+        lastDrawnStyleKey = cfg.styleKey
         viewModelScope.launch {
             val preview = _previewTrip.value
             if (preview != null) {
@@ -2991,7 +2996,13 @@ class SayaratiViewModel(
             _userPos.value?.let { pushPhoneMarkerToMap(it.lat, it.lng, it.hdg) }
                 ?: lastFreshUserLoc?.let { pushPhoneMarkerToMap(it.latitude, it.longitude, -1) }
             // Run heavy overlays concurrently so toggling one layer never waits on another
-            if (cfg.has("names")) launch { refreshNames(fetch = false) }
+            if (cfg.has("names")) launch {
+                refreshNames(fetch = false)
+                val customCount = OsmNamesRepo.customPackCount()
+                if (styleSwitched && userImportedCustomDesertPack && customCount > 0) {
+                    emitToast("🏜️ تم تحميل $customCount معلم بري")
+                }
+            }
             else mapController.updateNames(emptyList(), cfg.isDarkBase, cfg.themeId)
             if (cfg.has("towers")) launch { refreshTowers() }
             else {
@@ -3234,6 +3245,7 @@ class SayaratiViewModel(
 
     /** Immediately reloads desert names on the map after importing or clearing a custom GPX/KML/GeoJSON/CSV pack. */
     fun refreshDesertNamesAfterImport() {
+        userImportedCustomDesertPack = OsmNamesRepo.customPackCount() > 0
         viewModelScope.launch {
             if (!MapStyleEngine.config.value.has("names")) {
                 MapStyleEngine.setOverlay("names", true)

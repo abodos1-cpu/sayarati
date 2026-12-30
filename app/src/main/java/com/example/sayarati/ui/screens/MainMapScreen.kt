@@ -1019,6 +1019,9 @@ fun MainMapScreen(
                     onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "top_header", s) }
                 ) {
                     Column(
+                        modifier = Modifier
+                            .statusBarsPadding()
+                            .padding(top = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {

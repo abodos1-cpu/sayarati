@@ -591,14 +591,10 @@ fun LayersSheetContent(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            MapStyleEngine.allBaseMaps().forEach { bm ->
-                val avail = MapStyleEngine.isAvailable(bm)
+            MapStyleEngine.visibleBaseMaps().forEach { bm ->
                 val selected = cfg.baseId == bm.id
                 Surface(
-                    onClick = {
-                        if (avail) MapStyleEngine.setBase(bm.id)
-                        else vm.emitToast("تحتاج إضافة المفتاح من «المفاتيح والإعدادات»")
-                    },
+                    onClick = { MapStyleEngine.setBase(bm.id) },
                     shape = RoundedCornerShape(14.dp),
                     color = if (selected) SayAccent.copy(alpha = 0.22f) else SayTileBg,
                     border = BorderStroke(1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.08f)),
@@ -614,33 +610,19 @@ fun LayersSheetContent(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 bm.name,
-                                color = if (avail) Color.White else SayMuted,
+                                color = Color.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 bm.hint,
-                                color = if (avail) SayTextSecondary else SayAccent.copy(alpha = 0.85f),
+                                color = SayTextSecondary,
                                 fontSize = 12.sp
                             )
                         }
                         if (bm.isCustom) {
                             IconButton(onClick = { MapStyleEngine.removeCustomMap(bm.id) }) {
                                 Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = Color(0xFFF87171))
-                            }
-                        } else if (!avail && bm.keyName != null) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = SayAccent.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.45f))
-                            ) {
-                                Text(
-                                    "🔑 مفتاح",
-                                    color = SayAccent,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
                             }
                         } else if (selected) {
                             Text("✓", color = SayAccent, fontSize = 18.sp, fontWeight = FontWeight.Black)

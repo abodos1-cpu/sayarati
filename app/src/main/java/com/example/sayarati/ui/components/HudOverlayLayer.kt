@@ -211,8 +211,8 @@ fun DraggableHudSlot(
 
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val safeTopPx = WindowInsets.statusBars.getTop(density).toFloat() + with(density) { 4.dp.toPx() }
-    val safeBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat() + with(density) { 4.dp.toPx() }
+    val safeTopPx = WindowInsets.statusBars.getTop(density).toFloat() + with(density) { 12.dp.toPx() }
+    val safeBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat() + with(density) { 6.dp.toPx() }
     val safeEdgePx = with(density) { 4.dp.toPx() }
 
     var slotSize by remember { mutableStateOf(IntSize.Zero) }

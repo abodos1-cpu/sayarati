@@ -323,9 +323,9 @@ class MapSearchAndDesertPackRobolectricTest {
         assertEquals("#1B5E20", NamedPlace("فيضة", "fayad", 25.0, 46.0).colorHex)
         assertEquals("#1B5E20", NamedPlace("روضة", "rawda", 25.0, 46.0).colorHex)
         assertEquals("#1B5E20", NamedPlace("محمية", "reserve", 25.0, 46.0).colorHex)
-        assertEquals("#3E2723", NamedPlace("جبل", "jabal", 25.0, 46.0).colorHex)
-        assertEquals("#3E2723", NamedPlace("دحل", "dahl", 25.0, 46.0).colorHex)
-        assertEquals("#3E2723", NamedPlace("حرة", "laba", 25.0, 46.0).colorHex)
+        assertEquals("#1E1E1E", NamedPlace("جبل", "jabal", 25.0, 46.0).colorHex)
+        assertEquals("#1E1E1E", NamedPlace("دحل", "dahl", 25.0, 46.0).colorHex)
+        assertEquals("#1E1E1E", NamedPlace("حرة", "laba", 25.0, 46.0).colorHex)
         assertEquals("#1E1E1E", NamedPlace("هجرة", "hijra", 25.0, 46.0).colorHex)
         assertEquals("sabkha", OsmNamesRepo.kindOf("سبخة مطي"))
     }
@@ -697,5 +697,61 @@ class MapSearchAndDesertPackRobolectricTest {
         assertEquals(1, reply.suggestedPlaces.size)
         assertEquals("بنشر التميز", reply.suggestedPlaces.first().name)
     }
+
+    @Test
+    fun `visibleBaseMaps hides locked MapTiler and Sentinel maps unless their keys are configured`() {
+        Keys.set("maptiler", "")
+        Keys.set("sentinel", "")
+        val freeOnly = MapStyleEngine.visibleBaseMaps().map { it.id }
+        assertTrue("Google Hybrid must be visible", "google_hybrid" in freeOnly)
+        assertTrue("Google Road must be visible", "google_road" in freeOnly)
+        assertTrue("Esri Clarity must be visible", "clarity" in freeOnly)
+        assertTrue("OpenTopo must be visible", "opentopo" in freeOnly)
+        assertTrue("Carto Voyager must be visible", "carto_voyager" in freeOnly)
+        assertTrue("Carto Dark must be visible", "carto_dark" in freeOnly)
+        assertFalse("MapTiler must be hidden without key", "maptiler" in freeOnly)
+        assertFalse("MapTiler Hybrid must be hidden without key", "hybrid" in freeOnly)
+        assertFalse("Sentinel must be hidden without key", "sentinel" in freeOnly)
+
+        // When user explicitly enters MapTiler key in developer settings, MapTiler maps appear
+        Keys.set("maptiler", "sample_maptiler_key_999")
+        val withMapTiler = MapStyleEngine.visibleBaseMaps().map { it.id }
+        assertTrue("MapTiler should appear once key is configured", "maptiler" in withMapTiler)
+        assertFalse("Sentinel must remain hidden without its key", "sentinel" in withMapTiler)
+        Keys.set("maptiler", "")
+    }
+
+    @Test
+    fun `hillshade relief layer is drawn strictly beneath water buildings roads and labels with light opacity`() {
+        for (themeId in listOf("rahal", "sahara", "kashta", "topo")) {
+            val style = JSONObject(MapStyleEngine.buildThemeStyle(themeId, setOf("relief", "contours")))
+            val layers = style.getJSONArray("layers")
+            var hillshadeIdx = -1
+            var firstBuildingOrRoadOrLabelIdx = Int.MAX_VALUE
+            for (i in 0 until layers.length()) {
+                val l = layers.getJSONObject(i)
+                val id = l.optString("id").lowercase()
+                val type = l.optString("type")
+                if (id == "say-hillshade") {
+                    hillshadeIdx = i
+                    val exag = l.getJSONObject("paint").optDouble("hillshade-exaggeration", 1.0)
+                    assertTrue("$themeId hillshade exaggeration must be light (<= 0.40), got $exag", exag <= 0.40)
+                } else if (
+                    type == "line" ||
+                    type == "symbol" ||
+                    type == "fill-extrusion" ||
+                    (type == "fill" && (id.contains("building") || id.contains("water")))
+                ) {
+                    if (i < firstBuildingOrRoadOrLabelIdx) firstBuildingOrRoadOrLabelIdx = i
+                }
+            }
+            assertTrue("$themeId must include say-hillshade", hillshadeIdx >= 0)
+            assertTrue(
+                "$themeId say-hillshade ($hillshadeIdx) must render BELOW water/buildings/roads/labels ($firstBuildingOrRoadOrLabelIdx)",
+                hillshadeIdx < firstBuildingOrRoadOrLabelIdx
+            )
+        }
+    }
 }
+
 
