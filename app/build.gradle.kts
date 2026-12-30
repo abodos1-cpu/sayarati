@@ -43,6 +43,10 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfig = signingConfigs.getByName("debugConfig")
+            ndk {
+                // Exclude emulator-only x86/x86_64 native .so binaries from release APKs (~18-24 MB smaller)
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -62,6 +66,7 @@ android {
 
     androidResources {
         noCompress += "ogg"
+        localeFilters += listOf("ar", "en")
     }
 
     packaging {
@@ -79,6 +84,7 @@ android {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.fragment.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -95,7 +101,7 @@ dependencies {
     implementation(libs.firebase.auth)
     implementation(libs.firebase.ai)
     implementation(libs.firebase.appcheck.recaptcha)
-    implementation(libs.firebase.appcheck.debug)
+    debugImplementation(libs.firebase.appcheck.debug)
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.googleid)
@@ -109,7 +115,8 @@ dependencies {
     implementation(libs.camerax.camera2)
     implementation(libs.camerax.lifecycle)
     implementation(libs.camerax.view)
-    implementation(libs.mlkit.barcode.scanning)
+    // Replaced heavy ML Kit Barcode (~10 MB native .so) with lightweight ZXing Core + CameraX:
+    // implementation(libs.mlkit.barcode.scanning)
     // Trimmed unused ML Kit Object Detection (Tesla/AR vision removed) to reduce APK size & RAM:
     // implementation(libs.mlkit.obj.detection)
     implementation(libs.media3.exoplayer)

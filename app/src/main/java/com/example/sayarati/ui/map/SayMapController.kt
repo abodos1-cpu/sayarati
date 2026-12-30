@@ -522,6 +522,10 @@ class SayMapController {
                         ),
                         PropertyFactory.textMaxWidth(13f),
                         PropertyFactory.textPadding(1.5f),
+                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textKeepUpright(true),
+                        PropertyFactory.textLetterSpacing(0f),
                         PropertyFactory.textAllowOverlap(false),
                         PropertyFactory.textIgnorePlacement(false),
                         PropertyFactory.textOptional(false)
@@ -561,6 +565,10 @@ class SayMapController {
                         ),
                         PropertyFactory.textMaxWidth(12f),
                         PropertyFactory.textPadding(1.5f),
+                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textKeepUpright(true),
+                        PropertyFactory.textLetterSpacing(0f),
                         PropertyFactory.textAllowOverlap(false),
                         PropertyFactory.textIgnorePlacement(false),
                         PropertyFactory.textOptional(false)
@@ -600,6 +608,10 @@ class SayMapController {
                         ),
                         PropertyFactory.textMaxWidth(11f),
                         PropertyFactory.textPadding(1.2f),
+                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textKeepUpright(true),
+                        PropertyFactory.textLetterSpacing(0f),
                         PropertyFactory.textAllowOverlap(false),
                         PropertyFactory.textIgnorePlacement(false),
                         PropertyFactory.textOptional(false)
@@ -635,6 +647,10 @@ class SayMapController {
                         PropertyFactory.textHaloWidth(2f),
                         PropertyFactory.textOffset(arrayOf(0f, 0.9f)),
                         PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textKeepUpright(true),
+                        PropertyFactory.textLetterSpacing(0f),
                         PropertyFactory.textOptional(true)
                     )
                 }
@@ -717,6 +733,10 @@ class SayMapController {
                         PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
                         PropertyFactory.textSize(12.5f),
                         PropertyFactory.textColor("#FFFFFF"),
+                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textKeepUpright(true),
+                        PropertyFactory.textLetterSpacing(0f),
                         PropertyFactory.textAllowOverlap(true),
                         PropertyFactory.textIgnorePlacement(true)
                     )
@@ -739,6 +759,8 @@ class SayMapController {
                             )
                         ),
                         PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                        PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
                         PropertyFactory.iconAllowOverlap(false),
                         PropertyFactory.iconIgnorePlacement(false),
                         PropertyFactory.iconPadding(4f)
@@ -762,6 +784,8 @@ class SayMapController {
                         )
                     ),
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(true)
                 )
@@ -775,6 +799,8 @@ class SayMapController {
                     PropertyFactory.iconImage(Expression.get("img")),
                     PropertyFactory.iconSize(0.60f * mapVisualCfg.savedPinScale),
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.textField(Expression.get("name")),
                     PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
@@ -783,7 +809,11 @@ class SayMapController {
                     PropertyFactory.textHaloColor("#FFFFFF"),
                     PropertyFactory.textHaloWidth(2.8f),
                     PropertyFactory.textOffset(arrayOf(0f, 0.45f)),
-                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP)
+                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.textKeepUpright(true),
+                    PropertyFactory.textLetterSpacing(0f)
                 )
             )
         }
@@ -818,6 +848,8 @@ class SayMapController {
                         )
                     ),
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
+                    PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(true),
                     PropertyFactory.textField(Expression.get("label")),
@@ -835,6 +867,10 @@ class SayMapController {
                     PropertyFactory.textHaloWidth(2.4f),
                     PropertyFactory.textOffset(arrayOf(0f, 1.85f)),
                     PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.textKeepUpright(true),
+                    PropertyFactory.textLetterSpacing(0f),
                     PropertyFactory.textOptional(true)
                 )
             )
@@ -871,6 +907,8 @@ class SayMapController {
                     PropertyFactory.iconImage(Expression.get("img")),
                     PropertyFactory.iconSize(Expression.get("scale")),
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                    PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(true),
                     PropertyFactory.textField(Expression.get("name")),
@@ -881,6 +919,10 @@ class SayMapController {
                     PropertyFactory.textHaloWidth(2.4f),
                     PropertyFactory.textOffset(arrayOf(0f, 0.35f)),
                     PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.textKeepUpright(true),
+                    PropertyFactory.textLetterSpacing(0f),
                     PropertyFactory.textMaxWidth(9.5f),
                     PropertyFactory.textOptional(true)
                 )
@@ -935,6 +977,10 @@ class SayMapController {
                     PropertyFactory.textHaloWidth(2.4f),
                     PropertyFactory.textOffset(arrayOf(0f, 1.3f)),
                     PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                    PropertyFactory.textKeepUpright(true),
+                    PropertyFactory.textLetterSpacing(0f),
                     PropertyFactory.textAllowOverlap(true)
                 )
             )

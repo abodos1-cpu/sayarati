@@ -51,6 +51,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 @RequiresApi(31)
@@ -179,6 +180,7 @@ class CarTrackingService : Service() {
 
     private val fsRepo by lazy { SayaratiFirestoreRepository(this) }
     private val meshRelayedAt = ConcurrentHashMap<String, Long>()
+    private val powerReceiverRegistered = AtomicBoolean(false)
 
     @Volatile private var latest: Pt? = null
     @Volatile private var lastTrail: Pt? = null
@@ -291,6 +293,10 @@ class CarTrackingService : Service() {
         val hasCarCoords = hit.lat != 0.0 || hit.lng != 0.0
         val lat = if (hasCarCoords) hit.lat else latest?.lat ?: return
         val lng = if (hasCarCoords) hit.lng else latest?.lng ?: return
+        if (meshRelayedAt.size >= 64) {
+            val cutoff = now - 600_000L
+            meshRelayedAt.entries.removeIf { it.value < cutoff }
+        }
         meshRelayedAt[hit.tagId] = now
         scope.launch {
             val uid = currentUidOrNull()
@@ -387,6 +393,7 @@ class CarTrackingService : Service() {
         }
         runCatching {
             ContextCompat.registerReceiver(this, powerReceiver, pFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            powerReceiverRegistered.set(true)
         }
 
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -476,15 +483,20 @@ class CarTrackingService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Keep tracking alive in background even if the user swipes the app away on the car screen
         latestSent = false
-        scope.launch { pushLiveStateNow(force = true) }
+        if (scope.isActive) {
+            scope.launch { pushLiveStateNow(force = true) }
+        }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        runCatching { unregisterReceiver(powerReceiver) }
+        if (powerReceiverRegistered.compareAndSet(true, false)) {
+            runCatching { unregisterReceiver(powerReceiver) }
+        }
         stopListening()
         ble?.stopBroadcast()
         ble?.stopScan()
+        meshRelayedAt.clear()
         stolenObserverJob?.cancel()
         liveUploadJob?.cancel()
         queueFlushJob?.cancel()

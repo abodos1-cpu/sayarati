@@ -66,7 +66,11 @@ data class MapConfigState(
     val offlineUrl: String get() = MapStyleEngine.BASE_URL
     val isDarkBase: Boolean
         get() = nightDim || (baseId == "theme" && themeId == "night") ||
-            baseId in setOf("google_hybrid", "google_sat", "esrimax", "esri", "clarity", "carto_dark", "eox", "nasa", "nasamodis", "nasa_veg", "maptiler", "hybrid", "sentinel")
+            baseId in setOf(
+                "google_hybrid", "google_sat", "esrimax", "esri", "esri_latest", "bing_aerial",
+                "clarity", "carto_dark", "eox", "nasa", "nasamodis", "nasa_veg",
+                "maptiler", "hybrid", "sentinel"
+            )
 }
 
 object MapStyleEngine {
@@ -126,19 +130,24 @@ object MapStyleEngine {
         )
     )
 
-    /** Clean, zero-duplicate catalog of distinct high-value satellite, street, terrain & tactical base maps */
+    /** Complete, verified catalog of satellite, street, terrain, Carto, flood/spring & optional-key base maps */
     val builtinBaseMaps = listOf(
-        BaseMapDef("google_hybrid", "ستلايت فائق الدقة + أسماء عربية", "أعلى دقة (زوم 20) مع شوارع ومسميات بالعربي", maxzoom = 20),
-        BaseMapDef("google_sat", "ستلايت فائق الدقة (صافي)", "أقمار صناعية عالية الدقة بدون كتابات (زوم 20)", maxzoom = 20),
-        BaseMapDef("google_road", "خريطة الشوارع العربية (واضحة جداً)", "شوارع وأحياء ومعالم بالعربي بخط واضح للقيادة", maxzoom = 20),
-        BaseMapDef("clarity", "ستلايت Maxar Clarity (أوضح أرشيف)", "أرشيف صور فضائية بديل نقي بدون غيوم للصحراء", maxzoom = 18),
-        BaseMapDef("google_terrain", "تضاريس وجبال عربية", "جبال ومرتفعات وخطوط كنتور مع أسماء عربية", maxzoom = 17),
-        BaseMapDef("opentopo", "طبوغرافي بخطوط كنتور", "خطوط الارتفاعات التفصيلية للرحلات الجبلية والأودية", maxzoom = 17),
-        BaseMapDef("carto_voyager", "خريطة فويجر الحديثة", "تصميم عصري مريح للعين للقيادة النهارية والسفر", maxzoom = 19),
-        BaseMapDef("carto_dark", "خريطة ليلية تكتيكية (Carto Dark)", "خريطة ليلية داكنة فائقة الوضوح لشاشة السيارة", maxzoom = 19),
+        BaseMapDef("google_hybrid", "ستلايت Google + أسماء عربية", "أعلى دقة (زوم 20) مع شوارع ومحلات عربية مستقيمة", maxzoom = 20),
+        BaseMapDef("google_sat", "ستلايت Google (صافي)", "أقمار صناعية عالية الدقة بدون كتابات (زوم 20)", maxzoom = 20),
+        BaseMapDef("clarity", "ستلايت Esri Maxar Clarity", "أرشيف صور فضائية نقي بدون غيوم للصحراء والمدن", maxzoom = 18),
+        BaseMapDef("esri_latest", "ستلايت Esri World Imagery (الأحدث)", "أحدث صور الأقمار الصناعية العالمية عالية التغطية", maxzoom = 19),
+        BaseMapDef("bing_aerial", "ستلايت Bing Aerial", "تصوير جوي واضح وبديل ممتاز للمدن والطرق والبر", maxzoom = 19),
+        BaseMapDef("google_road", "خريطة الشوارع العربية (متجهة)", "شوارع وأحياء ومحلات عربية مستقيمة ومبانٍ 3D للقيادة", maxzoom = 20),
+        BaseMapDef("google_terrain", "خريطة التضاريس والجبال العربية", "تضاريس وارتفاعات متجهة مع مسميات عربية مستقيمة", maxzoom = 17),
+        BaseMapDef("opentopo", "طبوغرافي جبلي (تضاريس وارتفاعات)", "عرض طبوغرافي للوديان والجبال بظل تضاريس متجه بدون نصوص مقلوبة", maxzoom = 17),
+        BaseMapDef("carto_voyager", "خريطة Carto النهارية (Voyager)", "تصميم عصري مريح للعين للقيادة النهارية مع مسميات عربية", maxzoom = 19),
+        BaseMapDef("carto_dark", "خريطة Carto الليلية (Dark)", "خريطة ليلية داكنة فائقة الوضوح لشاشة السيارة", maxzoom = 19),
         BaseMapDef("eox", "سنتينل-2 الصافي (كشف الربيع)", "تجميع سنوي صافي لإظهار الغطاء الأخضر والفياض", maxzoom = 14),
         BaseMapDef("nasa_veg", "كشف الربيع والمياه (ناسا VIIRS)", "يبرز الغطاء النباتي بالأخضر والسيول والمياه بالأزرق", maxzoom = 9),
-        BaseMapDef("nasa", "ناسا مباشر يومي (السيول والسحب)", "تحديث قمر صناعي يومي لمتابعة السيول والسحب والربيع", maxzoom = 9)
+        BaseMapDef("nasa", "ناسا مباشر يومي (السيول والسحب)", "تحديث قمر صناعي يومي لمتابعة السيول والسحب والربيع", maxzoom = 9),
+        BaseMapDef("maptiler", "ستلايت MapTiler فائق الدقة", "صور MapTiler الفضائية (يتطلب مفتاح MapTiler اختياري)", keyName = "maptiler", maxzoom = 20),
+        BaseMapDef("hybrid", "ستلايت MapTiler هجين + شوارع", "ستلايت MapTiler مع شبكة الطرق (يتطلب مفتاح MapTiler اختياري)", keyName = "maptiler", maxzoom = 20),
+        BaseMapDef("sentinel", "سنتينل-2 مباشر (كوبرنيكوس)", "صور كوبرنيكوس الحديثة كل 5 أيام (يتطلب مفتاح Sentinel اختياري)", keyName = "sentinel", maxzoom = 16)
     )
 
     private fun normalizeThemeId(id: String): String = when (id) {
@@ -147,9 +156,9 @@ object MapStyleEngine {
         else -> if (themes.any { it.id == id }) id else "sahara"
     }
 
-    private fun normalizeBaseId(id: String): String = when (id) {
+    internal fun normalizeBaseId(id: String): String = when (id) {
         "nasamodis" -> "nasa"
-        "esrimax", "esri" -> "clarity"
+        "esrimax", "esri" -> "esri_latest"
         "esri_topo" -> "google_terrain"
         else -> id
     }
@@ -328,6 +337,7 @@ object MapStyleEngine {
                 } else base
             }
             if ("rain" !in cfg.styleOpts && result.trimStart().startsWith("{")) {
+                if (resolvedStyleCache.size >= 16) resolvedStyleCache.clear()
                 resolvedStyleCache[key] = result
             }
             result
@@ -373,20 +383,182 @@ object MapStyleEngine {
         }
     }.getOrNull()
 
+    private const val BRIGHT_FALLBACK_URL = "https://tiles.openfreemap.org/styles/bright"
+
+    private fun httpGetStringWithRetry(urls: List<String>, maxAttempts: Int = 3): String? {
+        for (attempt in 0 until maxAttempts) {
+            for (url in urls) {
+                val res = httpGetString(url)
+                if (!res.isNullOrBlank() && res.trimStart().startsWith("{")) return res
+            }
+            if (attempt < maxAttempts - 1) {
+                runCatching { Thread.sleep(250L * (attempt + 1)) }
+            }
+        }
+        return null
+    }
+
     /**
-     * Cache-first loader for OpenFreeMap Liberty base vector style:
+     * Built-in resilient minimal OpenFreeMap vector style JSON so weak or offline cold starts
+     * never produce a blank or black map surface.
+     */
+    internal fun buildFallbackVectorStyle(): JSONObject {
+        val arabicNameExpr = JSONArray("""["coalesce",["get","name:ar"],["get","name_ar"],["get","name"],["get","name:latin"],["get","name:en"]]""")
+        val layers = JSONArray().apply {
+            put(JSONObject().apply {
+                put("id", "background")
+                put("type", "background")
+                put("paint", JSONObject().put("background-color", "#F3E8D2"))
+            })
+            put(JSONObject().apply {
+                put("id", "water")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "water")
+                put("paint", JSONObject().put("fill-color", "#79B8D1"))
+            })
+            put(JSONObject().apply {
+                put("id", "landcover_wood")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "landcover")
+                put("filter", JSONArray("""["in","class","wood","grass","park"]"""))
+                put("paint", JSONObject().put("fill-color", "#B8D5A3"))
+            })
+            put(JSONObject().apply {
+                put("id", "building")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "building")
+                put("minzoom", 13)
+                put("paint", JSONObject().put("fill-color", "#D9C9AF"))
+            })
+            put(JSONObject().apply {
+                put("id", "waterway")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "waterway")
+                put("paint", JSONObject().put("line-color", "#2B8CBE").put("line-width", 1.8))
+            })
+            put(JSONObject().apply {
+                put("id", "road_minor")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 12)
+                put("filter", JSONArray("""["in","class","minor","service","track"]"""))
+                put("paint", JSONObject().put("line-color", "#FFFFFF").put("line-width", 2.0))
+            })
+            put(JSONObject().apply {
+                put("id", "road_secondary")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 9)
+                put("filter", JSONArray("""["in","class","secondary","tertiary"]"""))
+                put("paint", JSONObject().put("line-color", "#FFFDF8").put("line-width", 3.0))
+            })
+            put(JSONObject().apply {
+                put("id", "road_motorway")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 5)
+                put("filter", JSONArray("""["in","class","motorway","trunk","primary"]"""))
+                put("paint", JSONObject().put("line-color", "#EAB354").put("line-width", 4.2))
+            })
+            put(JSONObject().apply {
+                put("id", "highway-name-major")
+                put("type", "symbol")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation_name")
+                put("minzoom", 11)
+                put("layout", JSONObject().apply {
+                    put("symbol-placement", "line")
+                    put("text-field", arabicNameExpr)
+                    put("text-font", JSONArray().put("Noto Sans Bold").put("Noto Sans Regular"))
+                    put("text-size", 12.5)
+                    put("text-keep-upright", true)
+                    put("text-letter-spacing", 0.0)
+                    put("text-rotation-alignment", "map")
+                    put("text-pitch-alignment", "viewport")
+                })
+                put("paint", JSONObject().apply {
+                    put("text-color", "#0F172A")
+                    put("text-halo-color", "#FFFFFF")
+                    put("text-halo-width", 2.4)
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "poi_label")
+                put("type", "symbol")
+                put("source", "openmaptiles")
+                put("source-layer", "poi")
+                put("minzoom", 13)
+                put("layout", JSONObject().apply {
+                    put("text-field", arabicNameExpr)
+                    put("text-font", JSONArray().put("Noto Sans Bold").put("Noto Sans Regular"))
+                    put("text-size", 12.5)
+                    put("text-keep-upright", true)
+                    put("text-letter-spacing", 0.0)
+                    put("text-rotation-alignment", "viewport")
+                    put("text-pitch-alignment", "viewport")
+                })
+                put("paint", JSONObject().apply {
+                    put("text-color", "#0F172A")
+                    put("text-halo-color", "#FFFFFF")
+                    put("text-halo-width", 2.4)
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "place_label")
+                put("type", "symbol")
+                put("source", "openmaptiles")
+                put("source-layer", "place")
+                put("minzoom", 4)
+                put("layout", JSONObject().apply {
+                    put("text-field", arabicNameExpr)
+                    put("text-font", JSONArray().put("Noto Sans Bold").put("Noto Sans Regular"))
+                    put("text-size", 14.0)
+                    put("text-keep-upright", true)
+                    put("text-letter-spacing", 0.0)
+                    put("text-rotation-alignment", "viewport")
+                    put("text-pitch-alignment", "viewport")
+                })
+                put("paint", JSONObject().apply {
+                    put("text-color", "#0F172A")
+                    put("text-halo-color", "#FFFFFF")
+                    put("text-halo-width", 2.6)
+                })
+            })
+        }
+        return JSONObject().apply {
+            put("version", 8)
+            put("name", "Sayarati Fallback Vector")
+            put("glyphs", GLYPHS)
+            put("sources", JSONObject().put("openmaptiles", JSONObject().apply {
+                put("type", "vector")
+                put("url", "https://tiles.openfreemap.org/planet")
+            }))
+            put("layers", layers)
+        }
+    }
+
+    /**
+     * Cache-first loader for OpenFreeMap Liberty base vector style with Retry + Mirror + Fallback:
      * 1. Returns instant in-memory copy (<1ms)
      * 2. Falls back to disk cache (<5ms)
-     * 3. Only hits network synchronously on first-ever cold boot; refreshes stale cache silently in background.
+     * 3. Retries network (Liberty -> Bright mirror) with backoff, and falls back to built-in vector style JSON
+     *    so weak internet never yields a blank or black map.
      */
-    private fun loadLibertyRaw(allowBackgroundRefresh: Boolean = true): JSONObject? {
+    private fun loadLibertyRaw(allowBackgroundRefresh: Boolean = true): JSONObject {
         val now = System.currentTimeMillis()
         val mem = libertyMemoryJson
         if (!mem.isNullOrBlank()) {
             if (allowBackgroundRefresh && now - libertyRefreshedAt > LIBERTY_REFRESH_MS) {
                 refreshLibertyInBackground()
             }
-            return runCatching { JSONObject(mem) }.getOrNull()
+            runCatching { JSONObject(mem) }.getOrNull()?.let { return it }
         }
         val cache = FileStore.file(LIBERTY_CACHE_FILE)
         if (cache.exists()) {
@@ -397,27 +569,34 @@ object MapStyleEngine {
                 if (allowBackgroundRefresh && ageMs > LIBERTY_REFRESH_MS) {
                     refreshLibertyInBackground()
                 }
-                return runCatching { JSONObject(cachedText) }.getOrNull()
+                runCatching { JSONObject(cachedText) }.getOrNull()?.let { return it }
             }
         }
-        val fresh = httpGetString(BASE_URL)
+        val fresh = httpGetStringWithRetry(listOf(BASE_URL, BRIGHT_FALLBACK_URL), maxAttempts = 3)
         if (!fresh.isNullOrBlank()) {
-            libertyMemoryJson = fresh
-            libertyRefreshedAt = now
-            runCatching { cache.writeText(fresh) }
-            return runCatching { JSONObject(fresh) }.getOrNull()
+            val parsed = runCatching { JSONObject(fresh) }.getOrNull()
+            if (parsed != null && parsed.optJSONArray("layers") != null) {
+                libertyMemoryJson = fresh
+                libertyRefreshedAt = now
+                runCatching { cache.writeText(fresh) }
+                return parsed
+            }
         }
-        return null
+        // Never persist fallback into libertyMemoryJson so the next map refresh retries full Liberty when internet improves
+        return buildFallbackVectorStyle()
     }
 
     private fun refreshLibertyInBackground() {
         libertyRefreshedAt = System.currentTimeMillis()
         bgScope.launch {
-            val fresh = httpGetString(BASE_URL)
+            val fresh = httpGetStringWithRetry(listOf(BASE_URL, BRIGHT_FALLBACK_URL), maxAttempts = 2)
             if (!fresh.isNullOrBlank()) {
-                libertyMemoryJson = fresh
-                resolvedStyleCache.clear()
-                runCatching { FileStore.file(LIBERTY_CACHE_FILE).writeText(fresh) }
+                val parsed = runCatching { JSONObject(fresh) }.getOrNull()
+                if (parsed != null && parsed.optJSONArray("layers") != null) {
+                    libertyMemoryJson = fresh
+                    resolvedStyleCache.clear()
+                    runCatching { FileStore.file(LIBERTY_CACHE_FILE).writeText(fresh) }
+                }
             }
         }
     }
@@ -428,25 +607,17 @@ object MapStyleEngine {
         val cache = FileStore.file("style_${t.id}${if (tag.isEmpty()) "" else "_$tag"}.json")
 
         val raw = loadLibertyRaw()
-        if (raw != null) {
-            val isDesertFlagship = t.id in setOf("sahara", "rahal", "kashta")
-            val styled = applyPalette(raw, t.p, borders = "borders" in opts || isDesertFlagship, wadi = t.wadi, peaks = t.peaks)
-            if (t.relief || "relief" in opts) addRelief(styled)
-            // Only load OpenTopoMap raster contours when explicitly requested by user (never auto-overlay on city streets!)
-            if ("contours" in opts || t.id == "topo") {
-                val op = if ("contours" in opts) 0.45 else 0.32
-                addContours(styled, opacity = op)
-            }
-            if ("rain" in opts) addRainRadar(styled)
-            val out = styled.toString()
-            bgScope.launch { runCatching { cache.writeText(out) } }
-            return out
+        val isDesertFlagship = t.id in setOf("sahara", "rahal", "kashta")
+        val styled = applyPalette(raw, t.p, borders = "borders" in opts || isDesertFlagship, wadi = t.wadi, peaks = t.peaks)
+        if (t.relief || "relief" in opts) addRelief(styled)
+        if ("contours" in opts || t.id == "topo") {
+            val op = if ("contours" in opts) 0.65 else 0.50
+            addContours(styled, opacity = op)
         }
-        if (cache.exists()) {
-            val cached = runCatching { cache.readText() }.getOrNull()
-            if (!cached.isNullOrBlank()) return cached
-        }
-        return BASE_URL
+        if ("rain" in opts) addRainRadar(styled)
+        val out = styled.toString()
+        bgScope.launch { runCatching { cache.writeText(out) } }
+        return out
     }
 
     private fun hasAny(id: String, words: List<String>): Boolean = words.any { id.contains(it) }
@@ -495,10 +666,13 @@ object MapStyleEngine {
         }
     }
 
-    private fun tuneSymbol(l: JSONObject, layout: JSONObject, id: String) {
-        val isRoadLabel = hasAny(id, listOf("highway-name", "road-name", "road_name", "street", "motorway", "trunk", "primary", "secondary", "tertiary", "path")) ||
-            layout.optString("symbol-placement") == "line" ||
-            layout.optString("symbol-placement") == "line-center"
+    internal fun tuneSymbol(l: JSONObject, layout: JSONObject, id: String) {
+        val isShieldOrNumber = hasAny(id, listOf("housenumber", "shield", "ref"))
+        val isRoadLabel = !isShieldOrNumber && (
+            hasAny(id, listOf("highway-name", "road-name", "road_name", "street", "motorway", "trunk", "primary", "secondary", "tertiary", "path")) ||
+                layout.optString("symbol-placement") == "line" ||
+                layout.optString("symbol-placement") == "line-center"
+            )
 
         // Always keep Arabic script connected (zero letter spacing) and 100% right-side-up at any heading/tilt!
         layout.put("text-keep-upright", true)
@@ -512,18 +686,16 @@ object MapStyleEngine {
             layout.put("symbol-placement", "line")
             layout.put("text-rotation-alignment", "map")
             layout.put("text-pitch-alignment", "viewport")
-            layout.put("text-max-angle", 35)
+            layout.put("text-max-angle", 30)
             layout.put("symbol-spacing", 280)
             layout.put("text-padding", 4)
             layout.put("text-size", JSONArray("""["interpolate",["linear"],["zoom"],11,10.0,14,12.2,17,14.5,19,16.5]"""))
         } else {
-            // Point symbols (POIs, shops, cafes, mosques, neighborhoods, cities, peaks) ALWAYS face the driver upright!
+            // Point symbols (POIs, shops, cafes, mosques, neighborhoods, cities, peaks, shields) ALWAYS face the driver upright!
             layout.put("text-rotation-alignment", "viewport")
             layout.put("text-pitch-alignment", "viewport")
-            if (layout.has("icon-image")) {
-                layout.put("icon-rotation-alignment", "viewport")
-                layout.put("icon-pitch-alignment", "viewport")
-            }
+            layout.put("icon-rotation-alignment", "viewport")
+            layout.put("icon-pitch-alignment", "viewport")
             layout.put("text-padding", 5)
             layout.put("text-max-width", 9)
 
@@ -617,31 +789,104 @@ object MapStyleEngine {
         insertLayerBefore(style, layers, radar) { it == "symbol" }
     }
 
-    private fun addContours(style: JSONObject, opacity: Double = 0.45) = runCatching {
+    /**
+     * Pure vector / DEM topographic contour & relief layer — NEVER overlays baked-text raster tiles
+     * (like OpenTopoMap) so Arabic labels remain 100% upright when navigating in any direction.
+     */
+    private fun addContours(style: JSONObject, opacity: Double = 0.55) = runCatching {
         val sources = style.optJSONObject("sources") ?: return@runCatching
-        sources.put("say-topo", JSONObject().apply {
-            put("type", "raster")
-            put("tiles", JSONArray().put("https://tile.opentopomap.org/{z}/{x}/{y}.png"))
-            put("tileSize", 256)
-            put("maxzoom", 15)
-            put("attribution", "© OpenStreetMap contributors, SRTM | OpenTopoMap (CC-BY-SA)")
-        })
         val layers = style.optJSONArray("layers") ?: return@runCatching
-        val contour = JSONObject().apply {
-            put("id", "say-contours")
-            put("type", "raster")
-            put("source", "say-topo")
-            put("maxzoom", 15.0)
-            // Fade out before city street level so OpenTopoMap roads/landuse never ghost over Liberty vector roads
-            put(
-                "paint",
-                JSONObject().put(
-                    "raster-opacity",
-                    JSONArray("""["interpolate",["linear"],["zoom"],8,$opacity,13.5,$opacity,14.8,0.0]""")
-                )
-            )
+
+        // 1. Always ensure crisp AWS Terrarium DEM hillshade relief exists beneath roads & symbols
+        if (!sources.has("say-dem")) {
+            addRelief(style)
+        } else {
+            // Accentuate hillshade slightly when contour/topo mode is active
+            val curLayers = style.optJSONArray("layers") ?: layers
+            for (i in 0 until curLayers.length()) {
+                val l = curLayers.getJSONObject(i)
+                if (l.optString("id") == "say-hillshade") {
+                    l.optJSONObject("paint")?.put("hillshade-exaggeration", (0.55 + opacity * 0.35).coerceAtMost(0.85))
+                }
+            }
         }
-        insertLayerBefore(style, layers, contour) { it == "symbol" }
+
+        // 2. If MapTiler key is configured, inject crisp native vector contour lines + upright elevation labels
+        if (Keys.isSet(Keys.mapTiler)) {
+            sources.put("say-vector-contours", JSONObject().apply {
+                put("type", "vector")
+                put("url", "https://api.maptiler.com/tiles/contours-v2/tiles.json?key=${Keys.mapTiler}")
+            })
+            val contourLine = JSONObject().apply {
+                put("id", "say-contours-line")
+                put("type", "line")
+                put("source", "say-vector-contours")
+                put("source-layer", "contour")
+                put("minzoom", 9)
+                put("paint", JSONObject().apply {
+                    put("line-color", "#8B5A2B")
+                    put("line-opacity", opacity.coerceIn(0.25, 0.75))
+                    put("line-width", JSONArray("""["case",[">=",["%",["to-number",["get","height"]],100],0],1.2,0.65]"""))
+                })
+            }
+            val contourLabel = JSONObject().apply {
+                put("id", "say-contours-label")
+                put("type", "symbol")
+                put("source", "say-vector-contours")
+                put("source-layer", "contour")
+                put("minzoom", 11)
+                put("layout", JSONObject().apply {
+                    put("symbol-placement", "line")
+                    put("text-field", JSONArray("""["concat",["to-string",["get","height"]]," م"]"""))
+                    put("text-font", JSONArray().put("Noto Sans Bold").put("Noto Sans Regular"))
+                    put("text-size", 10.5)
+                    put("text-keep-upright", true)
+                    put("text-letter-spacing", 0.0)
+                    put("text-rotation-alignment", "map")
+                    put("text-pitch-alignment", "viewport")
+                })
+                put("paint", JSONObject().apply {
+                    put("text-color", "#5C3A21")
+                    put("text-halo-color", "#F7EBD2")
+                    put("text-halo-width", 1.8)
+                })
+            }
+            val latestLayers = style.optJSONArray("layers") ?: return@runCatching
+            insertLayerBefore(style, latestLayers, contourLine) { it == "symbol" }
+            insertLayerBefore(style, style.optJSONArray("layers") ?: return@runCatching, contourLabel) { it == "symbol" }
+        }
+
+        // 3. Inject upright vector mountain peak & elevation markers directly from OpenFreeMap openmaptiles
+        if (sources.has("openmaptiles")) {
+            val peakLayer = JSONObject().apply {
+                put("id", "say-topo-peaks")
+                put("type", "symbol")
+                put("source", "openmaptiles")
+                put("source-layer", "mountain_peak")
+                put("minzoom", 8)
+                put("layout", JSONObject().apply {
+                    put(
+                        "text-field",
+                        JSONArray("""["case",["has","ele"],["concat",["coalesce",["get","name:ar"],["get","name"],""],"\n▲ ",["to-string",["get","ele"]]," م"],["coalesce",["get","name:ar"],["get","name"],""]]""")
+                    )
+                    put("text-font", JSONArray().put("Noto Sans Bold").put("Noto Sans Regular"))
+                    put("text-size", JSONArray("""["interpolate",["linear"],["zoom"],8,10.0,12,12.2,16,14.0]"""))
+                    put("text-keep-upright", true)
+                    put("text-letter-spacing", 0.0)
+                    put("text-rotation-alignment", "viewport")
+                    put("text-pitch-alignment", "viewport")
+                    put("text-max-width", 9)
+                })
+                put("paint", JSONObject().apply {
+                    put("text-color", "#5C3A21")
+                    put("text-halo-color", "#FFFBF0")
+                    put("text-halo-width", 2.2)
+                })
+            }
+            val latestLayers = style.optJSONArray("layers") ?: return@runCatching
+            latestLayers.put(peakLayer)
+            style.put("layers", latestLayers)
+        }
     }
 
     private fun insertLayerBefore(
@@ -806,13 +1051,22 @@ object MapStyleEngine {
         attribution: String,
         maxzoom: Int = 19,
         nightDim: Boolean = false
+    ): String = rasterStyle(id, listOf(tiles), attribution, maxzoom, nightDim)
+
+    private fun rasterStyle(
+        id: String,
+        tileUrls: List<String>,
+        attribution: String,
+        maxzoom: Int = 19,
+        nightDim: Boolean = false
     ): String {
+        val tilesArr = JSONArray().apply { tileUrls.forEach { put(it) } }
         return JSONObject().apply {
             put("version", 8)
             put("glyphs", GLYPHS)
             put("sources", JSONObject().put(id, JSONObject().apply {
                 put("type", "raster")
-                put("tiles", JSONArray().put(tiles))
+                put("tiles", tilesArr)
                 put("tileSize", 256)
                 put("minzoom", 0)
                 put("maxzoom", maxzoom)
@@ -846,14 +1100,27 @@ object MapStyleEngine {
         includeRoads: Boolean = true
     ): String {
         return runCatching {
-            val lib = loadLibertyRaw() ?: return styleJson
+            val lib = loadLibertyRaw()
             val st = JSONObject(styleJson)
             val openMapTiles = lib.optJSONObject("sources")?.optJSONObject("openmaptiles") ?: return styleJson
             st.optJSONObject("sources")?.put("openmaptiles", openMapTiles)
-            if (lib.has("sprite")) st.put("sprite", lib.get("sprite"))
+            if (lib.has("sprite") && !st.has("sprite")) st.put("sprite", lib.get("sprite"))
             if (!st.has("glyphs") && lib.has("glyphs")) st.put("glyphs", lib.get("glyphs"))
             val layers = st.optJSONArray("layers") ?: JSONArray()
-            val libLayers = lib.optJSONArray("layers") ?: return styleJson
+
+            // Also enforce upright viewport alignment on any pre-existing symbol layers (e.g., MapTiler Hybrid styles)
+            for (j in 0 until layers.length()) {
+                val existing = layers.optJSONObject(j) ?: continue
+                if (existing.optString("type") == "symbol") {
+                    val exLayout = existing.optJSONObject("layout") ?: JSONObject()
+                    if (exLayout.has("text-field") || exLayout.has("icon-image")) {
+                        tuneSymbol(existing, exLayout, existing.optString("id").lowercase(Locale.US))
+                        existing.put("layout", exLayout)
+                    }
+                }
+            }
+
+            val libLayers = lib.optJSONArray("layers") ?: return st.toString()
 
             val textColor = if (isDarkBase) "#FFFFFF" else "#0F172A"
             val haloColor = if (isDarkBase) "#0B1220" else "#FFFFFF"
@@ -913,7 +1180,7 @@ object MapStyleEngine {
 
     /** Crisp Google-Maps-inspired Arabic Vector Street Style: real 3D buildings, 100% upright Arabic street & shop names at any heading. */
     private fun buildCrispArabicStreetStyle(nightDim: Boolean): String {
-        val raw = loadLibertyRaw() ?: return BASE_URL
+        val raw = loadLibertyRaw()
         val palette = if (nightDim) {
             Palette(
                 land = "#131C2B",
@@ -966,7 +1233,7 @@ object MapStyleEngine {
         return sdf.format(Date(System.currentTimeMillis() - days * 86_400_000L))
     }
 
-    private fun buildBaseStyle(id: String, labels: Boolean, nightDim: Boolean = false): String {
+    internal fun buildBaseStyle(id: String, labels: Boolean, nightDim: Boolean = false): String {
         val custom = _config.value.customMaps.firstOrNull { it.id == id }
         if (custom != null && custom.url != null) {
             return if (custom.url.contains("{z}")) {
@@ -974,35 +1241,53 @@ object MapStyleEngine {
             } else custom.url
         }
 
-        // Pure vector base maps (100% upright Arabic labels + 3D buildings + instant Smart Tap)
+        // Pure vector base maps (100% upright Arabic labels + 3D buildings + DEM relief + instant Smart Tap; zero baked raster text)
         if (id == "google_road") {
             return buildCrispArabicStreetStyle(nightDim)
         }
         if (id == "google_terrain") {
             return buildThemeStyle("topo", setOf("relief", "contours"))
         }
+        if (id == "opentopo") {
+            return buildThemeStyle("topo", setOf("relief", "contours", "borders"))
+        }
+
+        val googleSatTiles = listOf(
+            "https://mt0.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+            "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+            "https://mt2.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+            "https://mt3.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"
+        )
 
         val raw = when (id) {
             // Pure satellite imagery (lyrs=s) WITHOUT upside-down baked text — native upright Arabic vector labels added below!
             "google_hybrid" -> rasterStyle(
                 "google_hybrid",
-                "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+                googleSatTiles,
                 "Google Satellite + Arabic Vector Labels", 20, nightDim
             )
             "google_sat" -> rasterStyle(
                 "google_sat",
-                "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+                googleSatTiles,
                 "Google Satellite", 20, nightDim
             )
             // Carto nolabels + native upright Arabic vector labels so text never flips upside down when driving South!
             "carto_voyager" -> rasterStyle(
                 "carto_voyager",
-                "https://basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}@2x.png",
+                listOf(
+                    "https://a.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}@2x.png",
+                    "https://b.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}@2x.png",
+                    "https://c.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}@2x.png"
+                ),
                 "© OpenStreetMap, © CARTO", 19, nightDim
             )
             "carto_dark" -> rasterStyle(
                 "carto_dark",
-                "https://basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png",
+                listOf(
+                    "https://a.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png",
+                    "https://b.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png",
+                    "https://c.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png"
+                ),
                 "© OpenStreetMap, © CARTO Dark", 19, nightDim = false
             )
             "clarity" -> rasterStyle(
@@ -1010,15 +1295,25 @@ object MapStyleEngine {
                 "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
                 "Esri, Maxar, Earthstar Geographics", 18, nightDim
             )
+            "esri_latest" -> rasterStyle(
+                "esri_latest",
+                "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                "Esri World Imagery, Maxar, Earthstar Geographics", 19, nightDim
+            )
+            "bing_aerial" -> rasterStyle(
+                "bing_aerial",
+                listOf(
+                    "https://ecn.t0.tiles.virtualearth.net/tiles/a{quadkey}.jpeg?g=14608",
+                    "https://ecn.t1.tiles.virtualearth.net/tiles/a{quadkey}.jpeg?g=14608",
+                    "https://ecn.t2.tiles.virtualearth.net/tiles/a{quadkey}.jpeg?g=14608",
+                    "https://ecn.t3.tiles.virtualearth.net/tiles/a{quadkey}.jpeg?g=14608"
+                ),
+                "Microsoft Bing Maps Aerial", 19, nightDim
+            )
             "eox" -> rasterStyle(
                 "eox",
                 "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg",
                 "Sentinel-2 cloudless by EOX", 14, nightDim
-            )
-            "opentopo" -> rasterStyle(
-                "opentopo",
-                "https://tile.opentopomap.org/{z}/{x}/{y}.png",
-                "© OpenStreetMap contributors, SRTM | OpenTopoMap", 17, nightDim
             )
             "nasa_veg" -> {
                 val day = utcDateDaysAgo(2)
@@ -1039,12 +1334,12 @@ object MapStyleEngine {
             "maptiler" -> if (Keys.isSet(Keys.mapTiler)) {
                 "https://api.maptiler.com/maps/satellite/style.json?key=${Keys.mapTiler}"
             } else {
-                rasterStyle("google_sat", "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", "Satellite Max", 20, nightDim)
+                rasterStyle("google_sat", googleSatTiles, "Satellite Max", 20, nightDim)
             }
             "hybrid" -> if (Keys.isSet(Keys.mapTiler)) {
                 "https://api.maptiler.com/maps/hybrid/style.json?key=${Keys.mapTiler}"
             } else {
-                rasterStyle("google_hybrid", "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", "Satellite Hybrid", 20, nightDim)
+                rasterStyle("google_hybrid", googleSatTiles, "Satellite Hybrid", 20, nightDim)
             }
             "sentinel" -> if (Keys.isSet(Keys.sentinel) && SAFE_SENTINEL_ID_REGEX.matches(Keys.sentinel.trim())) {
                 val sid = Keys.sentinel.trim()
@@ -1067,17 +1362,20 @@ object MapStyleEngine {
         }
 
         // Pure satellite (google_sat) stays clean without labels; all other raster maps get unified 100% upright Arabic vector labels!
-        if (!labels || id in setOf("google_sat", "opentopo")) return raw
+        if (!labels || id == "google_sat") return raw
         val isLightRaster = id == "carto_voyager"
         val drawRoadOverlay = id !in setOf("carto_voyager", "carto_dark")
         if (raw.trimStart().startsWith("{")) {
             return withLabels(raw, poiOnly = false, isDarkBase = !isLightRaster, includeRoads = drawRoadOverlay)
         }
         if (raw.startsWith("http") && (id == "hybrid" || id == "maptiler")) {
-            val body = httpGetString(raw)
+            val body = httpGetStringWithRetry(listOf(raw), maxAttempts = 2)
             if (!body.isNullOrBlank()) {
                 return withLabels(body, poiOnly = id == "hybrid", isDarkBase = true, includeRoads = id != "hybrid")
             }
+            // Fallback gracefully to Google Satellite + Arabic labels if MapTiler endpoint fails
+            val fallbackRaster = rasterStyle(id, googleSatTiles, "Satellite Fallback", 20, nightDim)
+            return withLabels(fallbackRaster, poiOnly = false, isDarkBase = true, includeRoads = true)
         }
         return raw
     }

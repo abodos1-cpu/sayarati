@@ -778,6 +778,145 @@ class SayaratiSecurityAuditRobolectricTest {
             com.example.sayarati.ui.viewmodel.PhoneUiState(source = "net").sourceBadgeArabic
         )
     }
+
+    @Test
+    fun `all restored base maps are present preserve selection and never use baked-text navigation tiles`() {
+        val ids = MapStyleEngine.builtinBaseMaps.map { it.id }.toSet()
+        val expectedIds = setOf(
+            "google_hybrid", "google_sat", "clarity", "esri_latest", "bing_aerial",
+            "google_road", "google_terrain", "opentopo", "carto_voyager", "carto_dark",
+            "eox", "nasa_veg", "nasa", "maptiler", "hybrid", "sentinel"
+        )
+        for (id in expectedIds) {
+            assertTrue("Missing restored base map: $id", id in ids)
+        }
+
+        // Verify normalizeBaseId preserves user-selected maps and migrates only true legacy aliases
+        for (id in expectedIds) {
+            assertEquals("normalizeBaseId must not overwrite $id", id, MapStyleEngine.normalizeBaseId(id))
+        }
+        assertEquals("esri_latest", MapStyleEngine.normalizeBaseId("esri"))
+        assertEquals("esri_latest", MapStyleEngine.normalizeBaseId("esrimax"))
+        assertEquals("nasa", MapStyleEngine.normalizeBaseId("nasamodis"))
+        assertEquals("google_terrain", MapStyleEngine.normalizeBaseId("esri_topo"))
+
+        // Verify dark-base classification includes newly restored satellite maps
+        assertTrue(com.example.sayarati.data.MapConfigState(baseId = "esri_latest").isDarkBase)
+        assertTrue(com.example.sayarati.data.MapConfigState(baseId = "bing_aerial").isDarkBase)
+
+        // Verify built-in fallback vector style is valid JSON with Arabic glyphs & upright symbol layers
+        val fallback = MapStyleEngine.buildFallbackVectorStyle()
+        assertEquals(8, fallback.optInt("version"))
+        assertNotNull(fallback.optJSONObject("sources")?.optJSONObject("openmaptiles"))
+        assertTrue((fallback.optJSONArray("layers")?.length() ?: 0) >= 8)
+
+        // Seed disk cache with fallback style so buildBaseStyle stays 100% offline in unit tests
+        FileStore.file("style_liberty_raw.json").writeText(fallback.toString())
+
+        // Verify NO navigation map emits baked-text raster URLs (tile.opentopomap.org, lyrs=y, lyrs=m)
+        val offlineSafeBases = listOf(
+            "google_hybrid", "google_sat", "clarity", "esri_latest", "bing_aerial",
+            "google_road", "google_terrain", "opentopo", "carto_voyager", "carto_dark",
+            "eox", "nasa_veg", "nasa"
+        )
+        for (baseId in offlineSafeBases) {
+            val styleJson = MapStyleEngine.buildBaseStyle(baseId, labels = true, nightDim = false)
+            assertTrue("Style for $baseId must be valid JSON", styleJson.trimStart().startsWith("{"))
+            assertFalse("Baked-text OpenTopoMap raster forbidden in $baseId", styleJson.contains("tile.opentopomap.org"))
+            assertFalse("Baked-text Google lyrs=y forbidden in $baseId", styleJson.contains("lyrs=y"))
+            assertFalse("Baked-text Google lyrs=m forbidden in $baseId", styleJson.contains("lyrs=m"))
+        }
+
+        // Verify Bing Aerial uses quadkey and Esri Latest uses ArcGIS World Imagery
+        assertTrue(MapStyleEngine.buildBaseStyle("bing_aerial", labels = false).contains("{quadkey}"))
+        assertTrue(MapStyleEngine.buildBaseStyle("esri_latest", labels = false).contains("services.arcgisonline.com"))
+    }
+
+    @Test
+    fun `tuneSymbol enforces upright viewport alignment for POIs and upright connected Arabic for roads`() {
+        // 1. Shop / POI point layer
+        val poiLayer = org.json.JSONObject().put("id", "poi_r1").put("type", "symbol")
+        val poiLayout = org.json.JSONObject()
+            .put("text-field", "{name}")
+            .put("icon-image", "cafe_11")
+            .put("text-rotation-alignment", "map")
+            .put("text-pitch-alignment", "map")
+            .put("text-keep-upright", false)
+            .put("text-letter-spacing", 0.15)
+        MapStyleEngine.tuneSymbol(poiLayer, poiLayout, "poi_r1")
+        assertEquals("viewport", poiLayout.optString("text-rotation-alignment"))
+        assertEquals("viewport", poiLayout.optString("text-pitch-alignment"))
+        assertEquals("viewport", poiLayout.optString("icon-rotation-alignment"))
+        assertEquals("viewport", poiLayout.optString("icon-pitch-alignment"))
+        assertTrue(poiLayout.optBoolean("text-keep-upright"))
+        assertEquals(0.0, poiLayout.optDouble("text-letter-spacing"), 1e-6)
+
+        // 2. Linear road label layer
+        val roadLayer = org.json.JSONObject().put("id", "highway-name-major").put("type", "symbol")
+        val roadLayout = org.json.JSONObject()
+            .put("symbol-placement", "line")
+            .put("text-field", "{name}")
+            .put("text-keep-upright", false)
+            .put("text-letter-spacing", 0.2)
+        MapStyleEngine.tuneSymbol(roadLayer, roadLayout, "highway-name-major")
+        assertEquals("line", roadLayout.optString("symbol-placement"))
+        assertEquals("viewport", roadLayout.optString("text-pitch-alignment"))
+        assertTrue(roadLayout.optBoolean("text-keep-upright"))
+        assertEquals(0.0, roadLayout.optDouble("text-letter-spacing"), 1e-6)
+    }
+
+    @Test
+    fun `zxing qr decoder decodes upright and rotated pairing payloads without ML Kit`() {
+        val payload = """{"id":"car_7788","n":"سيارتي","uid":"OwnerUid_123"}"""
+        val size = 240
+        val encodeHints = mapOf(
+            com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8",
+            com.google.zxing.EncodeHintType.MARGIN to 2
+        )
+        val bitMatrix = com.google.zxing.MultiFormatWriter().encode(
+            payload,
+            com.google.zxing.BarcodeFormat.QR_CODE,
+            size,
+            size,
+            encodeHints
+        )
+        val yData = ByteArray(size * size) { idx ->
+            val x = idx % size
+            val y = idx / size
+            if (bitMatrix.get(x, y)) 0x10.toByte() else 0xF0.toByte()
+        }
+        val decoder = com.example.sayarati.ui.screens.ZxingQrDecoder()
+        assertEquals(payload, decoder.decodeLuminance(yData, size, size))
+
+        // Verify rotated 90-degree camera sensor frame also decodes cleanly
+        val rotated = ByteArray(size * size)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                rotated[x * size + (size - 1 - y)] = yData[y * size + x]
+            }
+        }
+        assertEquals(payload, decoder.decodeLuminance(rotated, size, size))
+    }
+
+    @Test
+    fun `gradle build enforces debug-only App Check debug provider and removes ML Kit barcode`() {
+        val candidates = listOf(File("app/build.gradle.kts"), File("build.gradle.kts"))
+        val gradleFile = candidates.firstOrNull { it.exists() && it.readText().contains("firebase.appcheck") }
+        assertNotNull("app/build.gradle.kts must exist", gradleFile)
+        val text = gradleFile!!.readText()
+        assertTrue(
+            "firebase.appcheck.debug must be scoped to debugImplementation",
+            text.contains("debugImplementation(libs.firebase.appcheck.debug)")
+        )
+        assertFalse(
+            "firebase.appcheck.debug must NOT be in release implementation",
+            Regex("""(?m)^\s*implementation\(libs\.firebase\.appcheck\.debug\)""").containsMatchIn(text)
+        )
+        assertFalse(
+            "ML Kit barcode scanning should remain removed in favor of ZXing Core",
+            Regex("""(?m)^\s*implementation\(libs\.mlkit\.barcode\.scanning\)""").containsMatchIn(text)
+        )
+    }
 }
 
 

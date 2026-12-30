@@ -2348,7 +2348,14 @@ class SayaratiViewModel(
                 return false
             }
             val name = obj.optString("n", "سيارتي").trim().ifBlank { "سيارتي" }.take(40)
-            val uid = obj.optString("uid", "").trim().take(128)
+            val rawUid = obj.optString("uid", "").trim()
+            val uid = if (rawUid.isNotEmpty()) {
+                if (!Regex("^[a-zA-Z0-9_-]{1,128}$").matches(rawUid)) {
+                    if (!silent) emitToast("معرّف الحساب في الرمز غير صالح")
+                    return false
+                }
+                rawUid
+            } else ""
             val rawDb = obj.optString("db", "").trim()
             val validatedDb = if (rawDb.isNotBlank()) {
                 val checked = CloudClient.validateFirebaseRtdbBase(rawDb)
@@ -5500,6 +5507,9 @@ class SayaratiViewModel(
     override fun onCleared() {
         runCatching { FirebaseAuth.getInstance().removeAuthStateListener(authStateListener) }
         stopPhoneHybridTracking()
+        runCatching { ble.stopNearbyTagDiscovery() }
+        runCatching { ble.stopScan() }
+        runCatching { mapController.detach() }
         gnssMonitor.stop()
         super.onCleared()
     }

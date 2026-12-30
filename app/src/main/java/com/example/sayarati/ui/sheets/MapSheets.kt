@@ -321,13 +321,15 @@ fun LayersSheetContent(
                     },
                     shape = RoundedCornerShape(14.dp),
                     color = if (selected) SayAccent.copy(alpha = 0.22f) else SayTileBg,
-                    border = BorderStroke(1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.08f))
+                    border = BorderStroke(1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.08f)),
+                    modifier = Modifier.testTag("base_map_item_${bm.id}")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -338,13 +340,27 @@ fun LayersSheetContent(
                             )
                             Text(
                                 bm.hint,
-                                color = if (avail) SayTextSecondary else SayAccent.copy(alpha = 0.8f),
+                                color = if (avail) SayTextSecondary else SayAccent.copy(alpha = 0.85f),
                                 fontSize = 12.sp
                             )
                         }
                         if (bm.isCustom) {
                             IconButton(onClick = { MapStyleEngine.removeCustomMap(bm.id) }) {
                                 Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = Color(0xFFF87171))
+                            }
+                        } else if (!avail && bm.keyName != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = SayAccent.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    "🔑 مفتاح",
+                                    color = SayAccent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
                             }
                         } else if (selected) {
                             Text("✓", color = SayAccent, fontSize = 18.sp, fontWeight = FontWeight.Black)
@@ -366,7 +382,7 @@ fun LayersSheetContent(
             Triple("rain", "رادار الأمطار المباشر", "تغطية السحب والأمطار الحية فوق الخريطة (RainViewer)"),
             Triple("towers", "أبراج الاتصالات 3D (STC / موبايلي / زين)", "أبراج ثلاثية الأبعاد بتجميع ذكي بدون زحمة • تظهر تلقائياً في مود البر وعند الطلب بالمدينة"),
             Triple("relief", "ظل التضاريس والجبال", "تظليل المرتفعات والأودية (للثيمات)"),
-            Triple("contours", "خطوط الكنتور والارتفاعات", "طبقة OpenTopoMap فوق الثيم"),
+            Triple("contours", "خطوط الكنتور والارتفاعات المتجهة", "تضاريس وارتفاعات جبلية متجهة فوق الثيم بدون نصوص مقلوبة"),
             Triple("borders", "الحدود الإدارية والمناطق", "إبراز حدود المناطق والمحافظات"),
             Triple("nolabels", "إخفاء الأسماء والشوارع", "عرض الستلايت الصافي بدون كتابات")
         )

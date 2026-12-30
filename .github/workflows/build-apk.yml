@@ -119,6 +119,18 @@ jobs:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=1024m"
         run: ./gradlew :app:assembleRelease -PGITHUB_REPO="${{ github.repository }}" -PAPP_BUILD_NUM="${{ github.run_number }}" --no-daemon --stacktrace
 
+      - name: Report APK size
+        run: |
+          {
+            echo "## حجم ملف التطبيق (Release APK)"
+            echo ""
+            for f in app/build/outputs/apk/release/*.apk; do
+              SIZE_MB=$(du -m "$f" | cut -f1)
+              SIZE_HUMAN=$(ls -lh "$f" | awk '{print $5}')
+              echo "- \`$(basename "$f")\`: **$SIZE_HUMAN** (~${SIZE_MB} MB)"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -136,5 +148,5 @@ jobs:
           TAG="v${VERSION_NAME}-b${{ github.run_number }}"
           gh release create "$TAG" sayarati-latest.apk \
             --title "سيارتي ${VERSION_NAME} (تحديث #${{ github.run_number }})" \
-            --notes "إصدار تلقائي من تطبيق سيارتي. حمّل ملف sayarati-latest.apk ثم اضغط عليه للتحديث المباشر بدون فقدان بياناتك." \
+            --notes "إصدار تلقائي محسّن الحجم من تطبيق سيارتي (ARM64 + ARMv7). حمّل ملف sayarati-latest.apk ثم اضغط عليه للتحديث المباشر بدون فقدان بياناتك." \
             --latest || true

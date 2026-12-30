@@ -506,6 +506,9 @@ object GeoAndRouting {
     }
 
     private suspend fun searchOverpassByNameNear(term: String, lat: Double, lng: Double): List<Place> {
+        if (!lat.isFinite() || !lng.isFinite() || lat !in -90.0..90.0 || lng !in -180.0..180.0) {
+            return emptyList()
+        }
         // Strict allowlist sanitization prevents Overpass QL regex injection & backtracking DoS
         val safe = term
             .replace(Regex("[^\\p{L}\\p{N}\\s\\-]"), "")
