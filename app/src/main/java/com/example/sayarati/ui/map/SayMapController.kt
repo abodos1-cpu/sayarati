@@ -607,7 +607,7 @@ class SayMapController {
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.2f),
+                        PropertyFactory.textHaloWidth(2.5f),
                         PropertyFactory.textHaloBlur(0.2f),
                         PropertyFactory.textRadialOffset(0.95f),
                         PropertyFactory.textVariableAnchor(
@@ -619,7 +619,7 @@ class SayMapController {
                             )
                         ),
                         PropertyFactory.textMaxWidth(13f),
-                        PropertyFactory.textPadding(1.5f),
+                        PropertyFactory.textPadding(6f),
                         PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
                         PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
                         PropertyFactory.textKeepUpright(true),
@@ -654,7 +654,7 @@ class SayMapController {
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.2f),
+                        PropertyFactory.textHaloWidth(2.5f),
                         PropertyFactory.textHaloBlur(0.2f),
                         PropertyFactory.textRadialOffset(0.85f),
                         PropertyFactory.textVariableAnchor(
@@ -666,7 +666,7 @@ class SayMapController {
                             )
                         ),
                         PropertyFactory.textMaxWidth(12f),
-                        PropertyFactory.textPadding(1.5f),
+                        PropertyFactory.textPadding(6f),
                         PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
                         PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
                         PropertyFactory.textKeepUpright(true),
@@ -701,7 +701,7 @@ class SayMapController {
                         ),
                         PropertyFactory.textColor(Expression.get("color")),
                         PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.2f),
+                        PropertyFactory.textHaloWidth(2.5f),
                         PropertyFactory.textHaloBlur(0.2f),
                         PropertyFactory.textRadialOffset(0.8f),
                         PropertyFactory.textVariableAnchor(
@@ -713,7 +713,7 @@ class SayMapController {
                             )
                         ),
                         PropertyFactory.textMaxWidth(11f),
-                        PropertyFactory.textPadding(1.2f),
+                        PropertyFactory.textPadding(6f),
                         PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
                         PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
                         PropertyFactory.textKeepUpright(true),
@@ -2201,12 +2201,12 @@ class SayMapController {
             Triple("live-poi-fuel", "#EA580C", "fuel"),
             Triple("live-poi-mosque", "#0D9488", "mosque"),
             Triple("live-poi-restaurant", "#D97706", "food"),
-            Triple("desert-wadi", "#1565C0", "wadi"),
-            Triple("desert-fayad", "#1B5E20", "leaf"),
-            Triple("desert-dune", "#C62828", "dune"),
-            Triple("desert-jabal", "#3E2723", "peak"),
+            Triple("desert-wadi", "#1A1A1A", "wadi"),
+            Triple("desert-fayad", "#2E7D32", "leaf"),
+            Triple("desert-dune", "#1A1A1A", "dune"),
+            Triple("desert-jabal", "#6B7280", "peak"),
             Triple("desert-water", "#1565C0", "drop"),
-            Triple("desert-hijra", "#1E1E1E", "diamond")
+            Triple("desert-hijra", "#C62828", "diamond")
         )
         for ((key, color, glyph) in badges) {
             if (s.getImage(key) == null) {

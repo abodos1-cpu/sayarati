@@ -299,29 +299,56 @@ class MapSearchAndDesertPackRobolectricTest {
             assertEquals("Desert term '$name' misclassified", expectedKind, actual)
         }
 
-        // Verify exact Rahhal Pro & Sahara Classic category colors
-        assertEquals("#C62828", NamedPlace("نفود", "nafud", 25.0, 46.0).colorHex)
-        assertEquals("#C62828", NamedPlace("طعس", "ta3s", 25.0, 46.0).colorHex)
-        assertEquals("#1565C0", NamedPlace("وادي", "wadi", 25.0, 46.0).colorHex)
+        // Verify exact desert label colors + rank-1 jabal ▲ peak triangle
+        assertEquals("#C62828", NamedPlace("هجرة", "hijra", 25.0, 46.0).colorHex)
+        assertEquals("#2E7D32", NamedPlace("محمية", "reserve", 25.0, 46.0).colorHex)
+        val majorJabal = NamedPlace("جبل طويق", "jabal", 25.0, 46.0, rank = 1)
+        assertEquals("#2E7D32", majorJabal.colorHex)
+        assertEquals("▲ جبل طويق", majorJabal.displayName)
+        assertEquals("#1A1A1A", NamedPlace("جبل", "jabal", 25.0, 46.0, rank = 3).colorHex)
+        assertEquals("#1A1A1A", NamedPlace("فيضة", "fayad", 25.0, 46.0).colorHex)
+        assertEquals("#1A1A1A", NamedPlace("روضة", "rawda", 25.0, 46.0).colorHex)
+        assertEquals("#1A1A1A", NamedPlace("وادي", "wadi", 25.0, 46.0).colorHex)
+        assertEquals("#1A1A1A", NamedPlace("نفود", "nafud", 25.0, 46.0).colorHex)
+        assertEquals("#1A1A1A", NamedPlace("طعس", "ta3s", 25.0, 46.0).colorHex)
         assertEquals("#1565C0", NamedPlace("بئر", "water", 25.0, 46.0).colorHex)
         assertEquals("#1565C0", NamedPlace("سبخة", "sabkha", 25.0, 46.0).colorHex)
-        assertEquals("#1B5E20", NamedPlace("فيضة", "fayad", 25.0, 46.0).colorHex)
-        assertEquals("#1B5E20", NamedPlace("روضة", "rawda", 25.0, 46.0).colorHex)
-        assertEquals("#1B5E20", NamedPlace("محمية", "reserve", 25.0, 46.0).colorHex)
-        assertEquals("#1E1E1E", NamedPlace("جبل", "jabal", 25.0, 46.0).colorHex)
-        assertEquals("#1E1E1E", NamedPlace("دحل", "dahl", 25.0, 46.0).colorHex)
-        assertEquals("#1E1E1E", NamedPlace("حرة", "laba", 25.0, 46.0).colorHex)
-        assertEquals("#1E1E1E", NamedPlace("هجرة", "hijra", 25.0, 46.0).colorHex)
         assertEquals("sabkha", OsmNamesRepo.kindOf("سبخة مطي"))
     }
 
     @Test
-    fun `Rahhal Pro and Sahara Classic themes have exact palettes dashed dirt tracks and relief contours`() {
-        assertEquals(7, MapStyleEngine.themes.size)
+    fun `5 deduplicated themes have exact palettes legacy migrations and guaranteed street and terrain tiles`() {
+        assertEquals(5, MapStyleEngine.themes.size)
+        assertEquals(
+            listOf("desert_reserves", "topo_contour_3d", "rahal", "clear", "night"),
+            MapStyleEngine.themes.map { it.id }
+        )
         assertEquals(16, MapStyleEngine.builtinBaseMaps.size)
 
+        // Legacy theme IDs normalize cleanly without breaking saved preferences
+        for (oldDesert in listOf("sahara", "kashta", "desert", "sand", "bar")) {
+            assertEquals("desert_reserves", MapStyleEngine.normalizeThemeId(oldDesert))
+        }
+        for (oldTopo in listOf("topo", "relief", "oasis")) {
+            assertEquals("topo_contour_3d", MapStyleEngine.normalizeThemeId(oldTopo))
+        }
+
+        val desertReserves = MapStyleEngine.themes.first { it.id == "desert_reserves" }
+        assertEquals("الصحراء والمحميات", desertReserves.name)
+        assertEquals("#EFE8D8", desertReserves.p.land)
+        assertFalse(desertReserves.relief)
+        assertEquals("#1565C0", desertReserves.wadi)
+        assertTrue(desertReserves.peaks)
+
+        val topo3d = MapStyleEngine.themes.first { it.id == "topo_contour_3d" }
+        assertEquals("التضاريس والكنتور 3D", topo3d.name)
+        assertEquals("#EAE5DA", topo3d.p.land)
+        assertTrue(topo3d.relief)
+        assertEquals("#1E88E5", topo3d.wadi)
+        assertTrue(topo3d.peaks)
+
         val rahal = MapStyleEngine.themes.first { it.id == "rahal" }
-        assertEquals("رحال الذهبي (Rahhal Pro)", rahal.name)
+        assertEquals("رحال الذهبي", rahal.name)
         assertEquals("#F6F2E4", rahal.p.land)
         assertEquals("#63B3ED", rahal.p.water)
         assertEquals("#B8DFAA", rahal.p.wood)
@@ -337,24 +364,7 @@ class MapSearchAndDesertPackRobolectricTest {
         assertEquals("#1565C0", rahal.wadi)
         assertTrue(rahal.peaks)
 
-        val sahara = MapStyleEngine.themes.first { it.id == "sahara" }
-        assertEquals("الصحراء الكلاسيكي (السياري)", sahara.name)
-        assertEquals("#EFE3C8", sahara.p.land)
-        assertEquals("#1D4ED8", sahara.p.water)
-        assertEquals("#A9CF92", sahara.p.wood)
-        assertEquals("#BFD9A8", sahara.p.grass)
-        assertEquals("#E4C796", sahara.p.sand)
-        assertEquals("#D9C8AC", sahara.p.building)
-        assertEquals("#FFFDF6", sahara.p.road)
-        assertEquals("#D97706", sahara.p.roadMajor)
-        assertEquals("#B89B72", sahara.p.casing)
-        assertEquals("#111827", sahara.p.label)
-        assertEquals("#FFFFFF", sahara.p.halo)
-        assertTrue(sahara.relief)
-        assertEquals("#1D4ED8", sahara.wadi)
-        assertTrue(sahara.peaks)
-
-        for (themeId in listOf("rahal", "sahara")) {
+        for (themeId in listOf("desert_reserves", "topo_contour_3d", "rahal")) {
             val styleStr = MapStyleEngine.buildThemeStyle(themeId, emptySet())
             assertFalse("$themeId must NEVER contain CARTO URLs", styleStr.contains("cartocdn", ignoreCase = true))
             val styleJson = JSONObject(styleStr)
@@ -365,7 +375,7 @@ class MapSearchAndDesertPackRobolectricTest {
                 sources.getJSONObject("google_road").getJSONArray("tiles").getString(0)
             )
             assertTrue("$themeId must include Google Arabic Terrain blend", sources.has("google_terrain_ar"))
-            assertTrue("$themeId must retain glyphs for 14,311+ desert landmarks", styleJson.optString("glyphs").startsWith("https://"))
+            assertTrue("$themeId must retain glyphs for 13,000+ desert landmarks", styleJson.optString("glyphs").startsWith("https://"))
         }
     }
 
@@ -703,7 +713,7 @@ class MapSearchAndDesertPackRobolectricTest {
 
     @Test
     fun `ZERO cartocdn URLs exist in ANY theme or ANY base map across day and night modes`() {
-        val allThemes = listOf("rahal", "sahara", "kashta", "topo", "oasis", "clear", "night")
+        val allThemes = listOf("desert_reserves", "topo_contour_3d", "rahal", "clear", "night")
         for (themeId in allThemes) {
             for (nightDim in listOf(false, true)) {
                 val styleStr = MapStyleEngine.buildThemeStyle(themeId, setOf("relief", "contours"), nightDim = nightDim)
@@ -724,7 +734,7 @@ class MapSearchAndDesertPackRobolectricTest {
                         MapStyleEngine.GOOGLE_ROAD_PRIMARY_TILE,
                         sources.getJSONObject("google_road").getJSONArray("tiles").getString(0)
                     )
-                    if (themeId in setOf("rahal", "sahara", "kashta", "topo")) {
+                    if (themeId in setOf("desert_reserves", "topo_contour_3d", "rahal")) {
                         assertTrue("Desert theme $themeId must include Google Arabic Terrain", sources.has("google_terrain_ar"))
                     }
                 }

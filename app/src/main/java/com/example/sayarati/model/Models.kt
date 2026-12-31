@@ -339,9 +339,9 @@ data class NamedPlace(
     val lng: Double,
     val rank: Int = 3
 ) {
-    /** Clean Arabic cartographic label (no emojis or missing geometric glyphs in PBF fonts) */
+    /** Clean Arabic cartographic label with ▲ peak triangle for major rank-1 mountains */
     val displayName: String
-        get() = name
+        get() = if (kind == "jabal" && rank == 1 && !name.contains("▲")) "▲ $name" else name
 
     /** Category icon marker for distinct desert cartographic rendering */
     val iconBadgeKey: String
@@ -367,28 +367,28 @@ data class NamedPlace(
             else -> "other"
         }
 
-    /** Rahhal Pro & Sahara Classic cartographic label color (paired with crisp #FFFFFF 2.2px halo across all bases) */
+    /** High-contrast desert cartographic label color (paired with crisp #FFFFFF 2.5px halo across all bases) */
     fun colorForTheme(themeId: String, darkBase: Boolean): String = colorHex
 
-    /** Exact Rahhal Pro & Sahara Classic category-coded desert label colors */
+    /** Exact desert label colors per category */
     val colorHex: String
         get() = when (kind) {
-            "nafud", "ta3s" -> "#C62828"                 // نفود وطعوس — أحمر قرمزي
-            "wadi", "water", "sabkha" -> "#1565C0"       // أودية وآبار وسبخات — أزرق بحري غامق
-            "fayad", "rawda", "reserve" -> "#1B5E20"     // فياض وروضات ومحميات — أخضر غامق
-            "jabal", "dahl", "laba", "hijra" -> "#1E1E1E" // جبال ودحول وهجر — فحمي واضح مع هالة بيضاء
-            else -> "#1E1E1E"
+            "hijra" -> "#C62828"                          // هجر وقرى — أحمر قرمزي
+            "reserve" -> "#2E7D32"                        // محميات — أخضر
+            "jabal" -> if (rank == 1) "#2E7D32" else "#1A1A1A" // جبال رتبة 1 — أخضر مع ▲
+            "fayad", "rawda", "wadi", "nafud", "ta3s" -> "#1A1A1A" // فياض ورياض وأودية ونفود وطعوس — أسود فحمي
+            "water", "sabkha" -> "#1565C0"                // آبار ومياه — أزرق
+            else -> "#1A1A1A"
         }
 
     /** High-contrast variant retained for dark-only badges */
     val satelliteColorHex: String
         get() = when (kind) {
-            "nafud", "ta3s" -> "#EF5350"
-            "wadi", "water", "sabkha" -> "#42A5F5"
-            "fayad", "rawda", "reserve" -> "#66BB6A"
-            "jabal", "dahl", "laba" -> "#BCAAA4"
-            "hijra" -> "#E2E8F0"
-            else -> "#FFFFFF"
+            "hijra" -> "#EF5350"
+            "reserve" -> "#66BB6A"
+            "jabal" -> if (rank == 1) "#66BB6A" else "#E2E8F0"
+            "water", "sabkha" -> "#42A5F5"
+            else -> "#F8FAFC"
         }
 
     /** Dot / marker accent color aligned with category colors */

@@ -53,7 +53,7 @@ data class BaseMapDef(
 }
 
 data class MapConfigState(
-    val themeId: String = "kashta",
+    val themeId: String = "desert_reserves",
     val baseId: String = "google_hybrid",
     val overlays: Set<String> = setOf("trail", "pins", "names", "tracks", "hazards"),
     val customMaps: List<BaseMapDef> = emptyList(),
@@ -140,32 +140,22 @@ object MapStyleEngine {
     @Volatile private var cachedRadarAt: Long = 0L
     private val resolvedStyleCache = ConcurrentHashMap<String, String>()
 
-    /** Clean, deduplicated catalog of 7 distinct high-craft themes */
+    /** Clean, deduplicated catalog of 5 distinct high-craft themes */
     val themes = listOf(
         SayTheme(
-            "sahara", "الصحراء الكلاسيكي (السياري)",
-            Palette("#EFE3C8", "#1D4ED8", "#A9CF92", "#BFD9A8", "#E4C796", "#D9C8AC", "#FFFDF6", "#D97706", "#B89B72", "#111827", "#FFFFFF"),
-            relief = true, wadi = "#1D4ED8", peaks = true
+            "desert_reserves", "الصحراء والمحميات",
+            Palette("#EFE8D8", "#63B3ED", "#B8DFAA", "#D4E8C5", "#C8A464", "#CFC3AE", "#FFFFFF", "#E68A2E", "#9C8462", "#1A1A1A", "#FFFFFF"),
+            relief = false, wadi = "#1565C0", peaks = true
         ),
         SayTheme(
-            "rahal", "رحال الذهبي (Rahhal Pro)",
+            "topo_contour_3d", "التضاريس والكنتور 3D",
+            Palette("#EAE5DA", "#1E88E5", "#229A2E", "#A8DDA8", "#E0CFA8", "#CCC3B4", "#FFFFFF", "#F2A93B", "#8A8275", "#1A1A1A", "#FFFFFF"),
+            relief = true, wadi = "#1E88E5", peaks = true
+        ),
+        SayTheme(
+            "rahal", "رحال الذهبي",
             Palette("#F6F2E4", "#63B3ED", "#B8DFAA", "#C6E6B5", "#F2D2A9", "#E3D6BF", "#FFFFFF", "#E65100", "#B89A6A", "#1E1E1E", "#FFFFFF"),
             relief = true, wadi = "#1565C0", peaks = true
-        ),
-        SayTheme(
-            "kashta", "البر الشامل",
-            Palette("#F3E8D2", "#79B8D1", "#B8D5A3", "#C7E2B8", "#E5C99B", "#D9C9AF", "#FFFDF8", "#EAB354", "#B89A6A", "#1E1B18", "#FFFFFF"),
-            relief = true, wadi = "#2B8CBE", peaks = true
-        ),
-        SayTheme(
-            "topo", "طبوغرافي جبلي",
-            Palette("#E9E1CF", "#9CC3D5", "#A9B98B", "#C5CFA1", "#E0CF9F", "#D8CDB4", "#F7EBD2", "#E3A857", "#B07A3A", "#4A3B2A", "#F3EBDA"),
-            relief = true, wadi = "#0284C7", peaks = true
-        ),
-        SayTheme(
-            "oasis", "واحة وربيع",
-            Palette("#EAF2DF", "#7BB8D6", "#6FAF6A", "#A8D08D", "#E6DDB5", "#D9E4C8", "#FFFFFF", "#F4D77B", "#BFCFA6", "#1F3D1F", "#F4FAEC"),
-            wadi = "#0EA5E9"
         ),
         SayTheme(
             "clear", "طريق واضح (مدن)",
@@ -197,10 +187,10 @@ object MapStyleEngine {
         BaseMapDef("sentinel", "سنتينل-2 مباشر (كوبرنيكوس)", "صور كوبرنيكوس الحديثة كل 5 أيام (يتطلب مفتاح Sentinel اختياري)", keyName = "sentinel", maxzoom = 16)
     )
 
-    private fun normalizeThemeId(id: String): String = when (id) {
-        "desert", "sand", "bar", "relief" -> "sahara"
-        "osmand" -> "topo"
-        else -> if (themes.any { it.id == id }) id else "sahara"
+    internal fun normalizeThemeId(id: String): String = when (id) {
+        "sahara", "kashta", "desert", "sand", "bar" -> "desert_reserves"
+        "topo", "relief", "oasis", "osmand" -> "topo_contour_3d"
+        else -> if (themes.any { it.id == id }) id else "desert_reserves"
     }
 
     internal fun normalizeBaseId(id: String): String = when (id) {
@@ -342,8 +332,8 @@ object MapStyleEngine {
         val normId = normalizeThemeId(id)
         val cur = _config.value
         val nextOverlays = when (normId) {
-            "sahara", "rahal" -> cur.overlays + setOf("names", "tracks", "relief", "contours")
-            "kashta", "topo" -> cur.overlays + setOf("names", "tracks", "relief")
+            "desert_reserves" -> cur.overlays + setOf("names", "tracks", "borders")
+            "topo_contour_3d", "rahal" -> cur.overlays + setOf("names", "tracks", "relief", "contours")
             else -> cur.overlays
         }
         AppPrefs.mapTheme = normId
@@ -622,10 +612,10 @@ object MapStyleEngine {
     }
 
     /**
-     * Guaranteed, zero-key, zero-watermark street, building, and terrain style for ALL 7 themes
-     * (`rahal`, `sahara`, `kashta`, `topo`, `oasis`, `clear`, `night`) — guaranteeing 100% complete
+     * Guaranteed, zero-key, zero-watermark street, building, and terrain style for ALL 5 themes
+     * (`desert_reserves`, `topo_contour_3d`, `rahal`, `clear`, `night`) — guaranteeing 100% complete
      * Saudi city planning (every neighborhood, street, roundabout, building footprint, highway, and Arabic label)
-     * plus desert/mountain topography AND all 14,311+ Saudi desert landmarks rendered on top via `glyphs`!
+     * plus desert/mountain topography AND all 13,000+ Saudi desert landmarks rendered on top via `glyphs`!
      */
     internal fun themeGuaranteedRasterStyle(themeId: String, nightDim: Boolean = false): String {
         val norm = normalizeThemeId(themeId)
@@ -634,7 +624,7 @@ object MapStyleEngine {
             return nightStreetStyle()
         }
         val t = themes.firstOrNull { it.id == norm } ?: themes.first()
-        val useDesertTerrain = norm in setOf("sahara", "rahal", "kashta", "topo")
+        val useDesertTerrain = norm in setOf("desert_reserves", "topo_contour_3d", "rahal")
         val roadTiles = JSONArray().apply { GOOGLE_ROAD_AR_TILES.forEach { put(it) } }
         val sources = JSONObject().apply {
             put("google_road", JSONObject().apply {
@@ -671,27 +661,20 @@ object MapStyleEngine {
                     put("raster-resampling", "linear")
                     put("raster-fade-duration", 120)
                     when (norm) {
+                        "desert_reserves" -> {
+                            put("raster-hue-rotate", 352)
+                            put("raster-saturation", 0.16)
+                            put("raster-contrast", 0.10)
+                            put("raster-brightness-max", 0.97)
+                        }
+                        "topo_contour_3d" -> {
+                            put("raster-saturation", 0.14)
+                            put("raster-contrast", 0.12)
+                        }
                         "rahal" -> {
                             put("raster-saturation", 0.14)
                             put("raster-contrast", 0.10)
                             put("raster-brightness-max", 0.98)
-                        }
-                        "sahara" -> {
-                            put("raster-hue-rotate", 352)
-                            put("raster-saturation", 0.18)
-                            put("raster-contrast", 0.10)
-                            put("raster-brightness-max", 0.96)
-                        }
-                        "kashta" -> {
-                            put("raster-saturation", 0.10)
-                            put("raster-contrast", 0.08)
-                        }
-                        "topo" -> {
-                            put("raster-contrast", 0.12)
-                        }
-                        "oasis" -> {
-                            put("raster-saturation", 0.28)
-                            put("raster-contrast", 0.08)
                         }
                         "clear" -> {
                             put("raster-contrast", 0.12)
@@ -700,10 +683,10 @@ object MapStyleEngine {
                     }
                 })
             })
-            // For Rahhal/Sahara/Kashta/Topo: blend Google Arabic Terrain (mountains, wadis, highways) smoothly at desert zooms,
-            // fading cleanly to 0 inside cities (zoom 12.8+, or 14.2 for topo) so city blocks & buildings stay 100% razor-sharp!
+            // For Desert Reserves / Topo Contour 3D / Rahal: blend Google Arabic Terrain at desert zooms,
+            // fading cleanly to 0 inside cities so city blocks & buildings stay 100% razor-sharp!
             if (useDesertTerrain) {
-                val terrainFadeExpr = if (norm == "topo") {
+                val terrainFadeExpr = if (norm == "topo_contour_3d") {
                     """["interpolate",["linear"],["zoom"],4,0.96,13.0,0.88,14.2,0.0]"""
                 } else {
                     """["interpolate",["linear"],["zoom"],5,0.92,11.5,0.84,12.8,0.0]"""
@@ -712,7 +695,7 @@ object MapStyleEngine {
                     put("id", "google_terrain_ar")
                     put("type", "raster")
                     put("source", "google_terrain_ar")
-                    put("maxzoom", if (norm == "topo") 14.5 else 13.0)
+                    put("maxzoom", if (norm == "topo_contour_3d") 14.5 else 13.0)
                     put("paint", JSONObject().apply {
                         put("raster-resampling", "linear")
                         put("raster-fade-duration", 140)
@@ -1886,10 +1869,10 @@ object MapStyleEngine {
             }
         }
         if (normId == "google_terrain") {
-            return buildThemeStyle("topo", setOf("relief", "contours"), nightDim = nightDim)
+            return buildThemeStyle("topo_contour_3d", setOf("relief", "contours"), nightDim = nightDim)
         }
         if (normId == "opentopo") {
-            return buildThemeStyle("topo", setOf("relief", "contours", "borders"), nightDim = nightDim)
+            return buildThemeStyle("topo_contour_3d", setOf("relief", "contours", "borders"), nightDim = nightDim)
         }
         if (normId == "esri_streets") {
             return if (nightDim) nightStreetStyle() else rasterStyle(
