@@ -114,46 +114,29 @@ class MapSearchAndDesertPackRobolectricTest {
     }
 
     @Test
-    fun `satellite maps inject city roads neighborhoods and upright Arabic POIs cleanly`() {
-        // Seed a corrupted cache file on disk & clear memory cache to prove loadLibertyRaw evicts it and heals automatically
-        MapStyleEngine.clearLibertyCacheForTest()
-        val badCache = FileStore.file("style_liberty_raw_v2.json")
-        badCache.writeText("""{"version":8,"sources":{},"layers":[]}""")
+    fun `satellite maps include guaranteed Arabic roads and labels without CARTO or blank vector overlays`() {
+        val hybridJson = JSONObject(MapStyleEngine.buildBaseStyle("google_hybrid", labels = true))
+        val hybridTiles = hybridJson.getJSONObject("sources").getJSONObject("google_hybrid").getJSONArray("tiles")
+        assertEquals(MapStyleEngine.GOOGLE_HYBRID_PRIMARY_TILE, hybridTiles.getString(0))
+        assertTrue("google_hybrid must keep Arabic glyphs", hybridJson.optString("glyphs").startsWith("https://"))
 
-        for (satId in listOf("google_hybrid", "clarity", "esri_latest", "bing_aerial")) {
+        val hybridNoLabels = JSONObject(MapStyleEngine.buildBaseStyle("google_hybrid", labels = false))
+        assertTrue(
+            "google_hybrid with nolabels must switch to pure satellite lyrs=s",
+            hybridNoLabels.getJSONObject("sources").getJSONObject("google_hybrid").getJSONArray("tiles").getString(0).contains("lyrs=s")
+        )
+
+        for (satId in listOf("clarity", "esri_latest", "bing_aerial")) {
             val styleStr = MapStyleEngine.buildBaseStyle(satId, labels = true)
+            assertFalse("$satId must NEVER contain CARTO URLs", styleStr.contains("cartocdn", ignoreCase = true))
             val style = JSONObject(styleStr)
-            assertTrue("$satId must have openmaptiles vector source", style.getJSONObject("sources").has("openmaptiles"))
-            val layers = style.getJSONArray("layers")
-            var roadCount = 0
-            var placeCount = 0
-            var poiCount = 0
-            for (i in 0 until layers.length()) {
-                val l = layers.getJSONObject(i)
-                val id = l.optString("id")
-                val type = l.optString("type")
-                if (type == "line" && (id.contains("road_") || id.contains("bridge_") || id.contains("tunnel_"))) roadCount++
-                if (type == "symbol" && (id.contains("place_") || l.optString("source-layer") == "place")) {
-                    placeCount++
-                    assertEquals("viewport", l.getJSONObject("layout").getString("text-rotation-alignment"))
-                    assertTrue(l.getJSONObject("layout").getBoolean("text-keep-upright"))
-                }
-                if (type == "symbol" && (id.contains("poi_") || id.contains("poi-") || l.optString("source-layer") == "poi")) {
-                    poiCount++
-                    assertEquals("viewport", l.getJSONObject("layout").getString("text-rotation-alignment"))
-                    assertFalse(l.getJSONObject("layout").optBoolean("text-optional", true))
-                }
-            }
-            assertTrue("$satId must inject major+minor roads (found $roadCount)", roadCount >= 5)
-            assertTrue("$satId must inject place/neighborhood labels (found $placeCount)", placeCount >= 3)
-            assertTrue("$satId must inject POI labels (found $poiCount)", poiCount >= 2)
-        }
-        // Corrupted cache must either be deleted (offline fallback) or replaced with a fresh valid Liberty style (>30 layers)
-        if (badCache.exists()) {
-            assertTrue(
-                "Corrupted cache must be replaced with valid Liberty style",
-                MapStyleEngine.isValidLibertyStyle(JSONObject(badCache.readText()))
+            val sources = style.getJSONObject("sources")
+            assertTrue("$satId must overlay transparent Google Arabic roads & labels", sources.has("google_labels_ar"))
+            assertEquals(
+                MapStyleEngine.GOOGLE_LABELS_OVERLAY_PRIMARY_TILE,
+                sources.getJSONObject("google_labels_ar").getJSONArray("tiles").getString(0)
             )
+            assertTrue("$satId must retain glyphs URL for desert landmarks", style.optString("glyphs").startsWith("https://"))
         }
     }
 
@@ -372,28 +355,17 @@ class MapSearchAndDesertPackRobolectricTest {
         assertTrue(sahara.peaks)
 
         for (themeId in listOf("rahal", "sahara")) {
-            val styleJson = JSONObject(MapStyleEngine.buildThemeStyle(themeId, emptySet()))
-            val layers = styleJson.getJSONArray("layers")
-            var foundDashedTracks = false
-            var foundHillshade = false
-            for (i in 0 until layers.length()) {
-                val l = layers.getJSONObject(i)
-                when (l.optString("id")) {
-                    "say-desert-tracks" -> {
-                        val paint = l.getJSONObject("paint")
-                        assertEquals("#4A3B2C", paint.optString("line-color"))
-                        assertTrue("Dashed tracks must specify line-dasharray", paint.has("line-dasharray"))
-                        foundDashedTracks = true
-                    }
-                    "say-hillshade" -> {
-                        val paint = l.getJSONObject("paint")
-                        assertEquals("#B89B72", paint.optString("hillshade-accent-color"))
-                        foundHillshade = true
-                    }
-                }
-            }
-            assertTrue("$themeId must include dashed dirt tracks layer", foundDashedTracks)
-            assertTrue("$themeId must include hillshade relief layer", foundHillshade)
+            val styleStr = MapStyleEngine.buildThemeStyle(themeId, emptySet())
+            assertFalse("$themeId must NEVER contain CARTO URLs", styleStr.contains("cartocdn", ignoreCase = true))
+            val styleJson = JSONObject(styleStr)
+            val sources = styleJson.getJSONObject("sources")
+            assertTrue("$themeId must include guaranteed Google Arabic Streets", sources.has("google_road"))
+            assertEquals(
+                MapStyleEngine.GOOGLE_ROAD_PRIMARY_TILE,
+                sources.getJSONObject("google_road").getJSONArray("tiles").getString(0)
+            )
+            assertTrue("$themeId must include Google Arabic Terrain blend", sources.has("google_terrain_ar"))
+            assertTrue("$themeId must retain glyphs for 14,311+ desert landmarks", styleJson.optString("glyphs").startsWith("https://"))
         }
     }
 
@@ -701,7 +673,7 @@ class MapSearchAndDesertPackRobolectricTest {
     }
 
     @Test
-    fun `visibleBaseMaps hides locked MapTiler and Sentinel maps unless their keys are configured`() {
+    fun `visibleBaseMaps hides locked MapTiler and Sentinel maps and migrates legacy CARTO IDs cleanly`() {
         Keys.set("maptiler", "")
         Keys.set("sentinel", "")
         val freeOnly = MapStyleEngine.visibleBaseMaps().map { it.id }
@@ -709,11 +681,17 @@ class MapSearchAndDesertPackRobolectricTest {
         assertTrue("Google Road must be visible", "google_road" in freeOnly)
         assertTrue("Esri Clarity must be visible", "clarity" in freeOnly)
         assertTrue("OpenTopo must be visible", "opentopo" in freeOnly)
-        assertTrue("Carto Voyager must be visible", "carto_voyager" in freeOnly)
-        assertTrue("Carto Dark must be visible", "carto_dark" in freeOnly)
+        assertTrue("Esri Streets must replace dead Carto Voyager", "esri_streets" in freeOnly)
+        assertTrue("Night Streets must replace dead Carto Dark", "night_streets" in freeOnly)
+        assertFalse("Dead carto_voyager must NOT appear", "carto_voyager" in freeOnly)
+        assertFalse("Dead carto_dark must NOT appear", "carto_dark" in freeOnly)
         assertFalse("MapTiler must be hidden without key", "maptiler" in freeOnly)
         assertFalse("MapTiler Hybrid must be hidden without key", "hybrid" in freeOnly)
         assertFalse("Sentinel must be hidden without key", "sentinel" in freeOnly)
+
+        // Legacy saved preferences migrate seamlessly
+        assertEquals("esri_streets", MapStyleEngine.normalizeBaseId("carto_voyager"))
+        assertEquals("night_streets", MapStyleEngine.normalizeBaseId("carto_dark"))
 
         // When user explicitly enters MapTiler key in developer settings, MapTiler maps appear
         Keys.set("maptiler", "sample_maptiler_key_999")
@@ -724,143 +702,74 @@ class MapSearchAndDesertPackRobolectricTest {
     }
 
     @Test
-    fun `hillshade relief layer is placed right after background below ALL fill line extrusion and symbol layers with 0_22 exaggeration and maxzoom 12_5`() {
-        MapStyleEngine.seedLibertyForTest(MapStyleEngine.buildFallbackVectorStyle())
-        for (themeId in listOf("rahal", "sahara", "kashta", "topo")) {
-            val style = JSONObject(MapStyleEngine.buildThemeStyle(themeId, setOf("relief", "contours")))
-            val layers = style.getJSONArray("layers")
-            var backgroundIdx = -1
-            var hillshadeIdx = -1
-            var firstNonBackgroundIdx = Int.MAX_VALUE
-            for (i in 0 until layers.length()) {
-                val l = layers.getJSONObject(i)
-                val id = l.optString("id").lowercase()
-                val type = l.optString("type")
-                if (type == "background") {
-                    backgroundIdx = i
-                } else if (id == "say-hillshade") {
-                    hillshadeIdx = i
-                    assertEquals(12.5, l.optDouble("maxzoom", 99.0), 0.01)
-                    val exag = l.getJSONObject("paint").optDouble("hillshade-exaggeration", 1.0)
-                    assertEquals("$themeId hillshade exaggeration must be 0.22", 0.22, exag, 0.001)
+    fun `ZERO cartocdn URLs exist in ANY theme or ANY base map across day and night modes`() {
+        val allThemes = listOf("rahal", "sahara", "kashta", "topo", "oasis", "clear", "night")
+        for (themeId in allThemes) {
+            for (nightDim in listOf(false, true)) {
+                val styleStr = MapStyleEngine.buildThemeStyle(themeId, setOf("relief", "contours"), nightDim = nightDim)
+                assertFalse(
+                    "Theme $themeId (nightDim=$nightDim) must NEVER reference dead CARTO tiles",
+                    styleStr.contains("cartocdn", ignoreCase = true) || styleStr.contains("carto.com", ignoreCase = true)
+                )
+                val style = JSONObject(styleStr)
+                assertTrue("Theme $themeId must preserve glyphs URL", style.optString("glyphs").startsWith("https://"))
+                val sources = style.getJSONObject("sources")
+                if (themeId == "night" || nightDim) {
+                    assertTrue("Dark theme $themeId must use Esri Dark Gray Base", sources.has("esri_dark_base"))
+                    assertTrue("Dark theme $themeId must include Google Arabic road overlay", sources.has("google_labels_ar"))
+                    assertTrue("Dark theme $themeId must include z14-20 street blocks", sources.has("google_road"))
                 } else {
-                    if (i < firstNonBackgroundIdx) firstNonBackgroundIdx = i
+                    assertTrue("Day theme $themeId must include Google Arabic Streets", sources.has("google_road"))
+                    assertEquals(
+                        MapStyleEngine.GOOGLE_ROAD_PRIMARY_TILE,
+                        sources.getJSONObject("google_road").getJSONArray("tiles").getString(0)
+                    )
+                    if (themeId in setOf("rahal", "sahara", "kashta", "topo")) {
+                        assertTrue("Desert theme $themeId must include Google Arabic Terrain", sources.has("google_terrain_ar"))
+                    }
                 }
             }
-            assertEquals("$themeId background must be layer 0", 0, backgroundIdx)
-            assertEquals("$themeId say-hillshade must be immediately after background (index 1)", 1, hillshadeIdx)
-            assertTrue(
-                "$themeId say-hillshade ($hillshadeIdx) must render STRICTLY BELOW all fill/line/extrusion/symbol layers ($firstNonBackgroundIdx)",
-                hillshadeIdx < firstNonBackgroundIdx
-            )
-        }
-    }
-
-    @Test
-    fun `applyPalette gives Riyadh city zones buildings and roads high contrast across zooms 12 14 and 16 with upright connected Arabic labels`() {
-        MapStyleEngine.seedLibertyForTest(MapStyleEngine.buildFallbackVectorStyle())
-        val style = JSONObject(MapStyleEngine.buildThemeStyle("rahal", setOf("relief", "contours")))
-        val layers = style.getJSONArray("layers")
-        val byId = mutableMapOf<String, JSONObject>()
-        for (i in 0 until layers.length()) {
-            val l = layers.getJSONObject(i)
-            byId[l.getString("id")] = l
         }
 
-        // 1. Exact daytime landuse zone colors (NONE equal to p.land #F6F2E4)
-        assertEquals("#E9E2D2", byId["landuse_residential"]!!.getJSONObject("paint").getString("fill-color"))
-        assertEquals("#EBD6D0", byId["landuse_commercial"]!!.getJSONObject("paint").getString("fill-color"))
-        assertEquals("#DDD6C7", byId["landuse_industrial"]!!.getJSONObject("paint").getString("fill-color"))
-        assertEquals("#F2D6D6", byId["landuse_hospital"]!!.getJSONObject("paint").getString("fill-color"))
-        assertEquals("#E8E3C8", byId["landuse_school"]!!.getJSONObject("paint").getString("fill-color"))
-        assertEquals("#DFD9CE", byId["aeroway_area"]!!.getJSONObject("paint").getString("fill-color"))
-
-        // 2. Buildings have crisp contrast #CFC3AE + outline #B3A48B (visible at Riyadh zoom 14 & 16)
-        val bldg = byId["building"]!!
-        assertEquals("#CFC3AE", bldg.getJSONObject("paint").getString("fill-color"))
-        assertEquals("#B3A48B", bldg.getJSONObject("paint").getString("fill-outline-color"))
-        assertTrue("Buildings must be visible by zoom 14", bldg.optDouble("minzoom", 99.0) <= 14.0)
-
-        // 3. City streets are pure white #FFFFFF with dark #8C7A62 casing visible from zoom 11+ (Riyadh z12, z14, z16)
-        for (roadId in listOf("road_minor", "road_secondary", "road_tertiary", "road_service")) {
-            val fillLayer = byId[roadId]!!
-            val casingLayer = byId["${roadId}_casing"]!!
-            assertEquals("$roadId fill must be #FFFFFF", "#FFFFFF", fillLayer.getJSONObject("paint").getString("line-color"))
-            assertEquals("${roadId}_casing must be #8C7A62", "#8C7A62", casingLayer.getJSONObject("paint").getString("line-color"))
-            assertTrue("$roadId must be visible at zoom 12", fillLayer.optDouble("minzoom", 99.0) <= 12.0)
-            assertTrue("${roadId}_casing must be visible at zoom 12", casingLayer.optDouble("minzoom", 99.0) <= 12.0)
-        }
-
-        // 4. Connected upright Arabic labels on neighborhoods, cities, and streets
-        for (symId in listOf("place_city", "place_suburb", "place_neighbourhood", "highway-name-major", "highway-name-minor")) {
-            val sym = byId[symId]!!
-            val layout = sym.getJSONObject("layout")
-            assertTrue("$symId must keep Arabic upright", layout.getBoolean("text-keep-upright"))
-            assertEquals("$symId must keep Arabic letters connected (0 spacing)", 0.0, layout.getDouble("text-letter-spacing"), 0.001)
-            assertTrue("$symId must prefer name:ar", layout.get("text-field").toString().contains("name:ar"))
-        }
-
-        // Verify Carto no-labels street/building safety underlay sits strictly beneath all fill/line/extrusion/symbol layers
-        val underlay = byId["say-city-underlay"]
-        assertNotNull("Theme must include say-city-underlay street/building safety net", underlay)
-        assertEquals("raster", underlay!!.getString("type"))
-        assertTrue(
-            "Inlined openmaptiles must specify direct tiles array",
-            style.getJSONObject("sources").getJSONObject("openmaptiles").has("tiles")
-        )
-        // Verify hillshade is strictly beneath say-city-underlay and ALL fills/roads/buildings
-        val hillshade = byId["say-hillshade"]!!
-        assertTrue("Hillshade maxzoom must be <= 12.5", hillshade.getDouble("maxzoom") <= 12.5)
-    }
-
-    @Test
-    fun `when OpenFreeMap fails or times out ALL themes return guaranteed Google Arabic street and terrain tiles immediately`() {
-        MapStyleEngine.clearLibertyCacheForTest()
-        val diskCache = FileStore.file("style_liberty_raw_v2.json")
-        if (diskCache.exists()) diskCache.delete()
-        MapStyleEngine.disableLibertyNetworkForTest = true
-
-        try {
-            for (themeId in listOf("rahal", "sahara", "kashta", "topo", "oasis", "clear", "night")) {
-                val fallback = JSONObject(MapStyleEngine.buildThemeStyle(themeId, setOf("relief")))
-                val sources = fallback.getJSONObject("sources")
-                assertTrue("$themeId fallback must include google_road source", sources.has("google_road"))
-                val tiles = sources.getJSONObject("google_road").getJSONArray("tiles")
-                if (themeId == "night") {
-                    assertTrue("Night fallback must use dark tiles", tiles.getString(0).contains("dark_all"))
-                } else {
-                    assertEquals("$themeId fallback must use Google Arabic street tiles", MapStyleEngine.GOOGLE_ROAD_PRIMARY_TILE, tiles.getString(0))
-                }
-                if (themeId in setOf("rahal", "sahara", "kashta", "topo")) {
-                    assertTrue("$themeId desert fallback should also include Google Arabic terrain blend", sources.has("google_terrain_ar"))
-                }
-                assertTrue("$themeId fallback must retain glyphs URL for Arabic desert overlays", fallback.optString("glyphs").startsWith("https://"))
+        val allBaseIds = MapStyleEngine.builtinBaseMaps.map { it.id } + listOf("carto_voyager", "carto_dark")
+        for (baseId in allBaseIds) {
+            for (nightDim in listOf(false, true)) {
+                val styleStr = MapStyleEngine.buildBaseStyle(baseId, labels = true, nightDim = nightDim)
+                assertFalse(
+                    "Base $baseId (nightDim=$nightDim) must NEVER reference dead CARTO tiles",
+                    styleStr.contains("cartocdn", ignoreCase = true) || styleStr.contains("carto.com", ignoreCase = true)
+                )
             }
-
-            val streetFallback = JSONObject(MapStyleEngine.buildCrispArabicStreetStyle(nightDim = false))
-            val streetTiles = streetFallback.getJSONObject("sources")
-                .getJSONObject("google_road")
-                .getJSONArray("tiles")
-            assertEquals("https://mt1.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}", streetTiles.getString(0))
-        } finally {
-            MapStyleEngine.disableLibertyNetworkForTest = false
-            MapStyleEngine.seedLibertyForTest(MapStyleEngine.buildFallbackVectorStyle())
         }
     }
 
     @Test
-    fun `google_road supports direct 100-percent Google Arabic street tiles and optional vector 3D toggle`() {
+    fun `google_road and legacy carto IDs resolve to keyless Google Arabic Esri Streets and Esri Dark Gray`() {
         MapStyleEngine.setGoogleRoadDirect(true)
         val directJson = JSONObject(MapStyleEngine.buildBaseStyle("google_road", labels = true, nightDim = false))
-        val tiles = directJson.getJSONObject("sources").getJSONObject("google_road").getJSONArray("tiles")
-        assertEquals("https://mt1.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}", tiles.getString(0))
+        assertEquals(
+            MapStyleEngine.GOOGLE_ROAD_PRIMARY_TILE,
+            directJson.getJSONObject("sources").getJSONObject("google_road").getJSONArray("tiles").getString(0)
+        )
 
-        // Switching to vector mode renders high-contrast vector streets with buildings when Liberty is ready
-        MapStyleEngine.seedLibertyForTest(MapStyleEngine.buildFallbackVectorStyle())
+        // Secondary mode switches cleanly to keyless Esri World Street Map (never broken OpenFreeMap/CARTO)
         MapStyleEngine.setGoogleRoadDirect(false)
-        val vectorJson = JSONObject(MapStyleEngine.buildBaseStyle("google_road", labels = true, nightDim = false))
-        assertTrue("Vector google_road must use openmaptiles", vectorJson.getJSONObject("sources").has("openmaptiles"))
-        assertTrue("Vector google_road must have visible road layers", MapStyleEngine.hasVisibleRoadLayers(vectorJson))
+        val esriJson = JSONObject(MapStyleEngine.buildBaseStyle("google_road", labels = true, nightDim = false))
+        assertEquals(
+            MapStyleEngine.ESRI_STREET_TILE,
+            esriJson.getJSONObject("sources").getJSONObject("esri_streets").getJSONArray("tiles").getString(0)
+        )
+
+        // Legacy carto_dark & night_streets use keyless Esri Dark Gray Base + Google Arabic road overlay
+        val darkJson = JSONObject(MapStyleEngine.buildBaseStyle("carto_dark", labels = true, nightDim = false))
+        assertEquals(
+            MapStyleEngine.ESRI_DARK_BASE_TILE,
+            darkJson.getJSONObject("sources").getJSONObject("esri_dark_base").getJSONArray("tiles").getString(0)
+        )
+        assertEquals(
+            MapStyleEngine.GOOGLE_LABELS_OVERLAY_PRIMARY_TILE,
+            darkJson.getJSONObject("sources").getJSONObject("google_labels_ar").getJSONArray("tiles").getString(0)
+        )
 
         // Restore default direct tiles mode
         MapStyleEngine.setGoogleRoadDirect(true)

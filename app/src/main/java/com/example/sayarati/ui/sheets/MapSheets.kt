@@ -652,7 +652,7 @@ fun LayersSheetContent(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        "مخططات وأحياء وشوارع السعودية مباشرة بدون انتظار • أوقفها لوضع المباني 3D المتجه",
+                                        "مخططات وأحياء وشوارع السعودية مباشرة بدون انتظار • أوقفها للتبديل إلى شوارع Esri",
                                         color = SayTextSecondary,
                                         fontSize = 11.sp
                                     )
