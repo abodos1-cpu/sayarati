@@ -245,6 +245,7 @@ class SayMapController {
     private var cachedDesertNames: List<NamedPlace> = emptyList()
     private var cachedDesertDarkBase: Boolean = false
     private var cachedDesertThemeId: String = "sahara"
+    private var lastDesertStyleIdentity: String = ""
     private val addedPinImages = mutableSetOf<String>()
     private val addedTowerImages = mutableSetOf<String>()
     private val addedHazardImages = mutableSetOf<String>()
@@ -298,6 +299,15 @@ class SayMapController {
         }
     }
 
+    /** Enables/disables direct Google Maps Arabic street tiles (mt1.google.com/vt/lyrs=m&hl=ar) for google_road. */
+    fun setGoogleRoadDirectTiles(enabled: Boolean) {
+        MapStyleEngine.setGoogleRoadDirect(enabled)
+    }
+
+    /** Returns the direct Google Arabic street tiles MapLibre style JSON (100% Saudi city/street coverage, 0ms OpenFreeMap wait). */
+    fun googleRoadDirectStyleJson(nightDim: Boolean = MapStyleEngine.config.value.nightDim): String =
+        MapStyleEngine.googleRoadRasterStyle(nightDim)
+
     fun onStyleLoaded(s: Style) {
         style = s
         currentCarImageKey = null
@@ -306,8 +316,13 @@ class SayMapController {
         addedHazardImages.clear()
         addedSearchImages.clear()
         ensureBaseSourcesAndLayers(s)
-        // Always immediately re-attach built-in Saudi desert gazetteer + imported GPX landmarks on every style/theme switch!
-        restoreDesertNamesOnStyle()
+        // Always immediately re-attach built-in Saudi gazetteer (saudi_gazetteer.tsv.gz) + imported GPX landmarks
+        // on EVERY baseId or themeId change!
+        val cfg = MapStyleEngine.config.value
+        val curIdentity = "${cfg.baseId}/${cfg.themeId}"
+        val styleIdentityChanged = curIdentity != lastDesertStyleIdentity
+        lastDesertStyleIdentity = curIdentity
+        restoreDesertNamesOnStyle(forceRefresh = styleIdentityChanged)
         sync3dBuildingsOverlay(s)
         mapVisualCfg = AppPrefs.mapVisual.value
         applyMapVisualToStyle(s)
@@ -342,17 +357,18 @@ class SayMapController {
         refreshUserProjection()
     }
 
-    /** Re-populates say-names-src from cached or live OsmNamesRepo (built-in Saudi gazetteer + custom GPX pack) immediately after setStyle. */
-    private fun restoreDesertNamesOnStyle() {
+    /** Re-populates say-names-src from cached + live OsmNamesRepo (saudi_gazetteer.tsv.gz + custom GPX pack) on every style/theme switch. */
+    private fun restoreDesertNamesOnStyle(forceRefresh: Boolean = false) {
         desertRestoreJob?.cancel()
         val cfg = MapStyleEngine.config.value
         if (!cfg.has("names")) {
             setGeoJson("say-names-src", emptyFc())
             return
         }
+        // Instant 0ms redraw from cache to avoid any visual blink
         if (cachedDesertNames.isNotEmpty()) {
             updateNames(cachedDesertNames, darkBase = cfg.isDarkBase, themeId = cfg.themeId)
-            return
+            if (!forceRefresh) return
         }
         val cam = _camera.value
         val bounds = visibleBounds()

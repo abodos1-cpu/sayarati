@@ -57,11 +57,13 @@ data class MapConfigState(
     val baseId: String = "google_hybrid",
     val overlays: Set<String> = setOf("trail", "pins", "names", "tracks", "hazards"),
     val customMaps: List<BaseMapDef> = emptyList(),
-    val nightDim: Boolean = false
+    val nightDim: Boolean = false,
+    val googleRoadDirect: Boolean = true
 ) {
     fun has(overlay: String): Boolean = overlay in overlays
     val styleOpts: Set<String> get() = overlays.intersect(setOf("relief", "contours", "borders", "nolabels", "rain"))
-    val styleKey: String get() = "$baseId/$themeId/${if (nightDim) "n" else "d"}/${styleOpts.sorted().joinToString(",")}"
+    val styleKey: String
+        get() = "$baseId/$themeId/${if (nightDim) "n" else "d"}/${if (googleRoadDirect) "gd" else "gv"}/${styleOpts.sorted().joinToString(",")}"
     val offlineOk: Boolean get() = baseId == "theme"
     val offlineUrl: String get() = MapStyleEngine.BASE_URL
     val isDarkBase: Boolean
@@ -75,18 +77,34 @@ data class MapConfigState(
 
 object MapStyleEngine {
     const val BASE_URL = "https://tiles.openfreemap.org/styles/liberty"
+    internal const val GOOGLE_ROAD_PRIMARY_TILE = "https://mt1.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}"
+    private val GOOGLE_ROAD_AR_TILES = listOf(
+        GOOGLE_ROAD_PRIMARY_TILE,
+        "https://mt0.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}",
+        "https://mt2.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}",
+        "https://mt3.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}"
+    )
     private const val GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf"
     private const val LIBERTY_CACHE_FILE = "style_liberty_raw.json"
     private const val LIBERTY_REFRESH_MS = 24L * 3600L * 1000L
+    private const val LIBERTY_FETCH_TIMEOUT_MS = 3_000L
 
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fastHttpClient by lazy {
         HttpShared.client.newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+    private val libertyHttpClient by lazy {
+        HttpShared.client.newBuilder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(LIBERTY_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build()
     }
 
+    @Volatile internal var disableLibertyNetworkForTest: Boolean = false
     @Volatile private var libertyMemoryJson: String? = null
     @Volatile private var libertyRefreshedAt: Long = 0L
     @Volatile private var cachedRadarPath: String? = null
@@ -137,7 +155,7 @@ object MapStyleEngine {
         BaseMapDef("clarity", "ستلايت Esri Maxar Clarity", "أرشيف صور فضائية نقي بدون غيوم للصحراء والمدن", maxzoom = 18),
         BaseMapDef("esri_latest", "ستلايت Esri World Imagery (الأحدث)", "أحدث صور الأقمار الصناعية العالمية عالية التغطية", maxzoom = 19),
         BaseMapDef("bing_aerial", "ستلايت Bing Aerial", "تصوير جوي واضح وبديل ممتاز للمدن والطرق والبر", maxzoom = 19),
-        BaseMapDef("google_road", "خريطة الشوارع العربية (متجهة)", "شوارع وأحياء ومحلات عربية مستقيمة ومبانٍ 3D للقيادة", maxzoom = 20),
+        BaseMapDef("google_road", "خريطة الشوارع العربية (قوقل / متجهة)", "شوارع وأحياء ومخططات مدن عربية بدقة 100% (مربعات قوقل المباشرة أو متجهة 3D)", maxzoom = 20),
         BaseMapDef("google_terrain", "خريطة التضاريس والجبال العربية", "تضاريس وارتفاعات متجهة مع مسميات عربية مستقيمة", maxzoom = 17),
         BaseMapDef("opentopo", "طبوغرافي جبلي (تضاريس وارتفاعات)", "عرض طبوغرافي للوديان والجبال بظل تضاريس متجه بدون نصوص مقلوبة", maxzoom = 17),
         BaseMapDef("carto_voyager", "خريطة Carto النهارية (Voyager)", "تصميم عصري مريح للعين للقيادة النهارية مع مسميات عربية", maxzoom = 19),
@@ -189,7 +207,8 @@ object MapStyleEngine {
                 themeId = normalizeThemeId(AppPrefs.mapTheme),
                 baseId = safeBase,
                 overlays = AppPrefs.mapOverlays,
-                customMaps = custom
+                customMaps = custom,
+                googleRoadDirect = AppPrefs.googleRoadDirectTiles
             )
         }.getOrElse { MapConfigState() }
     }
@@ -198,9 +217,22 @@ object MapStyleEngine {
         _config.value = loadInitial()
     }
 
+    fun setGoogleRoadDirect(enabled: Boolean) {
+        val cur = _config.value
+        AppPrefs.googleRoadDirectTiles = enabled
+        resolvedStyleCache.clear()
+        _config.value = cur.copy(googleRoadDirect = enabled)
+    }
+
     internal fun clearLibertyCacheForTest() {
         libertyMemoryJson = null
         libertyRefreshedAt = 0L
+        resolvedStyleCache.clear()
+    }
+
+    internal fun seedLibertyForTest(json: JSONObject?) {
+        libertyMemoryJson = json?.toString()
+        libertyRefreshedAt = if (json != null) System.currentTimeMillis() else 0L
         resolvedStyleCache.clear()
     }
 
@@ -346,7 +378,7 @@ object MapStyleEngine {
         }
         return withContext(Dispatchers.IO) {
             val result = if (cfg.baseId == "theme") {
-                buildThemeStyle(normalizeThemeId(cfg.themeId), cfg.styleOpts)
+                buildThemeStyle(normalizeThemeId(cfg.themeId), cfg.styleOpts, nightDim = cfg.nightDim)
             } else {
                 val base = buildBaseStyle(normalizeBaseId(cfg.baseId), labels = !cfg.has("nolabels"), nightDim = cfg.nightDim)
                 if ("rain" in cfg.styleOpts && base.trimStart().startsWith("{")) {
@@ -422,6 +454,13 @@ object MapStyleEngine {
     private const val SPRITE_URL = "https://tiles.openfreemap.org/sprites/liberty/sprite"
     private const val MIN_VALID_LIBERTY_LAYERS = 30
 
+    private fun httpGetLibertyTimed(url: String): String? = runCatching {
+        val req = Request.Builder().url(url).header("User-Agent", HttpShared.USER_AGENT).build()
+        libertyHttpClient.newCall(req).execute().use { r ->
+            if (r.isSuccessful) r.body?.string() else null
+        }
+    }.getOrNull()
+
     /**
      * Strictly validates any loaded or cached Liberty vector style JSON:
      * must contain `sources.openmaptiles` AND `layers.length() > 30`.
@@ -434,6 +473,34 @@ object MapStyleEngine {
         val layers = json.optJSONArray("layers") ?: return false
         return layers.length() > MIN_VALID_LIBERTY_LAYERS
     }
+
+    /** Verifies the style actually has visible city/highway road line layers so we never render an empty sandy sheet. */
+    internal fun hasVisibleRoadLayers(json: JSONObject?): Boolean {
+        if (json == null) return false
+        val layers = json.optJSONArray("layers") ?: return false
+        var visibleRoads = 0
+        for (i in 0 until layers.length()) {
+            val l = layers.optJSONObject(i) ?: continue
+            if (l.optString("type") != "line") continue
+            val layout = l.optJSONObject("layout")
+            if (layout?.optString("visibility") == "none") continue
+            val id = l.optString("id").lowercase(Locale.US)
+            val srcLayer = l.optString("source-layer").lowercase(Locale.US)
+            if (hasAny(id, listOf("rail", "aeroway", "ferry", "cablecar", "boundary", "waterway"))) continue
+            val isRoad = srcLayer == "transportation" || hasAny(id, listOf("road_", "highway", "bridge_", "tunnel_"))
+            if (isRoad) visibleRoads++
+        }
+        return visibleRoads >= 3
+    }
+
+    /** Guaranteed 100% Arabic Google Street Map raster tiles (instant load, full Saudi city blocks & streets). */
+    internal fun googleRoadRasterStyle(nightDim: Boolean = false): String = rasterStyle(
+        id = "google_road",
+        tileUrls = GOOGLE_ROAD_AR_TILES,
+        attribution = "Google Maps Arabic Streets",
+        maxzoom = 20,
+        nightDim = nightDim
+    )
 
     /**
      * Complete built-in OpenFreeMap vector style (> 35 layers) linking directly to
@@ -529,7 +596,7 @@ object MapStyleEngine {
                 put("source-layer", "landuse")
                 put("minzoom", 8)
                 put("filter", JSONArray("""["in","class","residential","suburb","neighbourhood"]"""))
-                put("paint", JSONObject().put("fill-color", "#EFECE6"))
+                put("paint", JSONObject().put("fill-color", "#E9E2D2"))
             })
             put(JSONObject().apply {
                 put("id", "landuse_commercial")
@@ -537,8 +604,43 @@ object MapStyleEngine {
                 put("source", "openmaptiles")
                 put("source-layer", "landuse")
                 put("minzoom", 10)
-                put("filter", JSONArray("""["in","class","commercial","retail","industrial","hospital","school"]"""))
-                put("paint", JSONObject().put("fill-color", "#EAE6DE"))
+                put("filter", JSONArray("""["in","class","commercial","retail"]"""))
+                put("paint", JSONObject().put("fill-color", "#EBD6D0"))
+            })
+            put(JSONObject().apply {
+                put("id", "landuse_industrial")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "landuse")
+                put("minzoom", 10)
+                put("filter", JSONArray("""["==","class","industrial"]"""))
+                put("paint", JSONObject().put("fill-color", "#DDD6C7"))
+            })
+            put(JSONObject().apply {
+                put("id", "landuse_hospital")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "landuse")
+                put("minzoom", 11)
+                put("filter", JSONArray("""["==","class","hospital"]"""))
+                put("paint", JSONObject().put("fill-color", "#F2D6D6"))
+            })
+            put(JSONObject().apply {
+                put("id", "landuse_school")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "landuse")
+                put("minzoom", 11)
+                put("filter", JSONArray("""["in","class","school","university","college"]"""))
+                put("paint", JSONObject().put("fill-color", "#E8E3C8"))
+            })
+            put(JSONObject().apply {
+                put("id", "aeroway_area")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "aeroway")
+                put("minzoom", 10)
+                put("paint", JSONObject().put("fill-color", "#DFD9CE"))
             })
             put(JSONObject().apply {
                 put("id", "landcover_sand")
@@ -580,14 +682,14 @@ object MapStyleEngine {
                 put("paint", JSONObject().put("fill-color", "#93C5FD"))
             })
             put(lineLayer("waterway", "waterway", 6.0, null, "#38BDF8", JSONArray("""["interpolate",["linear"],["zoom"],6,0.8,12,1.8,16,3.2]""")))
-            // 3. Buildings (2D footprints + 3D extrusions)
+            // 3. Buildings (2D footprints with crisp outline + 3D extrusions)
             put(JSONObject().apply {
                 put("id", "building")
                 put("type", "fill")
                 put("source", "openmaptiles")
                 put("source-layer", "building")
                 put("minzoom", 13)
-                put("paint", JSONObject().put("fill-color", "#E5E2DC").put("fill-outline-color", "#D2CEC5"))
+                put("paint", JSONObject().put("fill-color", "#CFC3AE").put("fill-outline-color", "#B3A48B"))
             })
             put(JSONObject().apply {
                 put("id", "building_3d")
@@ -606,25 +708,25 @@ object MapStyleEngine {
             put(lineLayer("aeroway_runway", "aeroway", 10.0, """["==","class","runway"]""", "#CBD5E1", 5.0))
             put(lineLayer("boundary_country", "boundary", 2.0, """["==","admin_level",2]""", "#7E22CE", 1.8, 0.85))
             put(lineLayer("boundary_state", "boundary", 4.0, """["==","admin_level",4]""", "#94A3B8", 1.1, 0.7))
-            // 5. Full City & Highway Road Network (Tunnels, Casings, Fills, Bridges)
-            put(lineLayer("tunnel_minor", "transportation", 12.0, """["all",["==","brunnel","tunnel"],["in","class","minor","service","tertiary","secondary"]]""", "#E2E8F0", JSONArray("""["interpolate",["linear"],["zoom"],12,1.2,16,4.0]"""), 0.85))
+            // 5. Full City & Highway Road Network (Tunnels, High-Contrast Casings, Crisp White Fills, Bridges)
+            put(lineLayer("tunnel_minor", "transportation", 11.0, """["all",["==","brunnel","tunnel"],["in","class","minor","service","tertiary","secondary"]]""", "#E2E8F0", JSONArray("""["interpolate",["linear"],["zoom"],11,1.4,16,4.2]"""), 0.85))
             put(lineLayer("tunnel_major", "transportation", 8.0, """["all",["==","brunnel","tunnel"],["in","class","motorway","trunk","primary"]]""", "#FCD34D", JSONArray("""["interpolate",["linear"],["zoom"],8,1.5,14,5.0,18,10.0]"""), 0.85))
             put(lineLayer("road_track", "transportation", 11.0, """["==","class","track"]""", "#B45309", JSONArray("""["interpolate",["linear"],["zoom"],11,0.9,16,2.2]""")))
-            put(lineLayer("road_service_casing", "transportation", 13.0, """["all",["!=","brunnel","tunnel"],["==","class","service"]]""", "#CBD5E1", JSONArray("""["interpolate",["linear"],["zoom"],13,1.8,16,4.5,19,8.0]""")))
-            put(lineLayer("road_service", "transportation", 13.0, """["all",["!=","brunnel","tunnel"],["==","class","service"]]""", "#FFFFFF", JSONArray("""["interpolate",["linear"],["zoom"],13,1.0,16,3.2,19,6.2]""")))
-            put(lineLayer("road_minor_casing", "transportation", 11.0, """["all",["!=","brunnel","tunnel"],["in","class","minor","residential"]]""", "#CBD5E1", JSONArray("""["interpolate",["linear"],["zoom"],11,1.6,14,4.2,17,9.0,19,14.0]""")))
-            put(lineLayer("road_minor", "transportation", 11.0, """["all",["!=","brunnel","tunnel"],["in","class","minor","residential"]]""", "#FFFFFF", JSONArray("""["interpolate",["linear"],["zoom"],11,0.9,14,2.8,17,7.0,19,11.5]""")))
-            put(lineLayer("road_tertiary_casing", "transportation", 10.0, """["all",["!=","brunnel","tunnel"],["==","class","tertiary"]]""", "#CBD5E1", JSONArray("""["interpolate",["linear"],["zoom"],10,1.8,14,5.5,17,11.5]""")))
-            put(lineLayer("road_tertiary", "transportation", 10.0, """["all",["!=","brunnel","tunnel"],["==","class","tertiary"]]""", "#FFFFFF", JSONArray("""["interpolate",["linear"],["zoom"],10,1.0,14,4.0,17,9.5]""")))
-            put(lineLayer("road_secondary_casing", "transportation", 8.5, """["all",["!=","brunnel","tunnel"],["==","class","secondary"]]""", "#CBD5E1", JSONArray("""["interpolate",["linear"],["zoom"],8.5,1.8,13,6.2,17,13.0]""")))
-            put(lineLayer("road_secondary", "transportation", 8.5, """["all",["!=","brunnel","tunnel"],["==","class","secondary"]]""", "#FEF9C3", JSONArray("""["interpolate",["linear"],["zoom"],8.5,1.0,13,4.6,17,10.8]""")))
-            put(lineLayer("road_primary_casing", "transportation", 6.0, """["all",["!=","brunnel","tunnel"],["==","class","primary"]]""", "#D97706", JSONArray("""["interpolate",["linear"],["zoom"],6,1.6,12,6.5,17,14.5]""")))
-            put(lineLayer("road_primary", "transportation", 6.0, """["all",["!=","brunnel","tunnel"],["==","class","primary"]]""", "#FDE68A", JSONArray("""["interpolate",["linear"],["zoom"],6,1.0,12,5.0,17,12.2]""")))
-            put(lineLayer("road_trunk_casing", "transportation", 5.0, """["all",["!=","brunnel","tunnel"],["==","class","trunk"]]""", "#B45309", JSONArray("""["interpolate",["linear"],["zoom"],5,1.8,12,7.2,17,16.0]""")))
-            put(lineLayer("road_trunk", "transportation", 5.0, """["all",["!=","brunnel","tunnel"],["==","class","trunk"]]""", "#F5B041", JSONArray("""["interpolate",["linear"],["zoom"],5,1.1,12,5.6,17,13.5]""")))
-            put(lineLayer("road_motorway_casing", "transportation", 4.0, """["all",["!=","brunnel","tunnel"],["==","class","motorway"]]""", "#9A3412", JSONArray("""["interpolate",["linear"],["zoom"],4,2.0,12,8.0,17,18.0]""")))
-            put(lineLayer("road_motorway", "transportation", 4.0, """["all",["!=","brunnel","tunnel"],["==","class","motorway"]]""", "#F59E0B", JSONArray("""["interpolate",["linear"],["zoom"],4,1.2,12,6.2,17,15.5]""")))
-            put(lineLayer("bridge_minor", "transportation", 12.0, """["all",["==","brunnel","bridge"],["in","class","minor","service","tertiary","secondary"]]""", "#FFFFFF", JSONArray("""["interpolate",["linear"],["zoom"],12,1.5,16,5.0]""")))
+            put(lineLayer("road_service_casing", "transportation", 11.0, """["all",["!=","brunnel","tunnel"],["==","class","service"]]""", "#8C7A62", JSONArray("""["interpolate",["linear"],["zoom"],11,2.2,14,4.2,16,6.0,19,9.5]""")))
+            put(lineLayer("road_service", "transportation", 11.0, """["all",["!=","brunnel","tunnel"],["==","class","service"]]""", "#FFFFFF", JSONArray("""["interpolate",["linear"],["zoom"],11,1.1,14,2.6,16,4.2,19,7.0]""")))
+            put(lineLayer("road_minor_casing", "transportation", 11.0, """["all",["!=","brunnel","tunnel"],["in","class","minor","residential"]]""", "#8C7A62", JSONArray("""["interpolate",["linear"],["zoom"],11,2.6,14,5.4,17,10.8,19,16.0]""")))
+            put(lineLayer("road_minor", "transportation", 11.0, """["all",["!=","brunnel","tunnel"],["in","class","minor","residential"]]""", "#FFFFFF", JSONArray("""["interpolate",["linear"],["zoom"],11,1.3,14,3.4,17,8.0,19,12.5]""")))
+            put(lineLayer("road_tertiary_casing", "transportation", 8.5, """["all",["!=","brunnel","tunnel"],["==","class","tertiary"]]""", "#8C7A62", JSONArray("""["interpolate",["linear"],["zoom"],8.5,2.2,14,6.4,17,12.8]""")))
+            put(lineLayer("road_tertiary", "transportation", 8.5, """["all",["!=","brunnel","tunnel"],["==","class","tertiary"]]""", "#FFFFFF", JSONArray("""["interpolate",["linear"],["zoom"],8.5,1.1,14,4.4,17,10.0]""")))
+            put(lineLayer("road_secondary_casing", "transportation", 8.5, """["all",["!=","brunnel","tunnel"],["==","class","secondary"]]""", "#8C7A62", JSONArray("""["interpolate",["linear"],["zoom"],8.5,2.4,13,7.0,17,14.2]""")))
+            put(lineLayer("road_secondary", "transportation", 8.5, """["all",["!=","brunnel","tunnel"],["==","class","secondary"]]""", "#FFFFFF", JSONArray("""["interpolate",["linear"],["zoom"],8.5,1.2,13,5.0,17,11.2]""")))
+            put(lineLayer("road_primary_casing", "transportation", 6.0, """["all",["!=","brunnel","tunnel"],["==","class","primary"]]""", "#8C7A62", JSONArray("""["interpolate",["linear"],["zoom"],6,2.0,12,7.2,17,15.5]""")))
+            put(lineLayer("road_primary", "transportation", 6.0, """["all",["!=","brunnel","tunnel"],["==","class","primary"]]""", "#FDE68A", JSONArray("""["interpolate",["linear"],["zoom"],6,1.1,12,5.2,17,12.5]""")))
+            put(lineLayer("road_trunk_casing", "transportation", 5.0, """["all",["!=","brunnel","tunnel"],["==","class","trunk"]]""", "#8C7A62", JSONArray("""["interpolate",["linear"],["zoom"],5,2.2,12,8.0,17,17.0]""")))
+            put(lineLayer("road_trunk", "transportation", 5.0, """["all",["!=","brunnel","tunnel"],["==","class","trunk"]]""", "#F5B041", JSONArray("""["interpolate",["linear"],["zoom"],5,1.2,12,5.8,17,13.8]""")))
+            put(lineLayer("road_motorway_casing", "transportation", 4.0, """["all",["!=","brunnel","tunnel"],["==","class","motorway"]]""", "#7C2D12", JSONArray("""["interpolate",["linear"],["zoom"],4,2.4,12,8.8,17,19.0]""")))
+            put(lineLayer("road_motorway", "transportation", 4.0, """["all",["!=","brunnel","tunnel"],["==","class","motorway"]]""", "#F59E0B", JSONArray("""["interpolate",["linear"],["zoom"],4,1.3,12,6.4,17,15.8]""")))
+            put(lineLayer("bridge_minor", "transportation", 11.0, """["all",["==","brunnel","bridge"],["in","class","minor","service","tertiary","secondary"]]""", "#FFFFFF", JSONArray("""["interpolate",["linear"],["zoom"],11,1.6,16,5.2]""")))
             put(lineLayer("bridge_major", "transportation", 7.0, """["all",["==","brunnel","bridge"],["in","class","motorway","trunk","primary"]]""", "#F59E0B", JSONArray("""["interpolate",["linear"],["zoom"],7,1.8,14,6.5,18,14.0]""")))
             // 6. Road Names (Major + Minor Streets)
             put(symbolLayer("highway-name-minor", "transportation_name", 12.5, """["in","class","minor","residential","service","tertiary","secondary"]""", JSONArray("""["interpolate",["linear"],["zoom"],12.5,10.2,15,12.2,18,14.2]"""), linePlacement = true))
@@ -656,24 +758,23 @@ object MapStyleEngine {
     }
 
     /**
-     * Cache-first loader for OpenFreeMap Liberty base vector style with Strict JSON Validation + Retry + Mirror + Fallback:
-     * 1. Validates in-memory copy (`sources.openmaptiles` + `layers.length() > 30`)
-     * 2. Validates disk cache; if corrupted/minimal, automatically deletes cache and re-fetches!
-     * 3. Retries network (Liberty -> Bright mirror) with backoff, and falls back to complete 40-layer vector style JSON
-     *    so city layouts & Arabic labels NEVER vanish.
+     * Cache-first loader for OpenFreeMap Liberty base vector style with Strict JSON Validation,
+     * Visible-Road Check, and a hard 3-second network timeout.
+     * Returns `null` when OpenFreeMap cannot be loaded within 3s or lacks visible roads, allowing
+     * vector themes and street maps to fall back immediately to guaranteed Arabic Google Street tiles
+     * instead of showing a blank sandy background!
      */
-    private fun loadLibertyRaw(allowBackgroundRefresh: Boolean = true): JSONObject {
+    internal fun loadLibertyRawOrNull(allowBackgroundRefresh: Boolean = true): JSONObject? {
         val now = System.currentTimeMillis()
         val mem = libertyMemoryJson
         if (!mem.isNullOrBlank()) {
             val parsedMem = runCatching { JSONObject(mem) }.getOrNull()
-            if (isValidLibertyStyle(parsedMem)) {
+            if (isValidLibertyStyle(parsedMem) && hasVisibleRoadLayers(parsedMem)) {
                 if (allowBackgroundRefresh && now - libertyRefreshedAt > LIBERTY_REFRESH_MS) {
                     refreshLibertyInBackground()
                 }
-                return parsedMem!!
+                return parsedMem
             } else {
-                // Evict invalid in-memory snapshot immediately
                 libertyMemoryJson = null
             }
         }
@@ -681,41 +782,50 @@ object MapStyleEngine {
         if (cache.exists()) {
             val cachedText = runCatching { cache.readText() }.getOrNull()
             val parsedCache = if (!cachedText.isNullOrBlank()) runCatching { JSONObject(cachedText) }.getOrNull() else null
-            if (isValidLibertyStyle(parsedCache)) {
+            if (isValidLibertyStyle(parsedCache) && hasVisibleRoadLayers(parsedCache)) {
                 libertyMemoryJson = cachedText
                 val ageMs = now - cache.lastModified()
                 if (allowBackgroundRefresh && ageMs > LIBERTY_REFRESH_MS) {
                     refreshLibertyInBackground()
                 }
-                return parsedCache!!
+                return parsedCache
             } else {
-                // Corrupted or incomplete cached style -> delete immediately & re-fetch fresh!
                 libertyMemoryJson = null
                 resolvedStyleCache.clear()
                 runCatching { cache.delete() }
             }
         }
-        val fresh = httpGetStringWithRetry(listOf(BASE_URL, BRIGHT_FALLBACK_URL), maxAttempts = 3)
-        if (!fresh.isNullOrBlank()) {
-            val parsed = runCatching { JSONObject(fresh) }.getOrNull()
-            if (isValidLibertyStyle(parsed)) {
-                libertyMemoryJson = fresh
-                libertyRefreshedAt = now
-                runCatching { cache.writeText(fresh) }
-                return parsed!!
+        if (disableLibertyNetworkForTest) return null
+        val t0 = System.currentTimeMillis()
+        for (url in listOf(BASE_URL, BRIGHT_FALLBACK_URL)) {
+            if (System.currentTimeMillis() - t0 >= LIBERTY_FETCH_TIMEOUT_MS) break
+            val fresh = httpGetLibertyTimed(url)
+            if (!fresh.isNullOrBlank() && fresh.trimStart().startsWith("{")) {
+                val parsed = runCatching { JSONObject(fresh) }.getOrNull()
+                if (isValidLibertyStyle(parsed) && hasVisibleRoadLayers(parsed)) {
+                    libertyMemoryJson = fresh
+                    libertyRefreshedAt = System.currentTimeMillis()
+                    runCatching { cache.writeText(fresh) }
+                    return parsed
+                }
             }
         }
-        // Never persist fallback into disk cache so the next map refresh retries full Liberty when internet improves
-        return buildFallbackVectorStyle()
+        if (allowBackgroundRefresh) refreshLibertyInBackground()
+        return null
     }
 
+    /** Used by satellite label overlays where raster imagery is already guaranteed and vector labels are additive. */
+    private fun loadLibertyRaw(allowBackgroundRefresh: Boolean = true): JSONObject =
+        loadLibertyRawOrNull(allowBackgroundRefresh) ?: buildFallbackVectorStyle()
+
     private fun refreshLibertyInBackground() {
+        if (disableLibertyNetworkForTest) return
         libertyRefreshedAt = System.currentTimeMillis()
         bgScope.launch {
             val fresh = httpGetStringWithRetry(listOf(BASE_URL, BRIGHT_FALLBACK_URL), maxAttempts = 2)
             if (!fresh.isNullOrBlank()) {
                 val parsed = runCatching { JSONObject(fresh) }.getOrNull()
-                if (isValidLibertyStyle(parsed)) {
+                if (isValidLibertyStyle(parsed) && hasVisibleRoadLayers(parsed)) {
                     libertyMemoryJson = fresh
                     resolvedStyleCache.clear()
                     runCatching { FileStore.file(LIBERTY_CACHE_FILE).writeText(fresh) }
@@ -724,12 +834,15 @@ object MapStyleEngine {
         }
     }
 
-    internal fun buildThemeStyle(themeId: String, opts: Set<String>): String {
+    internal fun buildThemeStyle(themeId: String, opts: Set<String>, nightDim: Boolean = false): String {
         val t = themes.firstOrNull { it.id == themeId } ?: themes.first()
         val tag = opts.sorted().joinToString("-")
         val cache = FileStore.file("style_${t.id}${if (tag.isEmpty()) "" else "_$tag"}.json")
 
-        val raw = loadLibertyRaw()
+        val raw = loadLibertyRawOrNull()
+        if (raw == null || !hasVisibleRoadLayers(raw)) {
+            return googleRoadRasterStyle(nightDim = nightDim || t.id == "night")
+        }
         val isRahhalOrSahara = t.id == "sahara" || t.id == "rahal"
         val isDesertFlagship = isRahhalOrSahara || t.id == "kashta"
         val styled = applyPalette(
@@ -740,6 +853,9 @@ object MapStyleEngine {
             peaks = t.peaks,
             dashedDesertTracks = isRahhalOrSahara
         )
+        if (!hasVisibleRoadLayers(styled)) {
+            return googleRoadRasterStyle(nightDim = nightDim || t.id == "night")
+        }
         if (t.relief || "relief" in opts || isRahhalOrSahara) {
             addRelief(styled, accentColor = if (isRahhalOrSahara) "#B89B72" else "#8A7A5A")
         }
@@ -802,8 +918,15 @@ object MapStyleEngine {
         }
         val mz = l.optDouble("minzoom", Double.NaN)
         if (!mz.isNaN() && mz > cap) l.put("minzoom", cap)
+        val isCasing = hasAny(id, listOf("casing"))
+        val isTunnel = hasAny(id, listOf("tunnel"))
         if (paint.has("line-width")) {
-            paint.put("line-width", scaleWidth(paint.opt("line-width"), 1.25))
+            paint.put("line-width", scaleWidth(paint.opt("line-width"), if (isCasing) 1.38 else 1.25))
+        } else if (isCasing) {
+            paint.put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],11,2.6,14,5.6,17,11.0,19,16.0]"""))
+        }
+        if (!isTunnel) {
+            paint.put("line-opacity", if (isCasing) 0.95 else 1.0)
         }
     }
 
@@ -871,24 +994,19 @@ object MapStyleEngine {
             put("id", "say-hillshade")
             put("type", "hillshade")
             put("source", "say-dem")
-            // Cap street-level zoom so Mali/Adreno car head-unit GPUs never produce pink/cyan DEM artifacts at zoom 16-19
-            put("maxzoom", 14.5)
+            // Strictly cap at zoom 12.5 so NO sandy terrain blanket ever appears when zooming into cities!
+            put("maxzoom", 12.5)
             put("paint", JSONObject().apply {
-                // Subtle terrain relief that never washes out city grids, buildings, or road lines
-                put("hillshade-exaggeration", 0.26)
+                put("hillshade-exaggeration", 0.22)
                 put("hillshade-shadow-color", "#6B5B45")
                 put("hillshade-highlight-color", "#FFFFFF")
                 put("hillshade-accent-color", accentColor)
             })
         }
-        // Strictly below water, buildings (fill & fill-extrusion), roads (line), and labels (symbol)
+        // Insert immediately after `background` and strictly BELOW ALL fill, line, fill-extrusion & symbol layers
+        // so terrain relief appears in mountains/desert and disappears cleanly beneath city neighborhoods!
         insertLayerBeforeLayer(style, layers, hillshade) { l ->
-            val type = l.optString("type")
-            val id = l.optString("id").lowercase(Locale.US)
-            type == "line" ||
-                type == "symbol" ||
-                type == "fill-extrusion" ||
-                (type == "fill" && (id.contains("water") || id.contains("building") || id.contains("road") || id.contains("aeroway")))
+            l.optString("type") != "background"
         }
     }
 
@@ -957,7 +1075,8 @@ object MapStyleEngine {
             for (i in 0 until curLayers.length()) {
                 val l = curLayers.getJSONObject(i)
                 if (l.optString("id") == "say-hillshade") {
-                    l.optJSONObject("paint")?.put("hillshade-exaggeration", (0.26 + opacity * 0.16).coerceAtMost(0.38))
+                    l.put("maxzoom", 12.5)
+                    l.optJSONObject("paint")?.put("hillshade-exaggeration", 0.22)
                     l.optJSONObject("paint")?.put("hillshade-accent-color", lineColor)
                 }
             }
@@ -1129,7 +1248,13 @@ object MapStyleEngine {
                     "fill" -> when {
                         hasAny(id, listOf("water")) -> paint.put("fill-color", p.water)
                         hasAny(id, listOf("building")) -> {
-                            paint.put("fill-color", p.building)
+                            if (isDarkPalette) {
+                                paint.put("fill-color", p.building)
+                                paint.put("fill-outline-color", "#334155")
+                            } else {
+                                paint.put("fill-color", "#CFC3AE")
+                                paint.put("fill-outline-color", "#B3A48B")
+                            }
                             if (buildingSource == null && l.has("source") && l.has("source-layer")) {
                                 buildingSource = l.optString("source")
                                 buildingSourceLayer = l.optString("source-layer")
@@ -1139,9 +1264,31 @@ object MapStyleEngine {
                         hasAny(id, listOf("park", "grass", "scrub", "farm", "garden", "pitch", "wetland")) ->
                             paint.put("fill-color", p.grass)
                         hasAny(id, listOf("sand", "desert", "beach")) -> paint.put("fill-color", p.sand)
-                        // Normalize Liberty pink/magenta hospital, retail, commercial & landuse fills to subtle palette tones
-                        hasAny(id, listOf("hospital", "school", "university", "college", "commercial", "retail", "industrial", "residential", "cemetery", "stadium", "landuse", "landcover", "aeroway")) ->
-                            paint.put("fill-color", if (isDarkPalette) "#162030" else p.land)
+                        // High-contrast city zoning colors (NEVER painted with p.land so neighborhoods & blocks always stand out!)
+                        hasAny(id, listOf("residential", "suburb", "neighbourhood")) ->
+                            paint.put("fill-color", if (isDarkPalette) "#182334" else "#E9E2D2")
+                        hasAny(id, listOf("commercial", "retail")) ->
+                            paint.put("fill-color", if (isDarkPalette) "#261F2D" else "#EBD6D0")
+                        hasAny(id, listOf("industrial")) ->
+                            paint.put("fill-color", if (isDarkPalette) "#1F2530" else "#DDD6C7")
+                        hasAny(id, listOf("hospital")) ->
+                            paint.put("fill-color", if (isDarkPalette) "#2D1D24" else "#F2D6D6")
+                        hasAny(id, listOf("school", "university", "college")) ->
+                            paint.put("fill-color", if (isDarkPalette) "#242923" else "#E8E3C8")
+                        hasAny(id, listOf("aeroway")) ->
+                            paint.put("fill-color", if (isDarkPalette) "#222938" else "#DFD9CE")
+                        hasAny(id, listOf("landuse", "cemetery", "stadium")) -> {
+                            if (isDarkPalette) {
+                                paint.put("fill-color", "#182334")
+                            } else {
+                                paint.put(
+                                    "fill-color",
+                                    JSONArray(
+                                        """["match",["get","class"],"residential","#E9E2D2","suburb","#E9E2D2","neighbourhood","#E9E2D2","commercial","#EBD6D0","retail","#EBD6D0","industrial","#DDD6C7","hospital","#F2D6D6","school","#E8E3C8","university","#E8E3C8","college","#E8E3C8","#E9E2D2"]"""
+                                    )
+                                )
+                            }
+                        }
                     }
                     "line" -> {
                         tuneRoad(l, paint, id)
@@ -1159,7 +1306,9 @@ object MapStyleEngine {
                                 }
                             }
                             hasAny(id, listOf("rail", "aeroway", "boundary", "ferry", "cablecar")) -> Unit
-                            hasAny(id, listOf("casing")) -> paint.put("line-color", p.casing)
+                            hasAny(id, listOf("casing")) -> {
+                                paint.put("line-color", if (isDarkPalette) p.casing else "#8C7A62")
+                            }
                             hasAny(id, listOf("track")) -> {
                                 if (dashedDesertTracks) {
                                     paint.put("line-color", "#4A3B2C")
@@ -1170,8 +1319,8 @@ object MapStyleEngine {
                                 }
                             }
                             hasAny(id, listOf("motorway", "trunk", "primary")) -> paint.put("line-color", p.roadMajor)
-                            hasAny(id, listOf("road", "highway", "secondary", "tertiary", "minor", "service", "path", "bridge", "tunnel")) ->
-                                paint.put("line-color", p.road)
+                            hasAny(id, listOf("road", "highway", "secondary", "tertiary", "minor", "residential", "service", "path", "bridge", "tunnel")) ->
+                                paint.put("line-color", if (isDarkPalette) p.road else "#FFFFFF")
                         }
                     }
                     "symbol" -> {
@@ -1389,9 +1538,12 @@ object MapStyleEngine {
         }.getOrDefault(styleJson)
     }
 
-    /** Crisp Google-Maps-inspired Arabic Vector Street Style: real 3D buildings, 100% upright Arabic street & shop names at any heading. */
-    private fun buildCrispArabicStreetStyle(nightDim: Boolean): String {
-        val raw = loadLibertyRaw()
+    /** Crisp Google-Maps-inspired Arabic Vector Street Style: falls back immediately to Google Arabic Road tiles if OpenFreeMap fails/times out (>3s). */
+    internal fun buildCrispArabicStreetStyle(nightDim: Boolean): String {
+        val raw = loadLibertyRawOrNull()
+        if (raw == null || !hasVisibleRoadLayers(raw)) {
+            return googleRoadRasterStyle(nightDim)
+        }
         val palette = if (nightDim) {
             Palette(
                 land = "#131C2B",
@@ -1413,15 +1565,17 @@ object MapStyleEngine {
                 wood = "#B7DFB9",
                 grass = "#CBE8C8",
                 sand = "#EFE6D5",
-                building = "#E5E2DC",
+                building = "#CFC3AE",
                 road = "#FFFFFF",
                 roadMajor = "#F5B041",
-                casing = "#CBD5E1",
+                casing = "#8C7A62",
                 label = "#0F172A",
                 halo = "#FFFFFF"
             )
         }
-        return applyPalette(raw, palette, borders = false, wadi = "#38BDF8", peaks = true).toString()
+        val styled = applyPalette(raw, palette, borders = false, wadi = "#38BDF8", peaks = true)
+        if (!hasVisibleRoadLayers(styled)) return googleRoadRasterStyle(nightDim)
+        return styled.toString()
     }
 
     private fun sentinelLayer(): String {
@@ -1452,15 +1606,20 @@ object MapStyleEngine {
             } else custom.url
         }
 
-        // Pure vector base maps (100% upright Arabic labels + 3D buildings + DEM relief + instant Smart Tap; zero baked raster text)
+        // Google Road: uses direct 100% Google Arabic street tiles (mt1.google.com/vt/lyrs=m&hl=ar) when enabled,
+        // or OpenFreeMap 3D Arabic Vector street style with automatic 3s fallback to Google Arabic tiles!
         if (id == "google_road") {
-            return buildCrispArabicStreetStyle(nightDim)
+            return if (_config.value.googleRoadDirect) {
+                googleRoadRasterStyle(nightDim)
+            } else {
+                buildCrispArabicStreetStyle(nightDim)
+            }
         }
         if (id == "google_terrain") {
-            return buildThemeStyle("topo", setOf("relief", "contours"))
+            return buildThemeStyle("topo", setOf("relief", "contours"), nightDim = nightDim)
         }
         if (id == "opentopo") {
-            return buildThemeStyle("topo", setOf("relief", "contours", "borders"))
+            return buildThemeStyle("topo", setOf("relief", "contours", "borders"), nightDim = nightDim)
         }
 
         val googleSatTiles = listOf(

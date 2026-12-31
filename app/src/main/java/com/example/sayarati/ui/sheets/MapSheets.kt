@@ -600,32 +600,69 @@ fun LayersSheetContent(
                     border = BorderStroke(1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.08f)),
                     modifier = Modifier.testTag("base_map_item_${bm.id}")
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                bm.name,
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                bm.hint,
-                                color = SayTextSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                        if (bm.isCustom) {
-                            IconButton(onClick = { MapStyleEngine.removeCustomMap(bm.id) }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = Color(0xFFF87171))
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    bm.name,
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    bm.hint,
+                                    color = SayTextSecondary,
+                                    fontSize = 12.sp
+                                )
                             }
-                        } else if (selected) {
-                            Text("✓", color = SayAccent, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                            if (bm.isCustom) {
+                                IconButton(onClick = { MapStyleEngine.removeCustomMap(bm.id) }) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = Color(0xFFF87171))
+                                }
+                            } else if (selected) {
+                                Text("✓", color = SayAccent, fontSize = 18.sp, fontWeight = FontWeight.Black)
+                            }
+                        }
+                        if (bm.id == "google_road" && selected) {
+                            HorizontalDivider(
+                                color = Color.White.copy(alpha = 0.12f),
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable { MapStyleEngine.setGoogleRoadDirect(!cfg.googleRoadDirect) }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .testTag("google_road_direct_toggle"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "مربعات قوقل المباشرة (دقة 100%)",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "مخططات وأحياء وشوارع السعودية مباشرة بدون انتظار • أوقفها لوضع المباني 3D المتجه",
+                                        color = SayTextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = cfg.googleRoadDirect,
+                                    onCheckedChange = { MapStyleEngine.setGoogleRoadDirect(it) },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SayAccent)
+                                )
+                            }
                         }
                     }
                 }

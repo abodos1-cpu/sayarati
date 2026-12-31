@@ -40,6 +40,8 @@ class MapSearchAndDesertPackRobolectricTest {
         AppPrefs.init(context)
         Keys.init(context)
         OsmNamesRepo.clearCustomPack()
+        MapStyleEngine.disableLibertyNetworkForTest = false
+        MapStyleEngine.seedLibertyForTest(MapStyleEngine.buildFallbackVectorStyle())
     }
 
     @Test
@@ -722,35 +724,129 @@ class MapSearchAndDesertPackRobolectricTest {
     }
 
     @Test
-    fun `hillshade relief layer is drawn strictly beneath water buildings roads and labels with light opacity`() {
+    fun `hillshade relief layer is placed right after background below ALL fill line extrusion and symbol layers with 0_22 exaggeration and maxzoom 12_5`() {
+        MapStyleEngine.seedLibertyForTest(MapStyleEngine.buildFallbackVectorStyle())
         for (themeId in listOf("rahal", "sahara", "kashta", "topo")) {
             val style = JSONObject(MapStyleEngine.buildThemeStyle(themeId, setOf("relief", "contours")))
             val layers = style.getJSONArray("layers")
+            var backgroundIdx = -1
             var hillshadeIdx = -1
-            var firstBuildingOrRoadOrLabelIdx = Int.MAX_VALUE
+            var firstNonBackgroundIdx = Int.MAX_VALUE
             for (i in 0 until layers.length()) {
                 val l = layers.getJSONObject(i)
                 val id = l.optString("id").lowercase()
                 val type = l.optString("type")
-                if (id == "say-hillshade") {
+                if (type == "background") {
+                    backgroundIdx = i
+                } else if (id == "say-hillshade") {
                     hillshadeIdx = i
+                    assertEquals(12.5, l.optDouble("maxzoom", 99.0), 0.01)
                     val exag = l.getJSONObject("paint").optDouble("hillshade-exaggeration", 1.0)
-                    assertTrue("$themeId hillshade exaggeration must be light (<= 0.40), got $exag", exag <= 0.40)
-                } else if (
-                    type == "line" ||
-                    type == "symbol" ||
-                    type == "fill-extrusion" ||
-                    (type == "fill" && (id.contains("building") || id.contains("water")))
-                ) {
-                    if (i < firstBuildingOrRoadOrLabelIdx) firstBuildingOrRoadOrLabelIdx = i
+                    assertEquals("$themeId hillshade exaggeration must be 0.22", 0.22, exag, 0.001)
+                } else {
+                    if (i < firstNonBackgroundIdx) firstNonBackgroundIdx = i
                 }
             }
-            assertTrue("$themeId must include say-hillshade", hillshadeIdx >= 0)
+            assertEquals("$themeId background must be layer 0", 0, backgroundIdx)
+            assertEquals("$themeId say-hillshade must be immediately after background (index 1)", 1, hillshadeIdx)
             assertTrue(
-                "$themeId say-hillshade ($hillshadeIdx) must render BELOW water/buildings/roads/labels ($firstBuildingOrRoadOrLabelIdx)",
-                hillshadeIdx < firstBuildingOrRoadOrLabelIdx
+                "$themeId say-hillshade ($hillshadeIdx) must render STRICTLY BELOW all fill/line/extrusion/symbol layers ($firstNonBackgroundIdx)",
+                hillshadeIdx < firstNonBackgroundIdx
             )
         }
+    }
+
+    @Test
+    fun `applyPalette gives Riyadh city zones buildings and roads high contrast across zooms 12 14 and 16 with upright connected Arabic labels`() {
+        MapStyleEngine.seedLibertyForTest(MapStyleEngine.buildFallbackVectorStyle())
+        val style = JSONObject(MapStyleEngine.buildThemeStyle("rahal", setOf("relief", "contours")))
+        val layers = style.getJSONArray("layers")
+        val byId = mutableMapOf<String, JSONObject>()
+        for (i in 0 until layers.length()) {
+            val l = layers.getJSONObject(i)
+            byId[l.getString("id")] = l
+        }
+
+        // 1. Exact daytime landuse zone colors (NONE equal to p.land #F6F2E4)
+        assertEquals("#E9E2D2", byId["landuse_residential"]!!.getJSONObject("paint").getString("fill-color"))
+        assertEquals("#EBD6D0", byId["landuse_commercial"]!!.getJSONObject("paint").getString("fill-color"))
+        assertEquals("#DDD6C7", byId["landuse_industrial"]!!.getJSONObject("paint").getString("fill-color"))
+        assertEquals("#F2D6D6", byId["landuse_hospital"]!!.getJSONObject("paint").getString("fill-color"))
+        assertEquals("#E8E3C8", byId["landuse_school"]!!.getJSONObject("paint").getString("fill-color"))
+        assertEquals("#DFD9CE", byId["aeroway_area"]!!.getJSONObject("paint").getString("fill-color"))
+
+        // 2. Buildings have crisp contrast #CFC3AE + outline #B3A48B (visible at Riyadh zoom 14 & 16)
+        val bldg = byId["building"]!!
+        assertEquals("#CFC3AE", bldg.getJSONObject("paint").getString("fill-color"))
+        assertEquals("#B3A48B", bldg.getJSONObject("paint").getString("fill-outline-color"))
+        assertTrue("Buildings must be visible by zoom 14", bldg.optDouble("minzoom", 99.0) <= 14.0)
+
+        // 3. City streets are pure white #FFFFFF with dark #8C7A62 casing visible from zoom 11+ (Riyadh z12, z14, z16)
+        for (roadId in listOf("road_minor", "road_secondary", "road_tertiary", "road_service")) {
+            val fillLayer = byId[roadId]!!
+            val casingLayer = byId["${roadId}_casing"]!!
+            assertEquals("$roadId fill must be #FFFFFF", "#FFFFFF", fillLayer.getJSONObject("paint").getString("line-color"))
+            assertEquals("${roadId}_casing must be #8C7A62", "#8C7A62", casingLayer.getJSONObject("paint").getString("line-color"))
+            assertTrue("$roadId must be visible at zoom 12", fillLayer.optDouble("minzoom", 99.0) <= 12.0)
+            assertTrue("${roadId}_casing must be visible at zoom 12", casingLayer.optDouble("minzoom", 99.0) <= 12.0)
+        }
+
+        // 4. Connected upright Arabic labels on neighborhoods, cities, and streets
+        for (symId in listOf("place_city", "place_suburb", "place_neighbourhood", "highway-name-major", "highway-name-minor")) {
+            val sym = byId[symId]!!
+            val layout = sym.getJSONObject("layout")
+            assertTrue("$symId must keep Arabic upright", layout.getBoolean("text-keep-upright"))
+            assertEquals("$symId must keep Arabic letters connected (0 spacing)", 0.0, layout.getDouble("text-letter-spacing"), 0.001)
+            assertTrue("$symId must prefer name:ar", layout.get("text-field").toString().contains("name:ar"))
+        }
+
+        // 5. Hillshade disappears cleanly at Riyadh zooms 14 and 16 (maxzoom = 12.5)
+        val hillshade = byId["say-hillshade"]!!
+        assertTrue("Hillshade maxzoom must be <= 12.5", hillshade.getDouble("maxzoom") <= 12.5)
+    }
+
+    @Test
+    fun `when OpenFreeMap fails or times out theme and street builders return guaranteed Google Arabic street tiles immediately`() {
+        MapStyleEngine.clearLibertyCacheForTest()
+        val diskCache = FileStore.file("style_liberty_raw.json")
+        if (diskCache.exists()) diskCache.delete()
+        MapStyleEngine.disableLibertyNetworkForTest = true
+
+        try {
+            val themeFallback = JSONObject(MapStyleEngine.buildThemeStyle("rahal", setOf("relief")))
+            val themeTiles = themeFallback.getJSONObject("sources")
+                .getJSONObject("google_road")
+                .getJSONArray("tiles")
+            assertEquals(MapStyleEngine.GOOGLE_ROAD_PRIMARY_TILE, themeTiles.getString(0))
+            assertTrue("Fallback must retain glyphs URL for Arabic desert overlays", themeFallback.optString("glyphs").startsWith("https://"))
+
+            val streetFallback = JSONObject(MapStyleEngine.buildCrispArabicStreetStyle(nightDim = false))
+            val streetTiles = streetFallback.getJSONObject("sources")
+                .getJSONObject("google_road")
+                .getJSONArray("tiles")
+            assertEquals("https://mt1.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}", streetTiles.getString(0))
+        } finally {
+            MapStyleEngine.disableLibertyNetworkForTest = false
+            MapStyleEngine.seedLibertyForTest(MapStyleEngine.buildFallbackVectorStyle())
+        }
+    }
+
+    @Test
+    fun `google_road supports direct 100-percent Google Arabic street tiles and optional vector 3D toggle`() {
+        MapStyleEngine.setGoogleRoadDirect(true)
+        val directJson = JSONObject(MapStyleEngine.buildBaseStyle("google_road", labels = true, nightDim = false))
+        val tiles = directJson.getJSONObject("sources").getJSONObject("google_road").getJSONArray("tiles")
+        assertEquals("https://mt1.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}", tiles.getString(0))
+
+        // Switching to vector mode renders high-contrast vector streets with buildings when Liberty is ready
+        MapStyleEngine.seedLibertyForTest(MapStyleEngine.buildFallbackVectorStyle())
+        MapStyleEngine.setGoogleRoadDirect(false)
+        val vectorJson = JSONObject(MapStyleEngine.buildBaseStyle("google_road", labels = true, nightDim = false))
+        assertTrue("Vector google_road must use openmaptiles", vectorJson.getJSONObject("sources").has("openmaptiles"))
+        assertTrue("Vector google_road must have visible road layers", MapStyleEngine.hasVisibleRoadLayers(vectorJson))
+
+        // Restore default direct tiles mode
+        MapStyleEngine.setGoogleRoadDirect(true)
     }
 }
 

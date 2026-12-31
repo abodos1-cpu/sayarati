@@ -661,6 +661,10 @@ object AppPrefs {
         get() = safeGetString("map_base", null) ?: "google_hybrid"
         set(value) = editPrefs { putString("map_base", value) }
 
+    var googleRoadDirectTiles: Boolean
+        get() = safeGetBoolean("google_road_direct_tiles", true)
+        set(value) = editPrefs { putBoolean("google_road_direct_tiles", value) }
+
     var mapOverlays: Set<String>
         get() {
             val saved = safePrefs()?.getStringSet("map_overlays_v2", null)
