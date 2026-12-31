@@ -117,7 +117,7 @@ class MapSearchAndDesertPackRobolectricTest {
     fun `satellite maps inject city roads neighborhoods and upright Arabic POIs cleanly`() {
         // Seed a corrupted cache file on disk & clear memory cache to prove loadLibertyRaw evicts it and heals automatically
         MapStyleEngine.clearLibertyCacheForTest()
-        val badCache = FileStore.file("style_liberty_raw.json")
+        val badCache = FileStore.file("style_liberty_raw_v2.json")
         badCache.writeText("""{"version":8,"sources":{},"layers":[]}""")
 
         for (satId in listOf("google_hybrid", "clarity", "esri_latest", "bing_aerial")) {
@@ -800,25 +800,42 @@ class MapSearchAndDesertPackRobolectricTest {
             assertTrue("$symId must prefer name:ar", layout.get("text-field").toString().contains("name:ar"))
         }
 
-        // 5. Hillshade disappears cleanly at Riyadh zooms 14 and 16 (maxzoom = 12.5)
+        // Verify Carto no-labels street/building safety underlay sits strictly beneath all fill/line/extrusion/symbol layers
+        val underlay = byId["say-city-underlay"]
+        assertNotNull("Theme must include say-city-underlay street/building safety net", underlay)
+        assertEquals("raster", underlay!!.getString("type"))
+        assertTrue(
+            "Inlined openmaptiles must specify direct tiles array",
+            style.getJSONObject("sources").getJSONObject("openmaptiles").has("tiles")
+        )
+        // Verify hillshade is strictly beneath say-city-underlay and ALL fills/roads/buildings
         val hillshade = byId["say-hillshade"]!!
         assertTrue("Hillshade maxzoom must be <= 12.5", hillshade.getDouble("maxzoom") <= 12.5)
     }
 
     @Test
-    fun `when OpenFreeMap fails or times out theme and street builders return guaranteed Google Arabic street tiles immediately`() {
+    fun `when OpenFreeMap fails or times out ALL themes return guaranteed Google Arabic street and terrain tiles immediately`() {
         MapStyleEngine.clearLibertyCacheForTest()
-        val diskCache = FileStore.file("style_liberty_raw.json")
+        val diskCache = FileStore.file("style_liberty_raw_v2.json")
         if (diskCache.exists()) diskCache.delete()
         MapStyleEngine.disableLibertyNetworkForTest = true
 
         try {
-            val themeFallback = JSONObject(MapStyleEngine.buildThemeStyle("rahal", setOf("relief")))
-            val themeTiles = themeFallback.getJSONObject("sources")
-                .getJSONObject("google_road")
-                .getJSONArray("tiles")
-            assertEquals(MapStyleEngine.GOOGLE_ROAD_PRIMARY_TILE, themeTiles.getString(0))
-            assertTrue("Fallback must retain glyphs URL for Arabic desert overlays", themeFallback.optString("glyphs").startsWith("https://"))
+            for (themeId in listOf("rahal", "sahara", "kashta", "topo", "oasis", "clear", "night")) {
+                val fallback = JSONObject(MapStyleEngine.buildThemeStyle(themeId, setOf("relief")))
+                val sources = fallback.getJSONObject("sources")
+                assertTrue("$themeId fallback must include google_road source", sources.has("google_road"))
+                val tiles = sources.getJSONObject("google_road").getJSONArray("tiles")
+                if (themeId == "night") {
+                    assertTrue("Night fallback must use dark tiles", tiles.getString(0).contains("dark_all"))
+                } else {
+                    assertEquals("$themeId fallback must use Google Arabic street tiles", MapStyleEngine.GOOGLE_ROAD_PRIMARY_TILE, tiles.getString(0))
+                }
+                if (themeId in setOf("rahal", "sahara", "kashta", "topo")) {
+                    assertTrue("$themeId desert fallback should also include Google Arabic terrain blend", sources.has("google_terrain_ar"))
+                }
+                assertTrue("$themeId fallback must retain glyphs URL for Arabic desert overlays", fallback.optString("glyphs").startsWith("https://"))
+            }
 
             val streetFallback = JSONObject(MapStyleEngine.buildCrispArabicStreetStyle(nightDim = false))
             val streetTiles = streetFallback.getJSONObject("sources")

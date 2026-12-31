@@ -85,9 +85,33 @@ object MapStyleEngine {
         "https://mt3.google.com/vt/lyrs=m&hl=ar&x={x}&y={y}&z={z}"
     )
     private const val GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf"
-    private const val LIBERTY_CACHE_FILE = "style_liberty_raw.json"
+    private const val PLANET_TILEJSON_URL = "https://tiles.openfreemap.org/planet"
+    private const val LIBERTY_CACHE_FILE = "style_liberty_raw_v2.json"
     private const val LIBERTY_REFRESH_MS = 24L * 3600L * 1000L
+    private const val PLANET_VERIFY_TTL_MS = 6L * 3600L * 1000L
     private const val LIBERTY_FETCH_TIMEOUT_MS = 3_000L
+
+    private val GOOGLE_TERRAIN_AR_TILES = listOf(
+        "https://mt1.google.com/vt/lyrs=p&hl=ar&x={x}&y={y}&z={z}",
+        "https://mt0.google.com/vt/lyrs=p&hl=ar&x={x}&y={y}&z={z}",
+        "https://mt2.google.com/vt/lyrs=p&hl=ar&x={x}&y={y}&z={z}",
+        "https://mt3.google.com/vt/lyrs=p&hl=ar&x={x}&y={y}&z={z}"
+    )
+    private val CARTO_VOYAGER_NOLABELS_TILES = listOf(
+        "https://a.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}@2x.png",
+        "https://b.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}@2x.png",
+        "https://c.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}@2x.png"
+    )
+    private val CARTO_DARK_NOLABELS_TILES = listOf(
+        "https://a.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png",
+        "https://b.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png",
+        "https://c.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png"
+    )
+    private val CARTO_DARK_ALL_TILES = listOf(
+        "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+        "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+        "https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png"
+    )
 
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fastHttpClient by lazy {
@@ -107,6 +131,9 @@ object MapStyleEngine {
     @Volatile internal var disableLibertyNetworkForTest: Boolean = false
     @Volatile private var libertyMemoryJson: String? = null
     @Volatile private var libertyRefreshedAt: Long = 0L
+    @Volatile private var verifiedPlanetTiles: List<String>? = null
+    @Volatile private var planetCheckedAt: Long = 0L
+    @Volatile private var planetLastFailedAt: Long = 0L
     @Volatile private var cachedRadarPath: String? = null
     @Volatile private var cachedRadarAt: Long = 0L
     private val resolvedStyleCache = ConcurrentHashMap<String, String>()
@@ -181,10 +208,11 @@ object MapStyleEngine {
         else -> id
     }
 
-    /** Pre-warms the OpenFreeMap base vector style on disk & memory so theme/map switches take 0ms. */
+    /** Pre-warms the OpenFreeMap base vector style and verifies live .pbf tile templates on startup so theme switches take 0ms. */
     fun prewarmAsync() {
         bgScope.launch {
             loadLibertyRaw(allowBackgroundRefresh = true)
+            resolveAndVerifyOpenFreeMapTiles()
         }
     }
 
@@ -227,12 +255,18 @@ object MapStyleEngine {
     internal fun clearLibertyCacheForTest() {
         libertyMemoryJson = null
         libertyRefreshedAt = 0L
+        verifiedPlanetTiles = null
+        planetCheckedAt = 0L
+        planetLastFailedAt = 0L
         resolvedStyleCache.clear()
     }
 
     internal fun seedLibertyForTest(json: JSONObject?) {
         libertyMemoryJson = json?.toString()
         libertyRefreshedAt = if (json != null) System.currentTimeMillis() else 0L
+        verifiedPlanetTiles = if (json != null) listOf("https://tiles.openfreemap.org/planet/{z}/{x}/{y}.pbf") else null
+        planetCheckedAt = if (json != null) System.currentTimeMillis() else 0L
+        planetLastFailedAt = 0L
         resolvedStyleCache.clear()
     }
 
@@ -501,6 +535,195 @@ object MapStyleEngine {
         maxzoom = 20,
         nightDim = nightDim
     )
+
+    /**
+     * Guaranteed theme-tuned street & city fallback used whenever OpenFreeMap vector `.pbf` tiles are unreachable,
+     * slow (>3s), or blocked on the user's mobile network — guaranteeing 100% full Saudi streets, city blocks,
+     * buildings, and Arabic names in Rahhal, Sahara, Oasis, Kashta, Topo, Clear, and Night with ZERO blank screens!
+     */
+    internal fun themeGuaranteedRasterStyle(themeId: String, nightDim: Boolean = false): String {
+        val norm = normalizeThemeId(themeId)
+        val isNight = norm == "night" || nightDim
+        if (isNight) {
+            return rasterStyle(
+                id = "google_road",
+                tileUrls = CARTO_DARK_ALL_TILES,
+                attribution = "© OpenStreetMap, © CARTO Dark",
+                maxzoom = 19,
+                nightDim = false
+            )
+        }
+        val useDesertTerrain = norm in setOf("sahara", "rahal", "kashta", "topo")
+        val roadTiles = JSONArray().apply { GOOGLE_ROAD_AR_TILES.forEach { put(it) } }
+        val sources = JSONObject().apply {
+            put("google_road", JSONObject().apply {
+                put("type", "raster")
+                put("tiles", roadTiles)
+                put("tileSize", 256)
+                put("minzoom", 0)
+                put("maxzoom", 20)
+                put("attribution", "Google Maps Arabic Streets")
+            })
+            if (useDesertTerrain) {
+                put("google_terrain_ar", JSONObject().apply {
+                    put("type", "raster")
+                    put("tiles", JSONArray().apply { GOOGLE_TERRAIN_AR_TILES.forEach { put(it) } })
+                    put("tileSize", 256)
+                    put("minzoom", 0)
+                    put("maxzoom", 15)
+                    put("attribution", "Google Maps Arabic Terrain")
+                })
+            }
+        }
+        val layers = JSONArray().apply {
+            // Base: 100% crisp Google Arabic streets, city blocks, neighborhoods & buildings (zoom 0..20)
+            put(JSONObject().apply {
+                put("id", "google_road")
+                put("type", "raster")
+                put("source", "google_road")
+                put("paint", JSONObject().apply {
+                    put("raster-resampling", "linear")
+                    put("raster-fade-duration", 150)
+                    when (norm) {
+                        "rahal", "sahara" -> {
+                            put("raster-saturation", 0.08)
+                            put("raster-contrast", 0.06)
+                        }
+                        "oasis" -> {
+                            put("raster-saturation", 0.14)
+                        }
+                    }
+                })
+            })
+            // For Rahhal/Sahara/Kashta/Topo: blend Google Arabic Terrain (mountains, wadis, highways) smoothly at desert zooms <= 12.5,
+            // fading cleanly to 0 inside cities (zoom 12.5+) so Riyadh blocks & buildings stay 100% sharp!
+            if (useDesertTerrain) {
+                put(JSONObject().apply {
+                    put("id", "google_terrain_ar")
+                    put("type", "raster")
+                    put("source", "google_terrain_ar")
+                    put("maxzoom", 13.0)
+                    put("paint", JSONObject().apply {
+                        put("raster-resampling", "linear")
+                        put("raster-fade-duration", 150)
+                        put(
+                            "raster-opacity",
+                            JSONArray("""["interpolate",["linear"],["zoom"],5,0.95,11.5,0.85,12.8,0.0]""")
+                        )
+                    })
+                })
+            }
+        }
+        return JSONObject().apply {
+            put("version", 8)
+            put("glyphs", GLYPHS)
+            put("sources", sources)
+            put("layers", layers)
+        }.toString()
+    }
+
+    /**
+     * Resolves OpenFreeMap's `/planet` TileJSON AND live-probes one real Riyadh `.pbf` tile (z=10, x=644, y=439)
+     * so we NEVER commit to a vector-only style when OpenFreeMap `.pbf` tiles are blocked or failing on the device!
+     */
+    internal fun resolveAndVerifyOpenFreeMapTiles(): List<String>? {
+        val now = System.currentTimeMillis()
+        verifiedPlanetTiles?.let { cached ->
+            if (now - planetCheckedAt < PLANET_VERIFY_TTL_MS) return cached
+        }
+        if (disableLibertyNetworkForTest) return null
+        // Avoid repeating a failing network probe on every tap within 45s
+        if (planetLastFailedAt > 0L && now - planetLastFailedAt < 45_000L) return null
+
+        val tileJsonStr = httpGetLibertyTimed(PLANET_TILEJSON_URL)
+        val templates = runCatching {
+            if (tileJsonStr.isNullOrBlank()) return@runCatching null
+            val obj = JSONObject(tileJsonStr)
+            val arr = obj.optJSONArray("tiles") ?: return@runCatching null
+            val list = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i).trim()
+                if (u.startsWith("https://") && u.contains("{z}")) list.add(u)
+            }
+            list.ifEmpty { null }
+        }.getOrNull()
+
+        if (templates.isNullOrEmpty()) {
+            planetLastFailedAt = now
+            return null
+        }
+
+        // Probe one real Riyadh vector tile (z=10, x=644, y=439) to prove .pbf tiles actually download on this network
+        val probeUrl = templates.first()
+            .replace("{z}", "10")
+            .replace("{x}", "644")
+            .replace("{y}", "439")
+        val tileOk = runCatching {
+            val req = Request.Builder().url(probeUrl).header("User-Agent", HttpShared.USER_AGENT).build()
+            libertyHttpClient.newCall(req).execute().use { r ->
+                val bytes = if (r.isSuccessful) r.body?.bytes() else null
+                bytes != null && bytes.size > 100
+            }
+        }.getOrDefault(false)
+
+        if (!tileOk) {
+            planetLastFailedAt = now
+            return null
+        }
+        verifiedPlanetTiles = templates
+        planetCheckedAt = now
+        planetLastFailedAt = 0L
+        return templates
+    }
+
+    /** Inlines verified `.pbf` tile templates directly into `sources.openmaptiles` (bypassing MapLibre's extra TileJSON fetch). */
+    private fun inlinePlanetTiles(style: JSONObject, tiles: List<String>) {
+        val sources = style.optJSONObject("sources") ?: return
+        val omt = sources.optJSONObject("openmaptiles") ?: return
+        omt.remove("url")
+        omt.put("type", "vector")
+        omt.put("tiles", JSONArray().apply { tiles.forEach { put(it) } })
+        omt.put("minzoom", 0)
+        omt.put("maxzoom", 14)
+        omt.put("scheme", "xyz")
+    }
+
+    /**
+     * Inserts a clean NO-LABELS Carto city street & building raster underlay strictly beneath all vector fill/line/symbol
+     * layers so city grids, streets, and building footprints stay 100% visible even if a vector tile lags or drops mid-drive,
+     * with ZERO duplicate or upside-down text!
+     */
+    private fun addCityStreetSafetyUnderlay(style: JSONObject, isDark: Boolean) = runCatching {
+        val sources = style.optJSONObject("sources") ?: return@runCatching
+        val layers = style.optJSONArray("layers") ?: return@runCatching
+        val tiles = if (isDark) CARTO_DARK_NOLABELS_TILES else CARTO_VOYAGER_NOLABELS_TILES
+        sources.put("say-city-underlay-src", JSONObject().apply {
+            put("type", "raster")
+            put("tiles", JSONArray().apply { tiles.forEach { put(it) } })
+            put("tileSize", 256)
+            put("minzoom", 0)
+            put("maxzoom", 19)
+            put("attribution", "© OpenStreetMap, © CARTO")
+        })
+        val underlay = JSONObject().apply {
+            put("id", "say-city-underlay")
+            put("type", "raster")
+            put("source", "say-city-underlay-src")
+            put("paint", JSONObject().apply {
+                put("raster-resampling", "linear")
+                put("raster-fade-duration", 120)
+                put(
+                    "raster-opacity",
+                    JSONArray("""["interpolate",["linear"],["zoom"],6,0.22,11,0.52,13,0.78]""")
+                )
+            })
+        }
+        // Strictly after background & say-hillshade, and strictly BELOW every fill, line, fill-extrusion & symbol layer
+        insertLayerBeforeLayer(style, layers, underlay) { l ->
+            val t = l.optString("type")
+            t != "background" && t != "hillshade"
+        }
+    }
 
     /**
      * Complete built-in OpenFreeMap vector style (> 35 layers) linking directly to
@@ -840,13 +1063,20 @@ object MapStyleEngine {
         val cache = FileStore.file("style_${t.id}${if (tag.isEmpty()) "" else "_$tag"}.json")
 
         val raw = loadLibertyRawOrNull()
-        if (raw == null || !hasVisibleRoadLayers(raw)) {
-            return googleRoadRasterStyle(nightDim = nightDim || t.id == "night")
+        val verifiedTiles = if (raw != null && hasVisibleRoadLayers(raw)) resolveAndVerifyOpenFreeMapTiles() else null
+        if (raw == null || verifiedTiles.isNullOrEmpty() || !hasVisibleRoadLayers(raw)) {
+            val fallback = themeGuaranteedRasterStyle(t.id, nightDim = nightDim)
+            return if ("rain" in opts) {
+                runCatching { JSONObject(fallback).also { addRainRadar(it) }.toString() }.getOrDefault(fallback)
+            } else fallback
         }
+        // Deep-copy so in-memory cache is never mutated across theme switches
+        val working = JSONObject(raw.toString())
+        inlinePlanetTiles(working, verifiedTiles)
         val isRahhalOrSahara = t.id == "sahara" || t.id == "rahal"
         val isDesertFlagship = isRahhalOrSahara || t.id == "kashta"
         val styled = applyPalette(
-            style = raw,
+            style = working,
             p = t.p,
             borders = "borders" in opts || isDesertFlagship,
             wadi = t.wadi,
@@ -854,11 +1084,12 @@ object MapStyleEngine {
             dashedDesertTracks = isRahhalOrSahara
         )
         if (!hasVisibleRoadLayers(styled)) {
-            return googleRoadRasterStyle(nightDim = nightDim || t.id == "night")
+            return themeGuaranteedRasterStyle(t.id, nightDim = nightDim)
         }
         if (t.relief || "relief" in opts || isRahhalOrSahara) {
             addRelief(styled, accentColor = if (isRahhalOrSahara) "#B89B72" else "#8A7A5A")
         }
+        addCityStreetSafetyUnderlay(styled, isDark = t.id == "night" || nightDim)
         if ("contours" in opts || t.id == "topo" || isRahhalOrSahara) {
             val op = when {
                 "contours" in opts -> 0.60
@@ -1037,7 +1268,8 @@ object MapStyleEngine {
             put("type", "raster")
             put("tiles", JSONArray().put(tileUrl))
             put("tileSize", 256)
-            put("maxzoom", 10)
+            // RainViewer free tier caps tiles strictly at zoom 7; requesting z>=8 returns "Zoom Level Not Supported" grey tiles!
+            put("maxzoom", 7)
             put("attribution", "RainViewer Live Radar")
         })
         val layers = style.optJSONArray("layers") ?: return@runCatching
@@ -1045,13 +1277,13 @@ object MapStyleEngine {
             put("id", "say-rain-layer")
             put("type", "raster")
             put("source", "say-rain")
-            put("maxzoom", 14.0)
-            // Fade smoothly out before street navigation zooms so coarse radar pixels never smear across city roads
+            put("maxzoom", 12.0)
+            // Fade smoothly out before street navigation zooms so radar never obscures city streets
             put(
                 "paint",
                 JSONObject().put(
                     "raster-opacity",
-                    JSONArray("""["interpolate",["linear"],["zoom"],5,0.58,11,0.45,13.5,0.0]""")
+                    JSONArray("""["interpolate",["linear"],["zoom"],4,0.52,8,0.38,11.5,0.0]""")
                 )
             )
         }
@@ -1284,7 +1516,7 @@ object MapStyleEngine {
                                 paint.put(
                                     "fill-color",
                                     JSONArray(
-                                        """["match",["get","class"],"residential","#E9E2D2","suburb","#E9E2D2","neighbourhood","#E9E2D2","commercial","#EBD6D0","retail","#EBD6D0","industrial","#DDD6C7","hospital","#F2D6D6","school","#E8E3C8","university","#E8E3C8","college","#E8E3C8","#E9E2D2"]"""
+                                        """["match",["coalesce",["get","class"],""],"residential","#E9E2D2","suburb","#E9E2D2","neighbourhood","#E9E2D2","commercial","#EBD6D0","retail","#EBD6D0","industrial","#DDD6C7","hospital","#F2D6D6","school","#E8E3C8","university","#E8E3C8","college","#E8E3C8","#E9E2D2"]"""
                                     )
                                 )
                             }
@@ -1440,8 +1672,12 @@ object MapStyleEngine {
         return runCatching {
             val lib = loadLibertyRaw()
             val st = JSONObject(styleJson)
-            val openMapTiles = lib.optJSONObject("sources")?.optJSONObject("openmaptiles") ?: return styleJson
+            val openMapTilesRaw = lib.optJSONObject("sources")?.optJSONObject("openmaptiles") ?: return styleJson
+            val openMapTiles = JSONObject(openMapTilesRaw.toString())
             st.optJSONObject("sources")?.put("openmaptiles", openMapTiles)
+            resolveAndVerifyOpenFreeMapTiles()?.let { tiles ->
+                inlinePlanetTiles(st, tiles)
+            }
             if (lib.has("sprite") && !st.has("sprite")) st.put("sprite", lib.get("sprite"))
             if (!st.has("glyphs") && lib.has("glyphs")) st.put("glyphs", lib.get("glyphs"))
             val layers = st.optJSONArray("layers") ?: JSONArray()
@@ -1538,12 +1774,15 @@ object MapStyleEngine {
         }.getOrDefault(styleJson)
     }
 
-    /** Crisp Google-Maps-inspired Arabic Vector Street Style: falls back immediately to Google Arabic Road tiles if OpenFreeMap fails/times out (>3s). */
+    /** Crisp Google-Maps-inspired Arabic Vector Street Style: falls back immediately to Google Arabic Road tiles if OpenFreeMap `.pbf` probe fails/times out (>3s). */
     internal fun buildCrispArabicStreetStyle(nightDim: Boolean): String {
         val raw = loadLibertyRawOrNull()
-        if (raw == null || !hasVisibleRoadLayers(raw)) {
+        val verifiedTiles = if (raw != null && hasVisibleRoadLayers(raw)) resolveAndVerifyOpenFreeMapTiles() else null
+        if (raw == null || verifiedTiles.isNullOrEmpty() || !hasVisibleRoadLayers(raw)) {
             return googleRoadRasterStyle(nightDim)
         }
+        val working = JSONObject(raw.toString())
+        inlinePlanetTiles(working, verifiedTiles)
         val palette = if (nightDim) {
             Palette(
                 land = "#131C2B",
@@ -1573,8 +1812,9 @@ object MapStyleEngine {
                 halo = "#FFFFFF"
             )
         }
-        val styled = applyPalette(raw, palette, borders = false, wadi = "#38BDF8", peaks = true)
+        val styled = applyPalette(working, palette, borders = false, wadi = "#38BDF8", peaks = true)
         if (!hasVisibleRoadLayers(styled)) return googleRoadRasterStyle(nightDim)
+        addCityStreetSafetyUnderlay(styled, isDark = nightDim)
         return styled.toString()
     }
 
