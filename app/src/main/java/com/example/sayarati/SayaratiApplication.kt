@@ -26,9 +26,16 @@ class SayaratiApplication : Application() {
                 HttpShared.client.newBuilder()
                     .dispatcher(tileDispatcher)
                     .addInterceptor { chain ->
+                        val req = chain.request()
+                        val host = req.url.host.lowercase()
+                        val ua = if (host.contains("openfreemap") || host.contains("openstreetmap")) {
+                            HttpShared.USER_AGENT
+                        } else {
+                            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                        }
                         chain.proceed(
-                            chain.request().newBuilder()
-                                .header("User-Agent", HttpShared.USER_AGENT)
+                            req.newBuilder()
+                                .header("User-Agent", ua)
                                 .build()
                         )
                     }

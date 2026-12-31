@@ -369,9 +369,10 @@ object MapStyleEngine {
     }
 
     fun setBase(id: String) {
+        val norm = normalizeBaseId(id)
         val cur = _config.value
-        AppPrefs.mapBase = id
-        _config.value = cur.copy(baseId = id)
+        AppPrefs.mapBase = norm
+        _config.value = cur.copy(baseId = norm)
     }
 
     fun setOverlay(id: String, on: Boolean) {
@@ -545,9 +546,9 @@ object MapStyleEngine {
 
     /**
      * Guaranteed keyless, watermark-free Dark Night Street Map:
-     * - Zoom 0..16: Esri World Dark Gray Canvas Base (dark charcoal roads, blocks, coastlines — ZERO API key, ZERO watermark)
-     * - Zoom 14..20: Smooth cross-fade to dimmed Google Arabic Streets (low-glare night blocks, alleys & buildings)
-     * - Zoom 0..20: Crisp Google Transparent Arabic Roads & Labels overlay (`lyrs=h&hl=ar`) + Esri Dark Gray Reference!
+     * - Zoom 0..20: Esri World Dark Gray Canvas Base (true deep dark charcoal roads, blocks & water — ZERO API key, ZERO watermark)
+     * - Zoom 0..12: Esri Dark Gray Reference for clean wide-area city names
+     * - Zoom 0..20: Google Transparent Arabic Roads & Labels overlay (`lyrs=h&hl=ar`) for full Saudi streets, highways & Arabic names at every zoom!
      */
     internal fun nightStreetStyle(): String {
         val sources = JSONObject().apply {
@@ -566,14 +567,6 @@ object MapStyleEngine {
                 put("minzoom", 0)
                 put("maxzoom", 16)
                 put("attribution", "Tiles © Esri Dark Gray Reference")
-            })
-            put("google_road", JSONObject().apply {
-                put("type", "raster")
-                put("tiles", JSONArray().apply { GOOGLE_ROAD_AR_TILES.forEach { put(it) } })
-                put("tileSize", 256)
-                put("minzoom", 0)
-                put("maxzoom", 20)
-                put("attribution", "Google Maps Arabic Streets")
             })
             put("google_labels_ar", JSONObject().apply {
                 put("type", "raster")
@@ -599,28 +592,13 @@ object MapStyleEngine {
                     put("raster-fade-duration", 120)
                 })
             })
-            // Smoothly reveal low-glare dimmed Google Arabic street/building blocks at deep city zoom (14..20)
-            put(JSONObject().apply {
-                put("id", "google_road")
-                put("type", "raster")
-                put("source", "google_road")
-                put("minzoom", 13.5)
-                put("paint", JSONObject().apply {
-                    put("raster-resampling", "linear")
-                    put("raster-fade-duration", 150)
-                    put("raster-brightness-max", 0.50)
-                    put("raster-contrast", 0.20)
-                    put("raster-saturation", -0.35)
-                    put("raster-opacity", JSONArray("""["interpolate",["linear"],["zoom"],13.5,0.0,15.5,0.88]"""))
-                })
-            })
             put(JSONObject().apply {
                 put("id", "esri_dark_ref")
                 put("type", "raster")
                 put("source", "esri_dark_ref")
-                put("maxzoom", 15.0)
+                put("maxzoom", 13.0)
                 put("paint", JSONObject().apply {
-                    put("raster-opacity", JSONArray("""["interpolate",["linear"],["zoom"],0,0.85,13.5,0.75,15.0,0.0]"""))
+                    put("raster-opacity", JSONArray("""["interpolate",["linear"],["zoom"],0,0.85,11.5,0.70,13.0,0.0]"""))
                 })
             })
             put(JSONObject().apply {
@@ -631,7 +609,7 @@ object MapStyleEngine {
                     put("raster-resampling", "linear")
                     put("raster-fade-duration", 120)
                     put("raster-brightness-max", 0.90)
-                    put("raster-opacity", 0.92)
+                    put("raster-opacity", 0.95)
                 })
             })
         }
@@ -699,7 +677,7 @@ object MapStyleEngine {
                             put("raster-brightness-max", 0.98)
                         }
                         "sahara" -> {
-                            put("raster-hue-rotate", -8)
+                            put("raster-hue-rotate", 352)
                             put("raster-saturation", 0.18)
                             put("raster-contrast", 0.10)
                             put("raster-brightness-max", 0.96)

@@ -716,8 +716,8 @@ class MapSearchAndDesertPackRobolectricTest {
                 val sources = style.getJSONObject("sources")
                 if (themeId == "night" || nightDim) {
                     assertTrue("Dark theme $themeId must use Esri Dark Gray Base", sources.has("esri_dark_base"))
+                    assertTrue("Dark theme $themeId must use Esri Dark Gray Reference", sources.has("esri_dark_ref"))
                     assertTrue("Dark theme $themeId must include Google Arabic road overlay", sources.has("google_labels_ar"))
-                    assertTrue("Dark theme $themeId must include z14-20 street blocks", sources.has("google_road"))
                 } else {
                     assertTrue("Day theme $themeId must include Google Arabic Streets", sources.has("google_road"))
                     assertEquals(

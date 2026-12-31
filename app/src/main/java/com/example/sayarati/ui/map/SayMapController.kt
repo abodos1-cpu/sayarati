@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -2832,6 +2833,7 @@ fun SayMapView(
     modifier: Modifier = Modifier
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val latestStyleContent by rememberUpdatedState(styleContent)
     val mapViewHolder = remember { arrayOfNulls<MapView>(1) }
     val loadedStyleRef = remember { arrayOfNulls<String>(1) }
     val lifecycleFlags = remember { BooleanArray(2) } // [0]=started, [1]=resumed
@@ -2962,8 +2964,9 @@ fun SayMapView(
                                 onLongPress(ll.latitude, ll.longitude)
                                 true
                             }
-                            if (!styleContent.isNullOrBlank()) {
-                                applyStyle(m, styleContent)
+                            val pendingStyle = latestStyleContent
+                            if (!pendingStyle.isNullOrBlank()) {
+                                applyStyle(m, pendingStyle)
                             }
                         }
                     }
