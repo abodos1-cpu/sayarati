@@ -560,169 +560,194 @@ class SayMapController {
         // Register crisp cartographic icon badges for Live City Services + Desert Categories
         registerPoiAndDesertBadges(s)
 
-        // 3. Desert names (high-contrast Saudi desert cartographic styling with category icons & priority ranking)
+        // 3. Desert names — professional per-category Arabic cartography across all of KSA
         if (s.getSource("say-names-src") == null) {
             s.addSource(GeoJsonSource("say-names-src", emptyFc()))
-            s.addLayer(
-                CircleLayer("say-names-dot", "say-names-src").apply {
-                    minZoom = 6f
-                    setProperties(
-                        PropertyFactory.circleRadius(
-                            Expression.interpolate(
-                                Expression.linear(), Expression.zoom(),
-                                Expression.stop(6, 1.8f),
-                                Expression.stop(9, 2.4f),
-                                Expression.stop(12, 3.0f),
-                                Expression.stop(16, 3.6f)
-                            )
-                        ),
-                        PropertyFactory.circleColor(Expression.get("dotColor")),
-                        PropertyFactory.circleStrokeColor("#FFFFFF"),
-                        PropertyFactory.circleStrokeWidth(1.2f)
-                    )
-                }
+            val anchorChoices = arrayOf(
+                Property.TEXT_ANCHOR_TOP,
+                Property.TEXT_ANCHOR_BOTTOM,
+                Property.TEXT_ANCHOR_RIGHT,
+                Property.TEXT_ANCHOR_LEFT
             )
-            // Tier A: Major deserts, nafuds, reserves, iconic wadis & mountains (rank <= 2, zoom >= 6)
-            s.addLayer(
-                SymbolLayer("say-names-major-txt", "say-names-src").apply {
-                    minZoom = 6f
-                    setFilter(Expression.lte(Expression.get("rank"), Expression.literal(2)))
-                    setProperties(
-                        PropertyFactory.iconImage(Expression.get("icon")),
-                        PropertyFactory.iconSize(0.60f),
-                        PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.iconAllowOverlap(false),
-                        PropertyFactory.textField(Expression.get("name")),
-                        PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
-                        PropertyFactory.symbolSortKey(Expression.get("rank")),
-                        PropertyFactory.textSize(
-                            Expression.interpolate(
-                                Expression.linear(), Expression.zoom(),
-                                Expression.stop(6, 13.5f),
-                                Expression.stop(9, 16.5f),
-                                Expression.stop(12, 19.5f),
-                                Expression.stop(16, 22.0f)
-                            )
-                        ),
-                        PropertyFactory.textColor(Expression.get("color")),
-                        PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.5f),
-                        PropertyFactory.textHaloBlur(0.2f),
-                        PropertyFactory.textRadialOffset(0.95f),
-                        PropertyFactory.textVariableAnchor(
-                            arrayOf(
-                                Property.TEXT_ANCHOR_TOP,
-                                Property.TEXT_ANCHOR_BOTTOM,
-                                Property.TEXT_ANCHOR_RIGHT,
-                                Property.TEXT_ANCHOR_LEFT
-                            )
-                        ),
-                        PropertyFactory.textMaxWidth(13f),
-                        PropertyFactory.textPadding(6f),
-                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.textKeepUpright(true),
-                        PropertyFactory.textLetterSpacing(0f),
-                        PropertyFactory.textAllowOverlap(false),
-                        PropertyFactory.textIgnorePlacement(false),
-                        PropertyFactory.textOptional(false)
-                    )
-                }
+            fun addDesertCategoryLayer(
+                id: String,
+                minZoomVal: Float,
+                filterExpr: Expression,
+                textSizeExpr: Expression,
+                iconId: String? = null,
+                iconScale: Float = 1.0f,
+                radialOffset: Float = 0.8f,
+                maxWidthEm: Float = 12f
+            ) {
+                s.addLayer(
+                    SymbolLayer(id, "say-names-src").apply {
+                        minZoom = minZoomVal
+                        setFilter(filterExpr)
+                        val props = mutableListOf(
+                            PropertyFactory.textField(Expression.get("name")),
+                            PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+                            PropertyFactory.symbolSortKey(Expression.get("rank")),
+                            PropertyFactory.textSize(textSizeExpr),
+                            PropertyFactory.textColor(Expression.get("color")),
+                            PropertyFactory.textHaloColor("#FFFFFF"),
+                            PropertyFactory.textHaloWidth(2.8f),
+                            PropertyFactory.textHaloBlur(0.2f),
+                            PropertyFactory.textMaxWidth(maxWidthEm),
+                            PropertyFactory.textPadding(5f),
+                            PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                            PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                            PropertyFactory.textKeepUpright(true),
+                            PropertyFactory.textLetterSpacing(0f),
+                            PropertyFactory.textAllowOverlap(false),
+                            PropertyFactory.textIgnorePlacement(false),
+                            PropertyFactory.textOptional(false)
+                        )
+                        if (iconId != null) {
+                            props.add(PropertyFactory.iconImage(iconId))
+                            props.add(PropertyFactory.iconSize(iconScale))
+                            props.add(PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT))
+                            props.add(PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT))
+                            props.add(PropertyFactory.iconAllowOverlap(false))
+                            props.add(PropertyFactory.textRadialOffset(radialOffset))
+                            props.add(PropertyFactory.textVariableAnchor(anchorChoices))
+                        }
+                        setProperties(*props.toTypedArray())
+                    }
+                )
+            }
+
+            // 3a. Royal & Natural Reserves — dark green #2E7D32, large bold text, zoom >= 6.5
+            addDesertCategoryLayer(
+                id = "say-names-reserve",
+                minZoomVal = 6.5f,
+                filterExpr = Expression.eq(Expression.get("kind"), Expression.literal("reserve")),
+                textSizeExpr = Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(6.5, 14.5f),
+                    Expression.stop(9.0, 17.5f),
+                    Expression.stop(12.0, 20.5f),
+                    Expression.stop(16.0, 22.5f)
+                ),
+                maxWidthEm = 13f
             )
-            // Tier B: Mountains, nafuds, major wadis & prominent landmarks (rank == 3, zoom >= 9)
-            s.addLayer(
-                SymbolLayer("say-names-mid-txt", "say-names-src").apply {
-                    minZoom = 9f
-                    setFilter(Expression.eq(Expression.get("rank"), Expression.literal(3)))
-                    setProperties(
-                        PropertyFactory.iconImage(Expression.get("icon")),
-                        PropertyFactory.iconSize(0.54f),
-                        PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.textField(Expression.get("name")),
-                        PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
-                        PropertyFactory.symbolSortKey(Expression.get("rank")),
-                        PropertyFactory.textSize(
-                            Expression.interpolate(
-                                Expression.linear(), Expression.zoom(),
-                                Expression.stop(9, 13.0f),
-                                Expression.stop(12, 16.0f),
-                                Expression.stop(15, 18.2f),
-                                Expression.stop(18, 20.0f)
-                            )
-                        ),
-                        PropertyFactory.textColor(Expression.get("color")),
-                        PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.5f),
-                        PropertyFactory.textHaloBlur(0.2f),
-                        PropertyFactory.textRadialOffset(0.85f),
-                        PropertyFactory.textVariableAnchor(
-                            arrayOf(
-                                Property.TEXT_ANCHOR_TOP,
-                                Property.TEXT_ANCHOR_BOTTOM,
-                                Property.TEXT_ANCHOR_RIGHT,
-                                Property.TEXT_ANCHOR_LEFT
-                            )
-                        ),
-                        PropertyFactory.textMaxWidth(12f),
-                        PropertyFactory.textPadding(6f),
-                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.textKeepUpright(true),
-                        PropertyFactory.textLetterSpacing(0f),
-                        PropertyFactory.textAllowOverlap(false),
-                        PropertyFactory.textIgnorePlacement(false),
-                        PropertyFactory.textOptional(false)
-                    )
-                }
+            // 3b. Major Hijras, Towns & Centers — town_dot_red + crimson #C62828, zoom >= 7.0
+            addDesertCategoryLayer(
+                id = "say-names-hijra-major",
+                minZoomVal = 7.0f,
+                filterExpr = Expression.all(
+                    Expression.eq(Expression.get("kind"), Expression.literal("hijra")),
+                    Expression.lte(Expression.get("rank"), Expression.literal(2))
+                ),
+                textSizeExpr = Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(7.0, 13.5f),
+                    Expression.stop(10.0, 15.8f),
+                    Expression.stop(14.0, 18.2f)
+                ),
+                iconId = CartographicBitmaps.ICON_TOWN_DOT_RED,
+                iconScale = 1.0f,
+                radialOffset = 0.85f
             )
-            // Tier C: Fayads, sha'ibs, wells, ta's, sabkhas & fine micro-landmarks (rank >= 4, zoom >= 11.5)
-            s.addLayer(
-                SymbolLayer("say-names-txt", "say-names-src").apply {
-                    minZoom = 11.5f
-                    setFilter(Expression.gte(Expression.get("rank"), Expression.literal(4)))
-                    setProperties(
-                        PropertyFactory.iconImage(Expression.get("icon")),
-                        PropertyFactory.iconSize(0.48f),
-                        PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.textField(Expression.get("name")),
-                        PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
-                        PropertyFactory.symbolSortKey(Expression.get("rank")),
-                        PropertyFactory.textSize(
-                            Expression.interpolate(
-                                Expression.linear(), Expression.zoom(),
-                                Expression.stop(11.5, 12.2f),
-                                Expression.stop(13.5, 14.8f),
-                                Expression.stop(16, 17.0f),
-                                Expression.stop(18.5, 18.8f)
-                            )
-                        ),
-                        PropertyFactory.textColor(Expression.get("color")),
-                        PropertyFactory.textHaloColor(Expression.get("halo")),
-                        PropertyFactory.textHaloWidth(2.5f),
-                        PropertyFactory.textHaloBlur(0.2f),
-                        PropertyFactory.textRadialOffset(0.8f),
-                        PropertyFactory.textVariableAnchor(
-                            arrayOf(
-                                Property.TEXT_ANCHOR_TOP,
-                                Property.TEXT_ANCHOR_BOTTOM,
-                                Property.TEXT_ANCHOR_RIGHT,
-                                Property.TEXT_ANCHOR_LEFT
-                            )
-                        ),
-                        PropertyFactory.textMaxWidth(11f),
-                        PropertyFactory.textPadding(6f),
-                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
-                        PropertyFactory.textKeepUpright(true),
-                        PropertyFactory.textLetterSpacing(0f),
-                        PropertyFactory.textAllowOverlap(false),
-                        PropertyFactory.textIgnorePlacement(false),
-                        PropertyFactory.textOptional(false)
-                    )
-                }
+            // 3c. Minor Hijras & Villages — town_dot_red + crimson #C62828, zoom >= 11.5
+            addDesertCategoryLayer(
+                id = "say-names-hijra-minor",
+                minZoomVal = 11.5f,
+                filterExpr = Expression.all(
+                    Expression.eq(Expression.get("kind"), Expression.literal("hijra")),
+                    Expression.gt(Expression.get("rank"), Expression.literal(2))
+                ),
+                textSizeExpr = Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(11.5, 12.4f),
+                    Expression.stop(14.0, 14.6f),
+                    Expression.stop(17.0, 16.5f)
+                ),
+                iconId = CartographicBitmaps.ICON_TOWN_DOT_RED,
+                iconScale = 0.88f,
+                radialOffset = 0.75f
+            )
+            // 3d. Mountains, Peaks, Dahls & Lava Fields — peak_tri + #1B7A26 (topo_contour_3d) / #3E2723 (desert_reserves), zoom >= 8.0
+            addDesertCategoryLayer(
+                id = "say-names-jabal",
+                minZoomVal = 8.0f,
+                filterExpr = Expression.match(
+                    Expression.get("kind"),
+                    Expression.literal(false),
+                    Expression.stop("jabal", true),
+                    Expression.stop("dahl", true),
+                    Expression.stop("laba", true)
+                ),
+                textSizeExpr = Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(8.0, 12.8f),
+                    Expression.stop(11.0, 15.2f),
+                    Expression.stop(15.0, 17.6f)
+                ),
+                iconId = CartographicBitmaps.ICON_PEAK_TRI,
+                iconScale = 0.95f,
+                radialOffset = 0.85f
+            )
+            // 3e. Wadis, Sha'ibs & Sabkhas — charcoal #1A1A1A, zoom >= 9.0
+            addDesertCategoryLayer(
+                id = "say-names-wadi",
+                minZoomVal = 9.0f,
+                filterExpr = Expression.match(
+                    Expression.get("kind"),
+                    Expression.literal(false),
+                    Expression.stop("wadi", true),
+                    Expression.stop("sabkha", true)
+                ),
+                textSizeExpr = Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(9.0, 12.6f),
+                    Expression.stop(12.0, 15.0f),
+                    Expression.stop(15.0, 17.2f)
+                )
+            )
+            // 3f. Nafud & Sand Belts — charcoal #1A1A1A, zoom >= 10.0
+            addDesertCategoryLayer(
+                id = "say-names-nafud",
+                minZoomVal = 10.0f,
+                filterExpr = Expression.eq(Expression.get("kind"), Expression.literal("nafud")),
+                textSizeExpr = Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(10.0, 13.5f),
+                    Expression.stop(13.0, 16.0f),
+                    Expression.stop(16.0, 18.2f)
+                )
+            )
+            // 3g. Fayads, Rawdas & Ta's — charcoal #1A1A1A, zoom >= 11.5
+            addDesertCategoryLayer(
+                id = "say-names-fayad",
+                minZoomVal = 11.5f,
+                filterExpr = Expression.match(
+                    Expression.get("kind"),
+                    Expression.literal(false),
+                    Expression.stop("fayad", true),
+                    Expression.stop("rawda", true),
+                    Expression.stop("ta3s", true)
+                ),
+                textSizeExpr = Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(11.5, 12.2f),
+                    Expression.stop(14.0, 14.5f),
+                    Expression.stop(17.0, 16.6f)
+                )
+            )
+            // 3h. Wells & Water Sources — well_drop_blue + blue #1565C0, zoom >= 11.5
+            addDesertCategoryLayer(
+                id = "say-names-water",
+                minZoomVal = 11.5f,
+                filterExpr = Expression.eq(Expression.get("kind"), Expression.literal("water")),
+                textSizeExpr = Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(11.5, 12.2f),
+                    Expression.stop(14.0, 14.2f),
+                    Expression.stop(17.0, 16.0f)
+                ),
+                iconId = CartographicBitmaps.ICON_WELL_DROP_BLUE,
+                iconScale = 0.95f,
+                radialOffset = 0.80f
             )
         }
         // 4. Major POIs
@@ -1395,6 +1420,16 @@ class SayMapController {
                 PropertyFactory.visibility(if (visible) Property.VISIBLE else Property.NONE)
             )
         }
+        val desertNameLayers = listOf(
+            "say-names-reserve",
+            "say-names-hijra-major",
+            "say-names-hijra-minor",
+            "say-names-jabal",
+            "say-names-wadi",
+            "say-names-nafud",
+            "say-names-fayad",
+            "say-names-water"
+        )
         when (focusMode) {
             MapFocusMode.NORMAL -> {
                 setVis("say-tower-coverage-fill", true)
@@ -1407,10 +1442,7 @@ class SayMapController {
                 setVis("say-major-dot", true)
                 setVis("say-major-txt", true)
                 setVis("say-live-pois-layer", true)
-                setVis("say-names-dot", true)
-                setVis("say-names-major-txt", true)
-                setVis("say-names-mid-txt", true)
-                setVis("say-names-txt", true)
+                desertNameLayers.forEach { setVis(it, true) }
                 setVis("say-hazards-glow", true)
                 setVis("say-hazards-layer", true)
             }
@@ -1426,10 +1458,7 @@ class SayMapController {
                 setVis("say-major-dot", false)
                 setVis("say-major-txt", false)
                 setVis("say-live-pois-layer", false)
-                setVis("say-names-dot", false)
-                setVis("say-names-major-txt", false)
-                setVis("say-names-mid-txt", false)
-                setVis("say-names-txt", false)
+                desertNameLayers.forEach { setVis(it, false) }
                 setVis("say-hazards-glow", false)
                 setVis("say-hazards-layer", false)
             }
@@ -1445,10 +1474,7 @@ class SayMapController {
                 setVis("say-major-dot", false)
                 setVis("say-major-txt", false)
                 setVis("say-live-pois-layer", false)
-                setVis("say-names-dot", false)
-                setVis("say-names-major-txt", false)
-                setVis("say-names-mid-txt", false)
-                setVis("say-names-txt", false)
+                desertNameLayers.forEach { setVis(it, false) }
                 setVis("say-hazards-glow", true)
                 setVis("say-hazards-layer", true)
             }
@@ -2067,6 +2093,9 @@ class SayMapController {
     }
 
     private fun registerPoiAndDesertBadges(s: Style) = runCatching {
+        // 1. Register procedural Canvas cartographic patterns & desert symbols (reserve_hatch, sand_stipple, peak_tri, town_dot_red, well_drop_blue)
+        CartographicBitmaps.attachToStyle(s)
+
         fun drawBadge(bgHex: String, glyph: String): android.graphics.Bitmap {
             val size = 48
             val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
@@ -2132,55 +2161,6 @@ class SayMapController {
                     canvas.drawLine(cx + 4f, cy - 8f, cx + 4f, cy + 8f, fg)
                     canvas.drawCircle(cx + 4f, cy - 5f, 3.2f, fillFg)
                 }
-                "wadi" -> {
-                    val p = android.graphics.Path().apply {
-                        moveTo(cx - 9f, cy - 2f)
-                        quadTo(cx - 4f, cy - 7f, cx, cy - 2f)
-                        quadTo(cx + 4f, cy + 3f, cx + 9f, cy - 2f)
-                    }
-                    canvas.drawPath(p, fg)
-                    val p2 = android.graphics.Path().apply {
-                        moveTo(cx - 9f, cy + 4f)
-                        quadTo(cx - 4f, cy - 1f, cx, cy + 4f)
-                        quadTo(cx + 4f, cy + 9f, cx + 9f, cy + 4f)
-                    }
-                    canvas.drawPath(p2, fg)
-                }
-                "leaf" -> {
-                    val p = android.graphics.Path().apply {
-                        moveTo(cx, cy - 9f)
-                        quadTo(cx + 9f, cy - 2f, cx, cy + 8f)
-                        quadTo(cx - 9f, cy - 2f, cx, cy - 9f)
-                        close()
-                    }
-                    canvas.drawPath(p, fillFg)
-                }
-                "dune" -> {
-                    val p = android.graphics.Path().apply {
-                        moveTo(cx - 10f, cy + 6f)
-                        quadTo(cx - 2f, cy - 9f, cx + 10f, cy + 6f)
-                        close()
-                    }
-                    canvas.drawPath(p, fillFg)
-                }
-                "peak" -> {
-                    val p = android.graphics.Path().apply {
-                        moveTo(cx, cy - 9f)
-                        lineTo(cx + 9f, cy + 7f)
-                        lineTo(cx - 9f, cy + 7f)
-                        close()
-                    }
-                    canvas.drawPath(p, fillFg)
-                }
-                "drop" -> {
-                    val p = android.graphics.Path().apply {
-                        moveTo(cx, cy - 9f)
-                        quadTo(cx + 8f, cy + 2f, cx, cy + 9f)
-                        quadTo(cx - 8f, cy + 2f, cx, cy - 9f)
-                        close()
-                    }
-                    canvas.drawPath(p, fillFg)
-                }
                 else -> {
                     val p = android.graphics.Path().apply {
                         moveTo(cx, cy - 8f)
@@ -2200,13 +2180,7 @@ class SayMapController {
             Triple("live-poi-pharmacy", "#DC2626", "cross"),
             Triple("live-poi-fuel", "#EA580C", "fuel"),
             Triple("live-poi-mosque", "#0D9488", "mosque"),
-            Triple("live-poi-restaurant", "#D97706", "food"),
-            Triple("desert-wadi", "#1A1A1A", "wadi"),
-            Triple("desert-fayad", "#2E7D32", "leaf"),
-            Triple("desert-dune", "#1A1A1A", "dune"),
-            Triple("desert-jabal", "#6B7280", "peak"),
-            Triple("desert-water", "#1565C0", "drop"),
-            Triple("desert-hijra", "#C62828", "diamond")
+            Triple("live-poi-restaurant", "#D97706", "food")
         )
         for ((key, color, glyph) in badges) {
             if (s.getImage(key) == null) {
@@ -2842,6 +2816,8 @@ fun SayMapView(
         if (loadedStyleRef[0] == s) return
         loadedStyleRef[0] = s
         val builder = if (s.trimStart().startsWith("{")) Style.Builder().fromJson(s) else Style.Builder().fromUri(s)
+        // Pre-register procedural fill-pattern & icon Bitmaps on Style.Builder so fill-pattern renders on frame 1!
+        CartographicBitmaps.attachToBuilder(builder)
         m.setStyle(builder) { loaded ->
             controller.onStyleLoaded(loaded)
             onStyleReady()
@@ -3081,3 +3057,177 @@ fun Car3DOverlay(
         }
     }
 }
+
+/**
+ * Procedural Canvas Bitmaps for Saudi desert & topographic cartography:
+ * - `reserve_hatch`: 32x32px transparent tile with 45° repeating #2E7D32 (38% alpha, 1.5px) lines for Royal/natural reserves
+ * - `sand_stipple`: 48x48px transparent tile with #B88D48 (25% alpha) sand dune ripples & grains for Nafud/Dahna/Empty Quarter
+ * - `peak_tri`: 18x18px dark grey mountain peak triangle ▲ with thin white border
+ * - `town_dot_red`: 12px diameter crimson (#C62828) circle with crisp white ring for hijras, villages & centers
+ * - `well_drop_blue`: 16x16px blue (#1565C0) water drop with thin white border for wells & springs
+ */
+internal object CartographicBitmaps {
+    const val PATTERN_RESERVE_HATCH = "reserve_hatch"
+    const val PATTERN_SAND_STIPPLE = "sand_stipple"
+    const val ICON_PEAK_TRI = "peak_tri"
+    const val ICON_TOWN_DOT_RED = "town_dot_red"
+    const val ICON_WELL_DROP_BLUE = "well_drop_blue"
+
+    fun createReserveHatchBitmap(): android.graphics.Bitmap {
+        val size = 32
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            // #2E7D32 at 38% alpha (0.38 * 255 ≈ 97)
+            color = android.graphics.Color.argb(97, 0x2E, 0x7D, 0x32)
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 1.5f
+            strokeCap = android.graphics.Paint.Cap.SQUARE
+        }
+        // Step 8 divides 32 evenly -> 100% seamless 45° repeating diagonal hatch
+        val step = 8
+        var offset = -size
+        while (offset <= size) {
+            canvas.drawLine(offset.toFloat(), size.toFloat(), (offset + size).toFloat(), 0f, paint)
+            offset += step
+        }
+        return bmp
+    }
+
+    fun createSandStippleBitmap(): android.graphics.Bitmap {
+        val size = 48
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        // #B88D48 at 25% alpha (0.25 * 255 ≈ 64)
+        val ripplePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(64, 0xB8, 0x8D, 0x48)
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 1.2f
+            strokeCap = android.graphics.Paint.Cap.ROUND
+        }
+        val dotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(64, 0xB8, 0x8D, 0x48)
+            style = android.graphics.Paint.Style.FILL
+        }
+        // Gentle seamless horizontal dune waves (y matches at x=0 and x=48)
+        val waveRows = listOf(10f to 0f, 26f to 24f, 42f to 12f)
+        for ((yBase, phaseShift) in waveRows) {
+            val path = android.graphics.Path()
+            for (x in 0..size step 4) {
+                val angle = ((x + phaseShift) / size.toFloat()) * (2.0 * Math.PI)
+                val y = yBase + (kotlin.math.sin(angle) * 2.2).toFloat()
+                if (x == 0) path.moveTo(x.toFloat(), y) else path.lineTo(x.toFloat(), y)
+            }
+            canvas.drawPath(path, ripplePaint)
+        }
+        // Fine golden sand grains distributed across the 48x48 tile
+        val grains = listOf(
+            6f to 6f, 20f to 4f, 36f to 8f,
+            12f to 18f, 29f to 17f, 43f to 20f,
+            5f to 34f, 19f to 33f, 35f to 35f,
+            14f to 45f, 31f to 46f, 45f to 44f
+        )
+        for ((gx, gy) in grains) {
+            canvas.drawCircle(gx, gy, 1.0f, dotPaint)
+        }
+        return bmp
+    }
+
+    fun createPeakTriBitmap(): android.graphics.Bitmap {
+        val size = 18
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val tri = android.graphics.Path().apply {
+            moveTo(9f, 2.2f)
+            lineTo(15.8f, 15.2f)
+            lineTo(2.2f, 15.2f)
+            close()
+        }
+        val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 2.4f
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#374151")
+            style = android.graphics.Paint.Style.FILL
+        }
+        canvas.drawPath(tri, strokePaint)
+        canvas.drawPath(tri, fillPaint)
+        return bmp
+    }
+
+    fun createTownDotRedBitmap(): android.graphics.Bitmap {
+        val size = 16
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val cx = size / 2f
+        val cy = size / 2f
+        val ringPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = android.graphics.Paint.Style.FILL
+        }
+        val dotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#C62828")
+            style = android.graphics.Paint.Style.FILL
+        }
+        // White halo ring + 12px diameter crimson center dot (r = 6px -> 12px diameter)
+        canvas.drawCircle(cx, cy, 7.2f, ringPaint)
+        canvas.drawCircle(cx, cy, 6.0f, dotPaint)
+        return bmp
+    }
+
+    fun createWellDropBlueBitmap(): android.graphics.Bitmap {
+        val size = 16
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val drop = android.graphics.Path().apply {
+            moveTo(8f, 1.8f)
+            cubicTo(12.2f, 6.8f, 13.4f, 9.6f, 12.6f, 12.2f)
+            cubicTo(11.6f, 14.5f, 4.4f, 14.5f, 3.4f, 12.2f)
+            cubicTo(2.6f, 9.6f, 3.8f, 6.8f, 8f, 1.8f)
+            close()
+        }
+        val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 2.2f
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#1565C0")
+            style = android.graphics.Paint.Style.FILL
+        }
+        canvas.drawPath(drop, strokePaint)
+        canvas.drawPath(drop, fillPaint)
+        return bmp
+    }
+
+    fun allBitmaps(): Map<String, android.graphics.Bitmap> = mapOf(
+        PATTERN_RESERVE_HATCH to createReserveHatchBitmap(),
+        PATTERN_SAND_STIPPLE to createSandStippleBitmap(),
+        ICON_PEAK_TRI to createPeakTriBitmap(),
+        ICON_TOWN_DOT_RED to createTownDotRedBitmap(),
+        ICON_WELL_DROP_BLUE to createWellDropBlueBitmap()
+    )
+
+    fun attachToBuilder(builder: Style.Builder) {
+        runCatching {
+            allBitmaps().forEach { (id, bmp) ->
+                builder.withImage(id, bmp)
+            }
+        }
+    }
+
+    fun attachToStyle(style: Style) {
+        runCatching {
+            allBitmaps().forEach { (id, bmp) ->
+                if (style.getImage(id) == null) {
+                    style.addImage(id, bmp)
+                }
+            }
+        }
+    }
+}
+

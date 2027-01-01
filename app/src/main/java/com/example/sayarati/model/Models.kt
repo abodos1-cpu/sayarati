@@ -339,20 +339,17 @@ data class NamedPlace(
     val lng: Double,
     val rank: Int = 3
 ) {
-    /** Clean Arabic cartographic label with ▲ peak triangle for major rank-1 mountains */
+    /** Clean Arabic cartographic label (mountain peak triangle ▲ is rendered via procedural peak_tri bitmap icon) */
     val displayName: String
-        get() = if (kind == "jabal" && rank == 1 && !name.contains("▲")) "▲ $name" else name
+        get() = name
 
-    /** Category icon marker for distinct desert cartographic rendering */
+    /** Procedural bitmap icon key for distinct desert cartographic rendering */
     val iconBadgeKey: String
         get() = when (kind) {
-            "wadi", "sabkha" -> "desert-wadi"
-            "fayad", "rawda", "reserve" -> "desert-fayad"
-            "ta3s", "nafud" -> "desert-dune"
-            "jabal", "dahl", "laba" -> "desert-jabal"
-            "water" -> "desert-water"
-            "hijra" -> "desert-hijra"
-            else -> "desert-jabal"
+            "hijra" -> "town_dot_red"
+            "jabal", "dahl", "laba" -> "peak_tri"
+            "water" -> "well_drop_blue"
+            else -> ""
         }
 
     /** Normalized category group ID for map settings filter toggles & summary counts */
@@ -367,27 +364,27 @@ data class NamedPlace(
             else -> "other"
         }
 
-    /** High-contrast desert cartographic label color (paired with crisp #FFFFFF 2.5px halo across all bases) */
-    fun colorForTheme(themeId: String, darkBase: Boolean): String = colorHex
+    /** Theme-aware high-contrast desert cartographic label color (paired with crisp #FFFFFF 2.8px halo) */
+    fun colorForTheme(themeId: String, darkBase: Boolean): String = when (kind) {
+        "hijra" -> "#C62828"                                                // هجر وقرى ومراكز — أحمر قرمزي
+        "reserve" -> "#2E7D32"                                              // محميات ملكية وطبيعية — أخضر غامق
+        "jabal", "dahl", "laba" -> if (themeId == "topo_contour_3d") "#1B7A26" else "#3E2723" // جبال — أخضر بالتضاريس / بني-فحمي بالصحراء
+        "wadi", "sabkha", "fayad", "rawda", "nafud", "ta3s" -> "#1A1A1A"    // أودية وفياض ونفود وطعوس — أسود فحمي
+        "water" -> "#1565C0"                                                // آبار وموارد مياه — أزرق
+        else -> "#1A1A1A"
+    }
 
-    /** Exact desert label colors per category */
+    /** Default desert label colors per category (desert_reserves palette) */
     val colorHex: String
-        get() = when (kind) {
-            "hijra" -> "#C62828"                          // هجر وقرى — أحمر قرمزي
-            "reserve" -> "#2E7D32"                        // محميات — أخضر
-            "jabal" -> if (rank == 1) "#2E7D32" else "#1A1A1A" // جبال رتبة 1 — أخضر مع ▲
-            "fayad", "rawda", "wadi", "nafud", "ta3s" -> "#1A1A1A" // فياض ورياض وأودية ونفود وطعوس — أسود فحمي
-            "water", "sabkha" -> "#1565C0"                // آبار ومياه — أزرق
-            else -> "#1A1A1A"
-        }
+        get() = colorForTheme("desert_reserves", darkBase = false)
 
     /** High-contrast variant retained for dark-only badges */
     val satelliteColorHex: String
         get() = when (kind) {
             "hijra" -> "#EF5350"
             "reserve" -> "#66BB6A"
-            "jabal" -> if (rank == 1) "#66BB6A" else "#E2E8F0"
-            "water", "sabkha" -> "#42A5F5"
+            "jabal", "dahl", "laba" -> "#66BB6A"
+            "water" -> "#42A5F5"
             else -> "#F8FAFC"
         }
 

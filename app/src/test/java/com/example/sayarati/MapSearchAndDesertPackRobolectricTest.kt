@@ -299,20 +299,30 @@ class MapSearchAndDesertPackRobolectricTest {
             assertEquals("Desert term '$name' misclassified", expectedKind, actual)
         }
 
-        // Verify exact desert label colors + rank-1 jabal ▲ peak triangle
-        assertEquals("#C62828", NamedPlace("هجرة", "hijra", 25.0, 46.0).colorHex)
-        assertEquals("#2E7D32", NamedPlace("محمية", "reserve", 25.0, 46.0).colorHex)
+        // Verify exact theme-aware desert label colors & procedural bitmap icon keys
+        val hijra = NamedPlace("هجرة الرمحية", "hijra", 25.0, 46.0, rank = 2)
+        assertEquals("#C62828", hijra.colorHex)
+        assertEquals("town_dot_red", hijra.iconBadgeKey)
+
+        val reserve = NamedPlace("محمية الملك سلمان", "reserve", 28.0, 41.0, rank = 1)
+        assertEquals("#2E7D32", reserve.colorHex)
+        assertEquals("", reserve.iconBadgeKey)
+
         val majorJabal = NamedPlace("جبل طويق", "jabal", 25.0, 46.0, rank = 1)
-        assertEquals("#2E7D32", majorJabal.colorHex)
-        assertEquals("▲ جبل طويق", majorJabal.displayName)
-        assertEquals("#1A1A1A", NamedPlace("جبل", "jabal", 25.0, 46.0, rank = 3).colorHex)
+        assertEquals("#3E2723", majorJabal.colorForTheme("desert_reserves", darkBase = false))
+        assertEquals("#1B7A26", majorJabal.colorForTheme("topo_contour_3d", darkBase = false))
+        assertEquals("peak_tri", majorJabal.iconBadgeKey)
+        assertEquals("جبل طويق", majorJabal.displayName)
+
         assertEquals("#1A1A1A", NamedPlace("فيضة", "fayad", 25.0, 46.0).colorHex)
         assertEquals("#1A1A1A", NamedPlace("روضة", "rawda", 25.0, 46.0).colorHex)
         assertEquals("#1A1A1A", NamedPlace("وادي", "wadi", 25.0, 46.0).colorHex)
         assertEquals("#1A1A1A", NamedPlace("نفود", "nafud", 25.0, 46.0).colorHex)
         assertEquals("#1A1A1A", NamedPlace("طعس", "ta3s", 25.0, 46.0).colorHex)
-        assertEquals("#1565C0", NamedPlace("بئر", "water", 25.0, 46.0).colorHex)
-        assertEquals("#1565C0", NamedPlace("سبخة", "sabkha", 25.0, 46.0).colorHex)
+        val well = NamedPlace("بئر هداج", "water", 25.0, 46.0)
+        assertEquals("#1565C0", well.colorHex)
+        assertEquals("well_drop_blue", well.iconBadgeKey)
+        assertEquals("#1A1A1A", NamedPlace("سبخة", "sabkha", 25.0, 46.0).colorHex)
         assertEquals("sabkha", OsmNamesRepo.kindOf("سبخة مطي"))
     }
 
@@ -374,7 +384,15 @@ class MapSearchAndDesertPackRobolectricTest {
                 MapStyleEngine.GOOGLE_ROAD_PRIMARY_TILE,
                 sources.getJSONObject("google_road").getJSONArray("tiles").getString(0)
             )
-            assertTrue("$themeId must include Google Arabic Terrain blend", sources.has("google_terrain_ar"))
+            when (themeId) {
+                "desert_reserves" -> assertTrue("desert_reserves must include openmaptiles vector cartography", sources.has("openmaptiles"))
+                "topo_contour_3d" -> {
+                    assertTrue("topo_contour_3d must include AWS Terrarium DEM", sources.has("say-dem"))
+                    assertTrue("topo_contour_3d must include OpenTopoMap contours", sources.has("say-opentopo-contours"))
+                    assertTrue("topo_contour_3d must include openmaptiles vector cartography", sources.has("openmaptiles"))
+                }
+                "rahal" -> assertTrue("rahal must include Google Arabic Terrain blend", sources.has("google_terrain_ar"))
+            }
             assertTrue("$themeId must retain glyphs for 13,000+ desert landmarks", styleJson.optString("glyphs").startsWith("https://"))
         }
     }
@@ -734,8 +752,8 @@ class MapSearchAndDesertPackRobolectricTest {
                         MapStyleEngine.GOOGLE_ROAD_PRIMARY_TILE,
                         sources.getJSONObject("google_road").getJSONArray("tiles").getString(0)
                     )
-                    if (themeId in setOf("desert_reserves", "topo_contour_3d", "rahal")) {
-                        assertTrue("Desert theme $themeId must include Google Arabic Terrain", sources.has("google_terrain_ar"))
+                    if (themeId == "rahal") {
+                        assertTrue("Desert theme rahal must include Google Arabic Terrain", sources.has("google_terrain_ar"))
                     }
                 }
             }
@@ -784,6 +802,141 @@ class MapSearchAndDesertPackRobolectricTest {
         // Restore default direct tiles mode
         MapStyleEngine.setGoogleRoadDirect(true)
     }
+
+    @Test
+    fun `procedural CartographicBitmaps generate exact dimensions and non-empty transparent artwork`() {
+        val hatch = com.example.sayarati.ui.map.CartographicBitmaps.createReserveHatchBitmap()
+        assertEquals(32, hatch.width)
+        assertEquals(32, hatch.height)
+
+        val sand = com.example.sayarati.ui.map.CartographicBitmaps.createSandStippleBitmap()
+        assertEquals(48, sand.width)
+        assertEquals(48, sand.height)
+
+        val peak = com.example.sayarati.ui.map.CartographicBitmaps.createPeakTriBitmap()
+        assertEquals(18, peak.width)
+        assertEquals(18, peak.height)
+
+        val town = com.example.sayarati.ui.map.CartographicBitmaps.createTownDotRedBitmap()
+        assertEquals(16, town.width)
+        assertEquals(16, town.height)
+
+        val well = com.example.sayarati.ui.map.CartographicBitmaps.createWellDropBlueBitmap()
+        assertEquals(16, well.width)
+        assertEquals(16, well.height)
+
+        val all = com.example.sayarati.ui.map.CartographicBitmaps.allBitmaps()
+        assertEquals(
+            setOf("reserve_hatch", "sand_stipple", "peak_tri", "town_dot_red", "well_drop_blue"),
+            all.keys
+        )
+    }
+
+    @Test
+    fun `desert_reserves style builds sand stipple royal reserves hatch dashed tracks and crisp city base`() {
+        val styleStr = MapStyleEngine.buildThemeStyle("desert_reserves", emptySet(), nightDim = false)
+        assertFalse(styleStr.contains("cartocdn", ignoreCase = true))
+        val st = JSONObject(styleStr)
+        val layers = st.getJSONArray("layers")
+        val byId = (0 until layers.length()).associate { i ->
+            val l = layers.getJSONObject(i)
+            l.getString("id") to l
+        }
+
+        assertEquals("#EFE8D8", byId.getValue("background").getJSONObject("paint").getString("background-color"))
+        assertTrue("City street base must exist", byId.containsKey("google_road"))
+
+        // Sand dunes & Nafud
+        val sandBase = byId.getValue("say-sand-base")
+        assertEquals("landcover", sandBase.getString("source-layer"))
+        assertEquals("#DFC186", sandBase.getJSONObject("paint").getString("fill-color"))
+        val sandStipple = byId.getValue("say-sand-stipple")
+        assertEquals("sand_stipple", sandStipple.getJSONObject("paint").getString("fill-pattern"))
+
+        // Royal & Natural Reserves (hatch + 2.2px #2E7D32 border from zoom 6)
+        val reservesHatch = byId.getValue("say-reserves-hatch")
+        assertEquals("park", reservesHatch.getString("source-layer"))
+        assertEquals("reserve_hatch", reservesHatch.getJSONObject("paint").getString("fill-pattern"))
+        val reservesBorder = byId.getValue("say-reserves-border")
+        assertEquals("#2E7D32", reservesBorder.getJSONObject("paint").getString("line-color"))
+        assertEquals(2.2, reservesBorder.getJSONObject("paint").getDouble("line-width"), 0.01)
+        assertEquals(6.0, reservesBorder.getDouble("minzoom"), 0.01)
+        assertTrue(byId.containsKey("say-reserves-boundary-hatch"))
+        assertTrue(byId.containsKey("say-reserves-boundary-border"))
+
+        // Dashed desert dirt tracks from zoom 9.5
+        val tracks = byId.getValue("say-desert-tracks")
+        assertEquals("transportation", tracks.getString("source-layer"))
+        assertEquals(9.5, tracks.getDouble("minzoom"), 0.01)
+        assertEquals("#6B4F35", tracks.getJSONObject("paint").getString("line-color"))
+        val dash = tracks.getJSONObject("paint").getJSONArray("line-dasharray")
+        assertEquals(2.2, dash.getDouble(0), 0.01)
+        assertEquals(1.8, dash.getDouble(1), 0.01)
+
+        // Asphalt road hierarchy
+        assertEquals("#E68A2E", byId.getValue("say-road-major").getJSONObject("paint").getString("line-color"))
+        assertEquals("#9C6A32", byId.getValue("say-road-major-casing").getJSONObject("paint").getString("line-color"))
+        assertEquals("#FFFFFF", byId.getValue("say-road-minor").getJSONObject("paint").getString("line-color"))
+        assertEquals("#9C8462", byId.getValue("say-road-minor-casing").getJSONObject("paint").getString("line-color"))
+    }
+
+    @Test
+    fun `topo_contour_3d style builds 3D hillshade and OpenTopo contours strictly below buildings roads and tracks`() {
+        val styleStr = MapStyleEngine.buildThemeStyle("topo_contour_3d", setOf("relief", "contours"), nightDim = false)
+        assertFalse(styleStr.contains("cartocdn", ignoreCase = true))
+        val st = JSONObject(styleStr)
+        val sources = st.getJSONObject("sources")
+
+        val dem = sources.getJSONObject("say-dem")
+        assertEquals("raster-dem", dem.getString("type"))
+        assertEquals("terrarium", dem.getString("encoding"))
+        assertTrue(dem.getJSONArray("tiles").getString(0).contains("elevation-tiles-prod/terrarium"))
+
+        val contoursSrc = sources.getJSONObject("say-opentopo-contours")
+        assertEquals("raster", contoursSrc.getString("type"))
+        assertTrue(contoursSrc.getJSONArray("tiles").getString(0).contains("tile.opentopomap.org"))
+
+        val layers = st.getJSONArray("layers")
+        val idToIndex = mutableMapOf<String, Int>()
+        val byId = mutableMapOf<String, JSONObject>()
+        for (i in 0 until layers.length()) {
+            val l = layers.getJSONObject(i)
+            val id = l.getString("id")
+            idToIndex[id] = i
+            byId[id] = l
+        }
+
+        assertEquals("#EAE5DA", byId.getValue("background").getJSONObject("paint").getString("background-color"))
+        val hillshade = byId.getValue("say-hillshade")
+        assertEquals(14.5, hillshade.getDouble("maxzoom"), 0.01)
+        val hsPaint = hillshade.getJSONObject("paint")
+        assertEquals(0.42, hsPaint.getDouble("hillshade-exaggeration"), 0.01)
+        assertEquals("#7F7A6E", hsPaint.getString("hillshade-shadow-color"))
+        assertEquals("#FFFFFF", hsPaint.getString("hillshade-highlight-color"))
+        assertEquals("#8B8472", hsPaint.getString("hillshade-accent-color"))
+
+        val contoursLayer = byId.getValue("say-opentopo-contours")
+        assertEquals(-0.45, contoursLayer.getJSONObject("paint").getDouble("raster-saturation"), 0.01)
+
+        // Vegetation, wadis, amber highways, and dashed mountain dirt tracks
+        assertEquals("#58A85C", byId.getValue("say-topo-wood").getJSONObject("paint").getString("fill-color"))
+        assertEquals("#9BD18B", byId.getValue("say-topo-grass").getJSONObject("paint").getString("fill-color"))
+        assertEquals("#1E88E5", byId.getValue("say-topo-waterway").getJSONObject("paint").getString("line-color"))
+        assertEquals("#F2A93B", byId.getValue("say-road-major").getJSONObject("paint").getString("line-color"))
+        val tracks = byId.getValue("say-desert-tracks")
+        assertEquals("#5C4A3A", tracks.getJSONObject("paint").getString("line-color"))
+        assertEquals(9.5, tracks.getDouble("minzoom"), 0.01)
+
+        // STRICT ordering invariant: hillshade & contours MUST be below buildings, wadis, tracks, and roads
+        val hsIdx = idToIndex.getValue("say-hillshade")
+        val ctIdx = idToIndex.getValue("say-opentopo-contours")
+        assertTrue("Hillshade must be below buildings", hsIdx < idToIndex.getValue("say-topo-building"))
+        assertTrue("Contours must be below buildings", ctIdx < idToIndex.getValue("say-topo-building"))
+        assertTrue("Contours must be below waterways", ctIdx < idToIndex.getValue("say-topo-waterway"))
+        assertTrue("Contours must be below desert tracks", ctIdx < idToIndex.getValue("say-desert-tracks"))
+        assertTrue("Contours must be below major roads", ctIdx < idToIndex.getValue("say-road-major"))
+    }
 }
+
 
 

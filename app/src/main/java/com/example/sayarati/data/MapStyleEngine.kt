@@ -611,11 +611,456 @@ object MapStyleEngine {
         }.toString()
     }
 
+    internal fun openMapTilesSourceJson(): JSONObject = JSONObject().apply {
+        put("type", "vector")
+        val verified = verifiedPlanetTiles
+        if (!verified.isNullOrEmpty()) {
+            put("tiles", JSONArray().apply { verified.forEach { put(it) } })
+            put("minzoom", 0)
+            put("maxzoom", 14)
+            put("scheme", "xyz")
+        } else {
+            put("url", PLANET_TILEJSON_URL)
+        }
+    }
+
     /**
-     * Guaranteed, zero-key, zero-watermark street, building, and terrain style for ALL 5 themes
-     * (`desert_reserves`, `topo_contour_3d`, `rahal`, `clear`, `night`) — guaranteeing 100% complete
-     * Saudi city planning (every neighborhood, street, roundabout, building footprint, highway, and Arabic label)
-     * plus desert/mountain topography AND all 13,000+ Saudi desert landmarks rendered on top via `glyphs`!
+     * Dedicated cartographic builder for «الصحراء والمحميات» (`desert_reserves`) across ALL of Saudi Arabia:
+     * - Warm parchment background `#EFE8D8` + guaranteed Google Arabic Streets base (`google_road`, z0..20)
+     *   so Saudi city neighborhoods, commercial blocks, buildings, and streets stay 100% crisp on zoom-in.
+     * - Nafud / Dahna / Empty Quarter dunes (`landcover` `class == "sand"`): `#DFC186` base + `sand_stipple` fill-pattern.
+     * - Royal & Natural Reserves (`park` & `boundary`, `national_park`/`protected_area`/`nature_reserve`):
+     *   `reserve_hatch` 45° green diagonal fill-pattern + `#2E7D32` 2.2px solid border from zoom 6.
+     * - Asphalt highways (`#E68A2E` / `#9C6A32`), secondary roads (`#FFFFFF` / `#9C8462`), wadis (`#1565C0`),
+     *   and dedicated dashed brown desert dirt tracks (`say-desert-tracks`, `#6B4F35`, `[2.2, 1.8]`, minzoom 9.5).
+     */
+    internal fun buildDesertReservesStyle(opts: Set<String>, nightDim: Boolean = false): String {
+        if (nightDim) {
+            val dark = nightStreetStyle()
+            return if ("rain" in opts) runCatching { JSONObject(dark).also { addRainRadar(it) }.toString() }.getOrDefault(dark) else dark
+        }
+        val roadTiles = JSONArray().apply { GOOGLE_ROAD_AR_TILES.forEach { put(it) } }
+        val sources = JSONObject().apply {
+            put("google_road", JSONObject().apply {
+                put("type", "raster")
+                put("tiles", roadTiles)
+                put("tileSize", 256)
+                put("minzoom", 0)
+                put("maxzoom", 20)
+                put("attribution", "Google Maps Arabic Streets")
+            })
+            put("openmaptiles", openMapTilesSourceJson())
+        }
+        val reserveFilter = JSONArray("""["in","class","national_park","protected_area","nature_reserve"]""")
+        val desertTracksFilter = JSONArray(
+            """["any",["in","class","track","path"],["in","surface","unpaved","dirt","sand","gravel"]]"""
+        )
+        val layers = JSONArray().apply {
+            // 1. Warm paper desert background
+            put(JSONObject().apply {
+                put("id", "background")
+                put("type", "background")
+                put("paint", JSONObject().put("background-color", "#EFE8D8"))
+            })
+            // 2. Guaranteed Saudi city streets, neighborhoods, buildings & Arabic labels underneath (zoom 0..20)
+            put(JSONObject().apply {
+                put("id", "google_road")
+                put("type", "raster")
+                put("source", "google_road")
+                put("paint", JSONObject().apply {
+                    put("raster-resampling", "linear")
+                    put("raster-fade-duration", 120)
+                    put("raster-hue-rotate", 354)
+                    put("raster-saturation", 0.14)
+                    put("raster-contrast", 0.08)
+                    put("raster-brightness-max", 0.96)
+                })
+            })
+            // 3. Sand Dunes & Nafud Belts (base #DFC186 + procedural sand_stipple overlay)
+            put(JSONObject().apply {
+                put("id", "say-sand-base")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "landcover")
+                put("filter", JSONArray("""["==","class","sand"]"""))
+                put("paint", JSONObject().apply {
+                    put("fill-color", "#DFC186")
+                    put("fill-opacity", JSONArray("""["interpolate",["linear"],["zoom"],4,0.58,12,0.46,15,0.26]"""))
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "say-sand-stipple")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "landcover")
+                put("filter", JSONArray("""["==","class","sand"]"""))
+                put("paint", JSONObject().apply {
+                    put("fill-pattern", "sand_stipple")
+                    put("fill-opacity", 0.90)
+                })
+            })
+            // 4. Royal & Natural Reserves (diagonal green hatch fill-pattern + solid #2E7D32 outer border from zoom 6)
+            put(JSONObject().apply {
+                put("id", "say-reserves-hatch")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "park")
+                put("minzoom", 6)
+                put("filter", reserveFilter)
+                put("paint", JSONObject().apply {
+                    put("fill-pattern", "reserve_hatch")
+                    put("fill-opacity", 0.95)
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "say-reserves-boundary-hatch")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "boundary")
+                put("minzoom", 6)
+                put("filter", reserveFilter)
+                put("paint", JSONObject().apply {
+                    put("fill-pattern", "reserve_hatch")
+                    put("fill-opacity", 0.95)
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "say-reserves-border")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "park")
+                put("minzoom", 6)
+                put("filter", reserveFilter)
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#2E7D32")
+                    put("line-width", 2.2)
+                    put("line-opacity", 0.92)
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "say-reserves-boundary-border")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "boundary")
+                put("minzoom", 6)
+                put("filter", reserveFilter)
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#2E7D32")
+                    put("line-width", 2.2)
+                    put("line-opacity", 0.92)
+                })
+            })
+            // 5. Wadis & Dry Watercourses
+            put(JSONObject().apply {
+                put("id", "say-desert-wadi")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "waterway")
+                put("minzoom", 7)
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#1565C0")
+                    put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],7,1.0,12,2.0,16,3.2]"""))
+                    put("line-opacity", 0.85)
+                })
+            })
+            // 6. Desert Dirt Tracks & Off-Road Trails (dashed brown #6B4F35 from zoom 9.5)
+            put(JSONObject().apply {
+                put("id", "say-desert-tracks")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 9.5)
+                put("filter", desertTracksFilter)
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#6B4F35")
+                    put("line-dasharray", JSONArray(listOf(2.2, 1.8)))
+                    put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],9.5,1.0,12,1.8,15,2.8,17,3.6]"""))
+                    put("line-opacity", 0.92)
+                })
+            })
+            // 7. Asphalt Road Hierarchy (major #E68A2E with #9C6A32 casing; secondary #FFFFFF with #9C8462 casing)
+            put(JSONObject().apply {
+                put("id", "say-road-minor-casing")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 11)
+                put("filter", JSONArray("""["in","class","secondary","tertiary"]"""))
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#9C8462")
+                    put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],11,2.2,14,4.8,17,8.5]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],11,0.75,14.5,0.40]"""))
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "say-road-minor")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 11)
+                put("filter", JSONArray("""["in","class","secondary","tertiary"]"""))
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#FFFFFF")
+                    put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],11,1.2,14,3.2,17,6.2]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],11,0.85,14.5,0.42]"""))
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "say-road-major-casing")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 5.5)
+                put("filter", JSONArray("""["in","class","motorway","trunk","primary"]"""))
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#9C6A32")
+                    put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],5.5,2.2,11,5.2,15,9.5]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.88,14.5,0.45]"""))
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "say-road-major")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 5.5)
+                put("filter", JSONArray("""["in","class","motorway","trunk","primary"]"""))
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#E68A2E")
+                    put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],5.5,1.3,11,3.4,15,6.8]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.92,14.5,0.48]"""))
+                })
+            })
+        }
+        val st = JSONObject().apply {
+            put("version", 8)
+            put("glyphs", GLYPHS)
+            put("sources", sources)
+            put("layers", layers)
+        }
+        if ("rain" in opts) addRainRadar(st)
+        return st.toString()
+    }
+
+    /**
+     * Dedicated cartographic builder for «التضاريس والكنتور 3D» (`topo_contour_3d`) across ALL of Saudi Arabia:
+     * - Light stone background `#EAE5DA` + guaranteed Google Arabic Streets base (`google_road`, z0..20)
+     *   so Saudi city layouts and buildings stay 100% crisp.
+     * - Real 3D AWS Terrarium DEM hillshade (`say-dem`, `exaggeration: 0.42`, `shadow: #7F7A6E`,
+     *   `highlight: #FFFFFF`, `accent: #8B8472`, `maxzoom: 14.5`) placed strictly BELOW buildings, roads, tracks & symbols.
+     * - Real elevation contour lines (`say-opentopo-contours` via OpenTopoMap, `raster-saturation: -0.45`,
+     *   `raster-opacity: 8->0.18, 12->0.34, 15->0.22`) placed strictly BELOW buildings, roads, tracks & symbols.
+     * - Vegetation (`wood` `#58A85C`, `grass` `#9BD18B`), winding blue wadis (`#1E88E5`), amber mountain highways (`#F2A93B`),
+     *   and dashed dirt tracks (`say-desert-tracks`, `#5C4A3A`, `[2.2, 1.8]`, minzoom 9.5).
+     */
+    internal fun buildTopoContour3dStyle(opts: Set<String>, nightDim: Boolean = false): String {
+        if (nightDim) {
+            val dark = nightStreetStyle()
+            return if ("rain" in opts) runCatching { JSONObject(dark).also { addRainRadar(it) }.toString() }.getOrDefault(dark) else dark
+        }
+        val roadTiles = JSONArray().apply { GOOGLE_ROAD_AR_TILES.forEach { put(it) } }
+        val sources = JSONObject().apply {
+            put("google_road", JSONObject().apply {
+                put("type", "raster")
+                put("tiles", roadTiles)
+                put("tileSize", 256)
+                put("minzoom", 0)
+                put("maxzoom", 20)
+                put("attribution", "Google Maps Arabic Streets")
+            })
+            put("say-dem", JSONObject().apply {
+                put("type", "raster-dem")
+                put("tiles", JSONArray().put("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"))
+                put("tileSize", 256)
+                put("maxzoom", 14)
+                put("encoding", "terrarium")
+                put("attribution", "Terrain: Mapzen / AWS Terrain Tiles")
+            })
+            put("say-opentopo-contours", JSONObject().apply {
+                put("type", "raster")
+                put("tiles", JSONArray().apply {
+                    put("https://a.tile.opentopomap.org/{z}/{x}/{y}.png")
+                    put("https://b.tile.opentopomap.org/{z}/{x}/{y}.png")
+                    put("https://c.tile.opentopomap.org/{z}/{x}/{y}.png")
+                })
+                put("tileSize", 256)
+                put("minzoom", 0)
+                put("maxzoom", 17)
+                put("attribution", "Contours © OpenTopoMap (CC-BY-SA)")
+            })
+            put("openmaptiles", openMapTilesSourceJson())
+        }
+        val desertTracksFilter = JSONArray(
+            """["any",["in","class","track","path"],["in","surface","unpaved","dirt","sand","gravel"]]"""
+        )
+        val layers = JSONArray().apply {
+            // 1. Light stone paper background
+            put(JSONObject().apply {
+                put("id", "background")
+                put("type", "background")
+                put("paint", JSONObject().put("background-color", "#EAE5DA"))
+            })
+            // 2. Guaranteed Saudi city streets, neighborhoods, buildings & Arabic labels underneath (zoom 0..20)
+            put(JSONObject().apply {
+                put("id", "google_road")
+                put("type", "raster")
+                put("source", "google_road")
+                put("paint", JSONObject().apply {
+                    put("raster-resampling", "linear")
+                    put("raster-fade-duration", 120)
+                    put("raster-saturation", 0.06)
+                    put("raster-contrast", 0.08)
+                    put("raster-brightness-max", 0.98)
+                })
+            })
+            // 3. 3D Mountain Hillshade (AWS Terrarium DEM — strictly BELOW vegetation, buildings, roads, tracks & symbols)
+            put(JSONObject().apply {
+                put("id", "say-hillshade")
+                put("type", "hillshade")
+                put("source", "say-dem")
+                put("maxzoom", 14.5)
+                put("paint", JSONObject().apply {
+                    put("hillshade-exaggeration", 0.42)
+                    put("hillshade-shadow-color", "#7F7A6E")
+                    put("hillshade-highlight-color", "#FFFFFF")
+                    put("hillshade-accent-color", "#8B8472")
+                })
+            })
+            // 4. Real Elevation Contour Lines (OpenTopoMap desaturated overlay — strictly BELOW buildings, roads & symbols)
+            put(JSONObject().apply {
+                put("id", "say-opentopo-contours")
+                put("type", "raster")
+                put("source", "say-opentopo-contours")
+                put("minzoom", 8)
+                put("maxzoom", 17)
+                put("paint", JSONObject().apply {
+                    put("raster-resampling", "linear")
+                    put("raster-fade-duration", 150)
+                    put("raster-opacity", JSONArray("""["interpolate",["linear"],["zoom"],8,0.18,12,0.34,15,0.22]"""))
+                    put("raster-saturation", -0.45)
+                    put("raster-contrast", 0.10)
+                })
+            })
+            // 5. Vegetation & Spring Cover (wood #58A85C, grass #9BD18B — semi-transparent to preserve street clarity)
+            put(JSONObject().apply {
+                put("id", "say-topo-wood")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "landcover")
+                put("filter", JSONArray("""["in","class","wood","forest"]"""))
+                put("paint", JSONObject().apply {
+                    put("fill-color", "#58A85C")
+                    put("fill-opacity", 0.36)
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "say-topo-grass")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "landcover")
+                put("filter", JSONArray("""["in","class","grass","scrub","wetland"]"""))
+                put("paint", JSONObject().apply {
+                    put("fill-color", "#9BD18B")
+                    put("fill-opacity", 0.30)
+                })
+            })
+            // 6. City Buildings above hillshade/contours so urban footprints remain crisp
+            put(JSONObject().apply {
+                put("id", "say-topo-building")
+                put("type", "fill")
+                put("source", "openmaptiles")
+                put("source-layer", "building")
+                put("minzoom", 13)
+                put("paint", JSONObject().apply {
+                    put("fill-color", "#CCC3B4")
+                    put("fill-outline-color", "#9E9484")
+                    put("fill-opacity", 0.68)
+                })
+            })
+            // 7. Winding Blue Wadis & Watercourses (#1E88E5)
+            put(JSONObject().apply {
+                put("id", "say-topo-waterway")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "waterway")
+                put("minzoom", 7)
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#1E88E5")
+                    put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],7,1.1,12,2.2,16,3.6]"""))
+                    put("line-opacity", 0.92)
+                })
+            })
+            // 8. Mountain & Desert Dirt Tracks (dashed #5C4A3A from zoom 9.5)
+            put(JSONObject().apply {
+                put("id", "say-desert-tracks")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 9.5)
+                put("filter", desertTracksFilter)
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#5C4A3A")
+                    put("line-dasharray", JSONArray(listOf(2.2, 1.8)))
+                    put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],9.5,1.0,12,1.8,15,2.8,17,3.6]"""))
+                    put("line-opacity", 0.92)
+                })
+            })
+            // 9. Amber Mountain Highways (#F2A93B with #8A8275 casing)
+            put(JSONObject().apply {
+                put("id", "say-road-major-casing")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 5.5)
+                put("filter", JSONArray("""["in","class","motorway","trunk","primary"]"""))
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#8A8275")
+                    put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],5.5,2.2,11,5.2,15,9.5]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.88,14.5,0.45]"""))
+                })
+            })
+            put(JSONObject().apply {
+                put("id", "say-road-major")
+                put("type", "line")
+                put("source", "openmaptiles")
+                put("source-layer", "transportation")
+                put("minzoom", 5.5)
+                put("filter", JSONArray("""["in","class","motorway","trunk","primary"]"""))
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put("paint", JSONObject().apply {
+                    put("line-color", "#F2A93B")
+                    put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],5.5,1.3,11,3.4,15,6.8]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.92,14.5,0.48]"""))
+                })
+            })
+        }
+        val st = JSONObject().apply {
+            put("version", 8)
+            put("glyphs", GLYPHS)
+            put("sources", sources)
+            put("layers", layers)
+        }
+        if (Keys.isSet(Keys.mapTiler)) {
+            addContours(st, opacity = 0.55, lineColor = "#8B7D6B")
+        }
+        if ("rain" in opts) addRainRadar(st)
+        return st.toString()
+    }
+
+    /**
+     * Guaranteed, zero-key, zero-watermark street, building, and terrain style for `rahal`, `clear`, and `night`,
+     * while `desert_reserves` and `topo_contour_3d` use their dedicated full-KSA cartographic builders.
      */
     internal fun themeGuaranteedRasterStyle(themeId: String, nightDim: Boolean = false): String {
         val norm = normalizeThemeId(themeId)
@@ -623,8 +1068,10 @@ object MapStyleEngine {
         if (isNight) {
             return nightStreetStyle()
         }
+        if (norm == "desert_reserves") return buildDesertReservesStyle(emptySet(), nightDim = false)
+        if (norm == "topo_contour_3d") return buildTopoContour3dStyle(emptySet(), nightDim = false)
         val t = themes.firstOrNull { it.id == norm } ?: themes.first()
-        val useDesertTerrain = norm in setOf("desert_reserves", "topo_contour_3d", "rahal")
+        val useDesertTerrain = norm == "rahal"
         val roadTiles = JSONArray().apply { GOOGLE_ROAD_AR_TILES.forEach { put(it) } }
         val sources = JSONObject().apply {
             put("google_road", JSONObject().apply {
@@ -1108,18 +1555,25 @@ object MapStyleEngine {
     }
 
     /**
-     * Builds a guaranteed, 0ms, zero-key, zero-watermark style for ALL 7 themes (`rahal`, `sahara`,
-     * `kashta`, `topo`, `oasis`, `clear`, `night`) backed by Google Arabic Streets + Google Arabic Terrain
-     * + Esri Dark Gray Canvas so city streets, blocks, buildings, and Arabic labels NEVER vanish.
+     * Builds a guaranteed, zero-key, zero-watermark cartographic style for ALL 5 themes:
+     * - `desert_reserves`: dedicated full-KSA sand dunes + royal reserves hatch/border + dashed desert tracks + crisp cities
+     * - `topo_contour_3d`: dedicated full-KSA AWS Terrarium 3D hillshade + OpenTopoMap contours + wadis + dirt tracks + crisp cities
+     * - `rahal`, `clear`, `night`: guaranteed Google Arabic Streets / Terrain / Esri Dark Gray Canvas
      */
     internal fun buildThemeStyle(themeId: String, opts: Set<String>, nightDim: Boolean = false): String {
-        val t = themes.firstOrNull { it.id == themeId } ?: themes.first()
-        val guaranteed = themeGuaranteedRasterStyle(t.id, nightDim = nightDim)
-        return if ("rain" in opts) {
-            runCatching {
-                JSONObject(guaranteed).also { addRainRadar(it) }.toString()
-            }.getOrDefault(guaranteed)
-        } else guaranteed
+        val norm = normalizeThemeId(themeId)
+        return when (norm) {
+            "desert_reserves" -> buildDesertReservesStyle(opts, nightDim = nightDim)
+            "topo_contour_3d" -> buildTopoContour3dStyle(opts, nightDim = nightDim)
+            else -> {
+                val guaranteed = themeGuaranteedRasterStyle(norm, nightDim = nightDim)
+                if ("rain" in opts) {
+                    runCatching {
+                        JSONObject(guaranteed).also { addRainRadar(it) }.toString()
+                    }.getOrDefault(guaranteed)
+                } else guaranteed
+            }
+        }
     }
 
     private fun hasAny(id: String, words: List<String>): Boolean = words.any { id.contains(it) }
