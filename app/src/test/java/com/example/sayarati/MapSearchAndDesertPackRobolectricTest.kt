@@ -980,7 +980,126 @@ class MapSearchAndDesertPackRobolectricTest {
             assertTrue("HudShortcutCatalog missing required secondary shortcut '$requiredId'", requiredId in catalogIds)
         }
     }
+
+    @Test
+    fun `HudLayoutManager persists draggable coordinates snaps to edges toggles visibility and resets to defaults`() {
+        com.example.sayarati.data.HudLayoutManager.init(context)
+        com.example.sayarati.data.HudLayoutManager.resetToDefault(isPhone = true)
+
+        // Magnetic edge snapping & safe-area clamping
+        val (snappedLeftX, snappedTopY) = com.example.sayarati.data.HudLayoutManager.snapToEdge(0.02f, 0.05f)
+        assertEquals(0.08f, snappedLeftX, 0.001f)
+        assertEquals(0.145f, snappedTopY, 0.001f)
+
+        val (snappedRightX, snappedBottomY) = com.example.sayarati.data.HudLayoutManager.snapToEdge(0.99f, 0.96f)
+        assertEquals(0.92f, snappedRightX, 0.001f)
+        assertEquals(0.78f, snappedBottomY, 0.001f)
+
+        val (midX, midY) = com.example.sayarati.data.HudLayoutManager.snapToEdge(0.45f, 0.50f)
+        assertEquals(0.45f, midX, 0.001f)
+        assertEquals(0.50f, midY, 0.001f)
+
+        // Persist move & visibility toggle across re-init
+        com.example.sayarati.data.HudLayoutManager.moveButton(
+            isPhone = true,
+            id = com.example.sayarati.data.HudLayoutManager.BTN_SEARCH,
+            normalizedX = 0.42f,
+            normalizedY = 0.48f,
+            snap = true
+        )
+        com.example.sayarati.data.HudLayoutManager.setVisible(
+            isPhone = true,
+            id = com.example.sayarati.data.HudLayoutManager.BTN_DASHCAM,
+            visible = true
+        )
+        com.example.sayarati.data.HudLayoutManager.init(context)
+
+        val restored = com.example.sayarati.data.HudLayoutManager.slotsFlow(isPhone = true).value
+        val searchSlot = restored.first { it.id == com.example.sayarati.data.HudLayoutManager.BTN_SEARCH }
+        assertEquals(0.42f, searchSlot.normalizedX, 0.001f)
+        assertEquals(0.48f, searchSlot.normalizedY, 0.001f)
+        assertTrue(restored.first { it.id == com.example.sayarati.data.HudLayoutManager.BTN_DASHCAM }.visible)
+
+        // Reset restores defaults cleanly
+        com.example.sayarati.data.HudLayoutManager.resetToDefault(isPhone = true)
+        val afterReset = com.example.sayarati.data.HudLayoutManager.slotsFlow(isPhone = true).value
+        assertFalse(afterReset.first { it.id == com.example.sayarati.data.HudLayoutManager.BTN_DASHCAM }.visible)
+        assertEquals(0.92f, afterReset.first { it.id == com.example.sayarati.data.HudLayoutManager.BTN_SEARCH }.normalizedX, 0.001f)
+    }
+
+    @Test
+    fun `MapStyleEngine tuneSymbol forces upright Arabic street labels with map alignment and 320px spacing`() {
+        val roadLayer = JSONObject().apply {
+            put("id", "road_label_primary")
+            put("type", "symbol")
+            put("source-layer", "transportation_name")
+        }
+        val roadLayout = JSONObject().apply {
+            put("text-field", "{name}")
+        }
+        MapStyleEngine.tuneSymbol(roadLayer, roadLayout, "road_label_primary")
+        assertTrue(roadLayout.getBoolean("text-keep-upright"))
+        assertEquals("map", roadLayout.getString("text-rotation-alignment"))
+        assertEquals("viewport", roadLayout.getString("text-pitch-alignment"))
+        assertEquals(320, roadLayout.getInt("symbol-spacing"))
+        assertEquals(0.0, roadLayout.getDouble("text-letter-spacing"), 0.001)
+
+        val placeLayer = JSONObject().apply {
+            put("id", "place_city")
+            put("type", "symbol")
+            put("source-layer", "place")
+        }
+        val placeLayout = JSONObject().apply {
+            put("text-field", "{name}")
+        }
+        MapStyleEngine.tuneSymbol(placeLayer, placeLayout, "place_city")
+        assertTrue(placeLayout.getBoolean("text-keep-upright"))
+        assertEquals("viewport", placeLayout.getString("text-rotation-alignment"))
+        assertEquals("viewport", placeLayout.getString("text-pitch-alignment"))
+    }
+
+    @Test
+    fun `CarTrackingService accuracy gate rejects over 35m fixes and car freshness badge flags over 2min as stale`() {
+        fun makeFix(lat: Double, lng: Double, acc: Float): android.location.Location =
+            android.location.Location("gps").apply {
+                latitude = lat
+                longitude = lng
+                accuracy = acc
+            }
+
+        assertTrue(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 8f)))
+        assertTrue(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 35f)))
+        assertFalse(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 36f)))
+        assertFalse(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 120f)))
+        assertFalse(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(0.0, 0.0, 5f)))
+
+        val now = 1_750_000_000_000L
+        assertEquals("الآن" to false, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 5_000L, now))
+        assertEquals("قبل 30 ثانية" to false, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 30_000L, now))
+        assertEquals("قبل دقيقة" to false, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 90_000L, now))
+        assertEquals("قبل 5 دقيقة" to true, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 300_000L, now))
+        assertEquals("غير متزامن" to true, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(0L, now))
+
+        val metricSpec = com.example.sayarati.ui.components.computeScaleBarSpec(
+            zoom = 15.0,
+            latitude = 24.7136,
+            densityPxPerDp = 2.75f,
+            useMetric = true
+        )
+        assertTrue("Metric scale label should end with m or km", metricSpec.label.endsWith(" m") || metricSpec.label.endsWith(" km"))
+        assertTrue("Scale width should stay inside compact bounds", metricSpec.widthDp in 44f..128f)
+
+        val imperialSpec = com.example.sayarati.ui.components.computeScaleBarSpec(
+            zoom = 12.0,
+            latitude = 24.7136,
+            densityPxPerDp = 2.75f,
+            useMetric = false
+        )
+        assertTrue("Imperial scale label should end with ft or mi", imperialSpec.label.endsWith(" ft") || imperialSpec.label.endsWith(" mi"))
+        assertTrue(imperialSpec.widthDp in 44f..128f)
+    }
 }
+
 
 
 

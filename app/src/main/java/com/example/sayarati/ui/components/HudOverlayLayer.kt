@@ -308,34 +308,25 @@ fun DraggableHudSlot(
                 } else {
                     Modifier
                         .pointerInput(slotKey, allowLongPressSelect) {
-                            val dragSlop = viewConfiguration.touchSlop * 1.25f
+                            if (!allowLongPressSelect) return@pointerInput
+                            val moveCancelSlop = viewConfiguration.touchSlop * 1.25f
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                 val pointerId = down.id
                                 val startPos = down.position
                                 val startMs = System.currentTimeMillis()
-                                var dragging = false
-                                var longPressed = false
 
                                 while (true) {
                                     val elapsed = System.currentTimeMillis() - startMs
-                                    val waitMs = if (allowLongPressSelect && !dragging && !longPressed) {
-                                        (420L - elapsed).coerceAtLeast(16L)
-                                    } else {
-                                        Long.MAX_VALUE
-                                    }
-                                    val event = if (waitMs < Long.MAX_VALUE) {
-                                        withTimeoutOrNull(waitMs) { awaitPointerEvent(PointerEventPass.Initial) }
-                                    } else {
+                                    val waitMs = (450L - elapsed).coerceAtLeast(16L)
+                                    val event = withTimeoutOrNull(waitMs) {
                                         awaitPointerEvent(PointerEventPass.Initial)
                                     }
 
                                     if (event == null) {
-                                        // Held still past 420ms -> open direct resize/move handle right on this icon
-                                        longPressed = true
+                                        // Held still past 450ms -> enter Edit Mode cleanly with zero accidental drag
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         curOnDirectCustomize()
-                                        // Drain remaining events until finger up so click does not fire
                                         while (true) {
                                             val ev = awaitPointerEvent(PointerEventPass.Initial)
                                             val ch = ev.changes.firstOrNull { it.id == pointerId } ?: break
@@ -346,46 +337,12 @@ fun DraggableHudSlot(
                                     }
 
                                     val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                    if (!change.pressed) {
-                                        if (dragging) {
-                                            change.consume()
-                                            isDragging = false
-                                            val nextX = (dragCenterX / curW).coerceIn(0.0f, 1.0f)
-                                            val nextY = (dragCenterY / curH).coerceIn(0.0f, 1.0f)
-                                            curOnMove(nextX, nextY)
-                                        }
+                                    if (!change.pressed) break
+                                    val dx = change.position.x - startPos.x
+                                    val dy = change.position.y - startPos.y
+                                    if (hypot(dx.toDouble(), dy.toDouble()).toFloat() > moveCancelSlop) {
+                                        // User moved finger -> cancel long-press without accidentally dragging HUD
                                         break
-                                    }
-
-                                    val s = curScale
-                                    if (!dragging) {
-                                        val dx = (change.position.x - startPos.x) * s
-                                        val dy = (change.position.y - startPos.y) * s
-                                        if (hypot(dx.toDouble(), dy.toDouble()).toFloat() > dragSlop) {
-                                            dragging = true
-                                            isDragging = true
-                                            val vHalfW = (curSize.width * s) / 2f
-                                            val vHalfH = (curSize.height * s) / 2f
-                                            val loX = (curSafeEdge + vHalfW).coerceAtMost(curW / 2f)
-                                            val hiX = (curW - curSafeEdge - vHalfW).coerceAtLeast(loX)
-                                            val loY = (curSafeTop + vHalfH).coerceAtMost(curH / 2f)
-                                            val hiY = (curH - curSafeBottom - vHalfH).coerceAtLeast(loY)
-                                            dragCenterX = (curClampedCx + dx).coerceIn(loX, hiX)
-                                            dragCenterY = (curClampedCy + dy).coerceIn(loY, hiY)
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            change.consume()
-                                        }
-                                    } else {
-                                        val delta = change.positionChange()
-                                        change.consume()
-                                        val vHalfW = (curSize.width * s) / 2f
-                                        val vHalfH = (curSize.height * s) / 2f
-                                        val loX = (curSafeEdge + vHalfW).coerceAtMost(curW / 2f)
-                                        val hiX = (curW - curSafeEdge - vHalfW).coerceAtLeast(loX)
-                                        val loY = (curSafeTop + vHalfH).coerceAtMost(curH / 2f)
-                                        val hiY = (curH - curSafeBottom - vHalfH).coerceAtLeast(loY)
-                                        dragCenterX = (dragCenterX + delta.x * s).coerceIn(loX, hiX)
-                                        dragCenterY = (dragCenterY + delta.y * s).coerceIn(loY, hiY)
                                     }
                                 }
                             }

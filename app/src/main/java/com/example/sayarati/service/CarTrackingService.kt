@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -17,6 +18,10 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.location.LocationRequest
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -61,9 +66,9 @@ private object CarLocationApi31 {
 
     @SuppressLint("MissingPermission")
     fun requestFusedUpdates(context: Context, lm: LocationManager, listener: LocationListener) {
-        val req = LocationRequest.Builder(500L)
+        val req = LocationRequest.Builder(2_000L)
             .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
-            .setMinUpdateIntervalMillis(300L)
+            .setMinUpdateIntervalMillis(1_000L)
             .setMinUpdateDistanceMeters(0f)
             .build()
         lm.requestLocationUpdates(
@@ -84,6 +89,7 @@ data class TrackingStatus(
     val net: String = "—",
     val bt: String = "—",
     val pos: Pt? = null,
+    val altitudeMeters: Int? = null,
     val ignition: String = "on",
     val stolenMode: Boolean = false
 ) {
@@ -107,8 +113,19 @@ class CarTrackingService : Service() {
         const val MESH_QUEUE_FILE = "mesh_queue.jsonl"
         const val ACTION_POWER_ON = "com.example.sayarati.action.CAR_POWER_ON"
         const val ACTION_POWER_OFF = "com.example.sayarati.action.CAR_POWER_OFF"
+        const val CAR_MAX_ACCURACY_METERS = 35f
+        const val STATIONARY_PARK_SPEED_KMH = 2
+        const val STATIONARY_PARK_DURATION_MS = 8_000L
+        const val MOVING_SYNC_MIN_DISPLACEMENT_M = 10.0
         private const val CHANNEL_ID = "sayarati_tracking"
         private const val NOTIF_ID = 888
+
+        /** Strictly rejects cell-tower / coarse GPS fixes > 35m so the car pin never jumps. */
+        fun isAcceptableCarFix(loc: Location): Boolean {
+            if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) return false
+            if (kotlin.math.abs(loc.latitude) < 1e-6 && kotlin.math.abs(loc.longitude) < 1e-6) return false
+            return loc.hasAccuracy() && loc.accuracy > 0f && loc.accuracy <= CAR_MAX_ACCURACY_METERS
+        }
 
         private val _status = MutableStateFlow(TrackingStatus())
         val status: StateFlow<TrackingStatus> = _status.asStateFlow()
@@ -181,8 +198,12 @@ class CarTrackingService : Service() {
     private val fsRepo by lazy { SayaratiFirestoreRepository(this) }
     private val meshRelayedAt = ConcurrentHashMap<String, Long>()
     private val powerReceiverRegistered = AtomicBoolean(false)
+    private val networkCallbackRegistered = AtomicBoolean(false)
+    private var connectivityManager: ConnectivityManager? = null
 
     @Volatile private var latest: Pt? = null
+    @Volatile private var latestAltitudeMeters: Int? = null
+    @Volatile private var lastUploadedPt: Pt? = null
     @Volatile private var lastTrail: Pt? = null
     @Volatile private var latestSent = true
     @Volatile private var lastSentAt = 0L
@@ -194,7 +215,10 @@ class CarTrackingService : Service() {
     @Volatile private var btState = "—"
     @Volatile private var gpsState = "ينتظر إشارة القمر الصناعي…"
     @Volatile private var lastBleAt = 0L
-    private val gpsStabilizer = GpsStabilizer(coldStartMaxAccM = 160f, lockedMaxAccM = 50f)
+    private val gpsStabilizer = GpsStabilizer(
+        coldStartMaxAccM = CAR_MAX_ACCURACY_METERS,
+        lockedMaxAccM = CAR_MAX_ACCURACY_METERS
+    )
 
     // Ignition & Parking Security Telemetry
     @Volatile private var ignitionState: String = "on"
@@ -203,6 +227,21 @@ class CarTrackingService : Service() {
     @Volatile private var motionAlertAt: Long = 0L
     @Volatile private var parkedAnchor: Pt? = null
     @Volatile private var stolenModeActive: Boolean = false
+    @Volatile private var lowSpeedSinceMs: Long = 0L
+    @Volatile private var parkedUploadedForCurrentStop: Boolean = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            // Immediately retry cloud sync when cellular/Wi-Fi connectivity returns
+            latestSent = false
+            if (scope.isActive) {
+                scope.launch {
+                    pushLiveStateNow(force = true)
+                    flushMeshQueue()
+                }
+            }
+        }
+    }
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -210,10 +249,23 @@ class CarTrackingService : Service() {
                 Intent.ACTION_POWER_CONNECTED -> handlePowerOn()
                 Intent.ACTION_POWER_DISCONNECTED,
                 Intent.ACTION_SHUTDOWN -> handlePowerOff()
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                    // Immediately persist accurate parkedLocation when car Bluetooth disconnects
+                    val cur = latest
+                    if (cur != null && cur.acc <= CAR_MAX_ACCURACY_METERS.toInt()) {
+                        val now = System.currentTimeMillis()
+                        parkedAt = now
+                        parkedAnchor = cur
+                        parkedUploadedForCurrentStop = true
+                        latestSent = false
+                        emitStatus()
+                        scope.launch { pushLiveStateNow(force = true, includeParkedLocation = true) }
+                    }
+                }
                 Intent.ACTION_SCREEN_OFF -> {
                     // Flush current location right as head unit sleeps
                     latestSent = false
-                    scope.launch { pushLiveStateNow(force = true) }
+                    scope.launch { pushLiveStateNow(force = true, includeParkedLocation = (parkedAnchor != null)) }
                 }
             }
         }
@@ -236,6 +288,8 @@ class CarTrackingService : Service() {
         ignitionState = "on"
         engineStartedAt = now
         parkedAnchor = null
+        lowSpeedSinceMs = 0L
+        parkedUploadedForCurrentStop = false
         latestSent = false
         emitStatus()
         scope.launch { pushLiveStateNow(force = true) }
@@ -246,12 +300,13 @@ class CarTrackingService : Service() {
         ignitionState = "off"
         parkedAt = now
         parkedAnchor = latest
+        parkedUploadedForCurrentStop = true
         latestSent = false
         latest?.let { cur ->
             btState = ble?.broadcast(ownBeaconKey(), cur.lat, cur.lng, 0, highRate = stolenModeActive) ?: btState
         }
         emitStatus()
-        scope.launch { pushLiveStateNow(force = true) }
+        scope.launch { pushLiveStateNow(force = true, includeParkedLocation = true) }
     }
 
     private fun detectInitialPowerConnected(): Boolean {
@@ -390,10 +445,20 @@ class CarTrackingService : Service() {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(Intent.ACTION_SHUTDOWN)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }
         runCatching {
             ContextCompat.registerReceiver(this, powerReceiver, pFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
             powerReceiverRegistered.set(true)
+        }
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            connectivityManager = cm
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm?.registerNetworkCallback(req, networkCallback)
+            networkCallbackRegistered.set(true)
         }
 
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -493,6 +558,9 @@ class CarTrackingService : Service() {
         if (powerReceiverRegistered.compareAndSet(true, false)) {
             runCatching { unregisterReceiver(powerReceiver) }
         }
+        if (networkCallbackRegistered.compareAndSet(true, false)) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        }
         stopListening()
         ble?.stopBroadcast()
         ble?.stopScan()
@@ -536,6 +604,7 @@ class CarTrackingService : Service() {
             net = netState,
             bt = btState,
             pos = latest,
+            altitudeMeters = latestAltitudeMeters,
             ignition = ignitionState,
             stolenMode = stolenModeActive
         )
@@ -613,7 +682,7 @@ class CarTrackingService : Service() {
             val freshSeed = seedCandidates
                 .filter { loc ->
                     val ageSec = (nowNano - loc.elapsedRealtimeNanos) / 1_000_000_000.0
-                    ageSec in 0.0..300.0 && loc.accuracy in 0.1f..120f
+                    ageSec in 0.0..180.0 && isAcceptableCarFix(loc)
                 }
                 .minByOrNull { it.accuracy }
             if (freshSeed != null && latest == null) {
@@ -634,7 +703,15 @@ class CarTrackingService : Service() {
 
     private fun onFix(loc: Location) {
         lastRawCallbackAt = System.currentTimeMillis()
-        val fix = gpsStabilizer.process(loc, allowCoarseColdStart = (latest == null))
+        // Strict <= 35m accuracy filter so car marker NEVER jumps to a distant cell tower
+        if (!isAcceptableCarFix(loc)) {
+            if (latest == null && loc.accuracy > 0f) {
+                gpsState = "بانتظار دقة GPS أفضل من 35 م (الحالية ${loc.accuracy.roundToInt()} م)…"
+                emitStatus()
+            }
+            return
+        }
+        val fix = gpsStabilizer.process(loc, allowCoarseColdStart = false)
         if (fix == null) {
             if (latest == null && loc.accuracy > 0f) {
                 gpsState = "جاري تحسين دقة الـ GPS (${loc.accuracy.roundToInt()} م)…"
@@ -645,6 +722,9 @@ class CarTrackingService : Service() {
 
         val now = fix.timestampMs
         lastFixAt = now
+        if (loc.hasAltitude() && loc.altitude.isFinite()) {
+            latestAltitudeMeters = loc.altitude.roundToInt()
+        }
         val p = Pt(
             lat = fix.lat,
             lng = fix.lng,
@@ -659,6 +739,29 @@ class CarTrackingService : Service() {
 
         val spd = fix.speedKmh
         val prov = fix.provider
+
+        // Stationary auto-park detection: if speed < 2 km/h continuously for 8 seconds,
+        // immediately upload accurate parkedLocation so the phone gets the exact parking spot!
+        if (spd < STATIONARY_PARK_SPEED_KMH) {
+            if (lowSpeedSinceMs == 0L) {
+                lowSpeedSinceMs = now
+            } else if (!parkedUploadedForCurrentStop && now - lowSpeedSinceMs >= STATIONARY_PARK_DURATION_MS) {
+                parkedUploadedForCurrentStop = true
+                parkedAt = now
+                parkedAnchor = p
+                scope.launch { pushLiveStateNow(force = true, includeParkedLocation = true) }
+            }
+        } else {
+            lowSpeedSinceMs = 0L
+            parkedUploadedForCurrentStop = false
+            // Immediate push when moving >= 10m from last uploaded coordinate
+            val lastUp = lastUploadedPt
+            if (lastUp == null || lastUp.distanceTo(p) >= MOVING_SYNC_MIN_DISPLACEMENT_M) {
+                if (now - lastSentAt >= 2_000L) {
+                    scope.launch { pushLiveStateNow(force = true) }
+                }
+            }
+        }
 
         // Detect unauthorized towing/movement while car ignition is OFF (in sleep/standby mode)
         if (ignitionState == "off") {
@@ -740,13 +843,18 @@ class CarTrackingService : Service() {
         liveUploadJob = scope.launch {
             while (isActive) {
                 pushLiveStateNow(force = stolenModeActive)
-                val intervalMs = if (stolenModeActive) 1_000L else Keys.MOVING_UPLOAD_SECONDS * 1000L
+                val isMoving = (latest?.spd ?: 0) >= STATIONARY_PARK_SPEED_KMH
+                val intervalMs = when {
+                    stolenModeActive -> 1_000L
+                    isMoving -> 2_500L
+                    else -> Keys.MOVING_UPLOAD_SECONDS * 1000L
+                }
                 delay(intervalMs)
             }
         }
     }
 
-    private suspend fun pushLiveStateNow(force: Boolean) {
+    private suspend fun pushLiveStateNow(force: Boolean, includeParkedLocation: Boolean = false) {
         val now = System.currentTimeMillis()
         val cur = latest
         // Keep BLE beacon refreshed even when parked (max rate in Stolen Mode)
@@ -763,9 +871,10 @@ class CarTrackingService : Service() {
         }
         if (cur == null) return
 
-        val due = force || stolenModeActive || !latestSent || (now - lastSentAt >= Keys.PARKED_HEARTBEAT_SECONDS * 1000L)
+        val due = force || includeParkedLocation || stolenModeActive || !latestSent || (now - lastSentAt >= Keys.PARKED_HEARTBEAT_SECONDS * 1000L)
         if (!due) return
 
+        val parkedPt = if (includeParkedLocation) (parkedAnchor ?: cur) else null
         val uid = currentUidOrNull()
         if (!uid.isNullOrBlank()) {
             val res = kotlinx.coroutines.withTimeoutOrNull(4_500L) {
@@ -780,12 +889,16 @@ class CarTrackingService : Service() {
                     ignition = ignitionState,
                     engineStartedAt = engineStartedAt,
                     parkedAt = parkedAt,
-                    motionAlertAt = motionAlertAt
+                    motionAlertAt = motionAlertAt,
+                    parkedLat = parkedPt?.lat,
+                    parkedLng = parkedPt?.lng,
+                    parkedAcc = parkedPt?.acc
                 )
             }
             if (res?.isSuccess == true) {
                 latestSent = true
                 lastSentAt = now
+                lastUploadedPt = cur
                 netState = "متصل"
             } else {
                 val qSize = FileStore.readAll(QUEUE_FILE).size

@@ -70,6 +70,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.sayarati.data.AppPrefs
+import com.example.sayarati.data.HudLayoutManager
 import com.example.sayarati.data.SayaratiFirestoreRepository
 import com.example.sayarati.model.AppMode
 import com.example.sayarati.service.CarTrackingService
@@ -112,6 +113,7 @@ class MainActivity : ComponentActivity() {
         if (!AppPrefs.isInitialized()) {
             runCatching { AppPrefs.init(applicationContext) }
         }
+        runCatching { HudLayoutManager.init(applicationContext) }
         runCatching { com.example.sayarati.service.VoiceEngine.init(applicationContext) }
         com.example.sayarati.service.HumanArabicVoiceService.startAutoDownloadAfterAppCheck()
         runCatching {
@@ -156,7 +158,12 @@ class MainActivity : ComponentActivity() {
     private fun applyImmersiveFullscreen() {
         runCatching {
             WindowCompat.setDecorFitsSystemWindows(window, false)
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            val allowAutoLock = AppPrefs.isInitialized() && AppPrefs.autoScreenLock.value
+            if (allowAutoLock) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 window.attributes = window.attributes.apply {
                     layoutInDisplayCutoutMode =
@@ -300,6 +307,7 @@ private fun SayaratiRoot(
     val hasSecurityPin by AppPrefs.hasSecurityPin.collectAsState()
     val pendingIntent by pendingIntentFlow.collectAsState()
     var subScreen by remember { mutableStateOf(SubScreen.NONE) }
+    var pendingMapAction by remember { mutableStateOf<String?>(null) }
     var activeToast by remember { mutableStateOf<String?>(null) }
 
     // Stolen Mode Owner PIN gate for Car Head-Unit (protects Settings, mode switch, sign-out & stopping tracking)
@@ -395,6 +403,33 @@ private fun SayaratiRoot(
                             vm.emitToast("🔒 تعذّر إيقاف التتبع — رمز PIN مطلوب")
                         }
                     }
+                },
+                onOpenLayers = {
+                    pendingMapAction = "layers_0"
+                    subScreen = SubScreen.NONE
+                },
+                onOpenOfflineMaps = {
+                    pendingMapAction = "offline"
+                    subScreen = SubScreen.NONE
+                },
+                onOpenMapOverlays = {
+                    pendingMapAction = "layers_2"
+                    subScreen = SubScreen.NONE
+                },
+                onOpenHudCustomize = {
+                    pendingMapAction = "hud_edit"
+                    subScreen = SubScreen.NONE
+                },
+                onOpenGpxManager = {
+                    pendingMapAction = "layers_1"
+                    subScreen = SubScreen.NONE
+                },
+                onOpenNavPrefs = {
+                    pendingMapAction = "nav_prefs"
+                    subScreen = SubScreen.NONE
+                },
+                onSyncNow = {
+                    vm.refreshCarLocationNow(silent = false)
                 }
             )
             SubScreen.QR_SCANNER -> QrScannerScreen(
@@ -414,6 +449,8 @@ private fun SayaratiRoot(
                 AppMode.CAR -> MainMapScreen(
                     vm = vm,
                     isPhone = false,
+                    pendingMapAction = pendingMapAction,
+                    onConsumeMapAction = { pendingMapAction = null },
                     onOpenSettings = {
                         runWithCarStolenPinGate("فتح إعدادات شاشة السيارة") {
                             subScreen = SubScreen.SETTINGS
@@ -428,6 +465,8 @@ private fun SayaratiRoot(
                 AppMode.PHONE -> MainMapScreen(
                     vm = vm,
                     isPhone = true,
+                    pendingMapAction = pendingMapAction,
+                    onConsumeMapAction = { pendingMapAction = null },
                     onOpenSettings = { subScreen = SubScreen.SETTINGS },
                     onOpenQrScanner = { subScreen = SubScreen.QR_SCANNER }
                 )

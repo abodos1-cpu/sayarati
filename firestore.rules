@@ -25,6 +25,16 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isValidParkedLocation(loc) {
+      return loc is map &&
+        loc.keys().hasAll(['lat', 'lng', 'acc', 'parkedAt']) &&
+        loc.keys().hasOnly(['lat', 'lng', 'acc', 'parkedAt']) &&
+        loc.lat is number && loc.lat >= -90 && loc.lat <= 90 &&
+        loc.lng is number && loc.lng >= -180 && loc.lng <= 180 &&
+        loc.acc is int && loc.acc >= 0 && loc.acc <= 10000 &&
+        loc.parkedAt is int && loc.parkedAt >= 0;
+    }
+
     function isValidCarState(data, userId) {
       return data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
         data.carName is string && data.carName.size() >= 1 && data.carName.size() <= 60 &&
@@ -37,6 +47,7 @@ service cloud.firestore {
         (!('ignition' in data) || (data.ignition is string && data.ignition in ['on', 'off', 'unknown'])) &&
         (!('engineStartedAt' in data) || (data.engineStartedAt is int && data.engineStartedAt >= 0)) &&
         (!('parkedAt' in data) || (data.parkedAt is int && data.parkedAt >= 0)) &&
+        (!('parkedLocation' in data) || isValidParkedLocation(data.parkedLocation)) &&
         (!('motionAlertAt' in data) || (data.motionAlertAt is int && data.motionAlertAt >= 0)) &&
         (!('stolenMode' in data) || data.stolenMode is bool) &&
         (!('stolenActivatedAt' in data) || (data.stolenActivatedAt is int && data.stolenActivatedAt >= 0)) &&
@@ -97,13 +108,13 @@ service cloud.firestore {
       allow list: if isOwner(userId);
       allow create: if isOwner(userId) && isValidId(carId) &&
         incoming().keys().hasAll(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'ignition', 'engineStartedAt', 'parkedAt', 'motionAlertAt', 'stolenMode', 'stolenActivatedAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'ignition', 'engineStartedAt', 'parkedAt', 'parkedLocation', 'motionAlertAt', 'stolenMode', 'stolenActivatedAt', 'createdAt', 'updatedAt']) &&
         isValidCarState(incoming(), userId);
       allow update: if isValidCarState(incoming(), userId) &&
         isOwner(userId) && isValidId(carId) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'ignition', 'engineStartedAt', 'parkedAt', 'motionAlertAt', 'stolenMode', 'stolenActivatedAt', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['carName', 'lat', 'lng', 'spd', 'acc', 'hdg', 'recordedAt', 'ignition', 'engineStartedAt', 'parkedAt', 'parkedLocation', 'motionAlertAt', 'stolenMode', 'stolenActivatedAt', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(carId);
     }
 

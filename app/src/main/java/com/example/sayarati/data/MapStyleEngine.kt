@@ -1264,7 +1264,7 @@ object MapStyleEngine {
             sizeExpr: Any,
             color: String = "#0F172A",
             haloColor: String = "#FFFFFF",
-            haloWidth: Double = 2.4,
+            haloWidth: Double = 2.2,
             linePlacement: Boolean = false,
             textOptional: Boolean = false
         ): JSONObject = JSONObject().apply {
@@ -1279,7 +1279,7 @@ object MapStyleEngine {
                     put("symbol-placement", "line")
                     put("text-rotation-alignment", "map")
                     put("text-max-angle", 30)
-                    put("symbol-spacing", 260)
+                    put("symbol-spacing", 320)
                 } else {
                     put("text-rotation-alignment", "viewport")
                     put("icon-rotation-alignment", "viewport")
@@ -1630,9 +1630,17 @@ object MapStyleEngine {
     }
 
     internal fun tuneSymbol(l: JSONObject, layout: JSONObject, id: String) {
+        val sourceLayer = l.optString("source-layer").lowercase(Locale.US)
         val isShieldOrNumber = hasAny(id, listOf("housenumber", "shield", "ref"))
         val isRoadLabel = !isShieldOrNumber && (
-            hasAny(id, listOf("highway-name", "road-name", "road_name", "street", "motorway", "trunk", "primary", "secondary", "tertiary", "path")) ||
+            sourceLayer == "transportation_name" ||
+                hasAny(
+                    id,
+                    listOf(
+                        "road_label", "road-label", "highway-name", "road-name", "road_name",
+                        "street", "motorway", "trunk", "primary", "secondary", "tertiary", "path"
+                    )
+                ) ||
                 layout.optString("symbol-placement") == "line" ||
                 layout.optString("symbol-placement") == "line-center"
             )
@@ -1650,7 +1658,7 @@ object MapStyleEngine {
             layout.put("text-rotation-alignment", "map")
             layout.put("text-pitch-alignment", "viewport")
             layout.put("text-max-angle", 30)
-            layout.put("symbol-spacing", 280)
+            layout.put("symbol-spacing", 320)
             layout.put("text-padding", 4)
             layout.put("text-size", JSONArray("""["interpolate",["linear"],["zoom"],11,10.0,14,12.2,17,14.5,19,16.5]"""))
         } else {
@@ -2027,7 +2035,7 @@ object MapStyleEngine {
                         if (layout.has("text-field")) {
                             paint.put("text-color", p.label)
                             paint.put("text-halo-color", p.halo)
-                            paint.put("text-halo-width", 2.6)
+                            paint.put("text-halo-width", 2.2)
                             paint.put("text-halo-blur", 0.35)
                             if (!hasAny(id, listOf("housenumber", "shield", "ref"))) {
                                 val nameExpr = JSONArray("""["coalesce",["get","name:ar"],["get","name_ar"],["get","name"],["get","name:latin"],["get","name:en"]]""")
@@ -2166,7 +2174,7 @@ object MapStyleEngine {
 
             val textColor = if (isDarkBase) "#FFFFFF" else "#0F172A"
             val haloColor = if (isDarkBase) "#0B1220" else "#FFFFFF"
-            val haloWidth = if (isDarkBase) 2.2 else 2.4
+            val haloWidth = 2.2
 
             val roadLayers = mutableListOf<JSONObject>()
             val symbolLayers = mutableListOf<JSONObject>()

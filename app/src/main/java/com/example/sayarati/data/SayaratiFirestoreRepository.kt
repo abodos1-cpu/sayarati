@@ -83,6 +83,7 @@ data class CarStateDoc(
     val ignition: String = "unknown",
     val engineStartedAt: Long = 0L,
     val parkedAt: Long = 0L,
+    val parkedLocation: Map<String, Any>? = null,
     val motionAlertAt: Long = 0L,
     val stolenMode: Boolean = false,
     val stolenActivatedAt: Long = 0L,
@@ -361,6 +362,9 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         engineStartedAt: Long = 0L,
         parkedAt: Long = 0L,
         motionAlertAt: Long = 0L,
+        parkedLat: Double? = null,
+        parkedLng: Double? = null,
+        parkedAcc: Int? = null,
         carId: String = "primary"
     ): Result<Unit> {
         var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/cars/$carId"
@@ -371,20 +375,31 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
             val safeIgnition = if (ignition in setOf("on", "off", "unknown")) ignition else "unknown"
             val ref = db.collection("users").document(uid).collection("cars").document(safeId)
             docPath = ref.path
-            val updateFields = mapOf(
-                "carName" to safeName,
-                "lat" to lat.coerceIn(-90.0, 90.0),
-                "lng" to lng.coerceIn(-180.0, 180.0),
-                "spd" to spd.coerceIn(0, 400).toLong(),
-                "acc" to acc.coerceIn(0, 10000).toLong(),
-                "hdg" to hdg.coerceIn(-1, 360).toLong(),
-                "recordedAt" to recordedAt.coerceAtLeast(0L),
-                "ignition" to safeIgnition,
-                "engineStartedAt" to engineStartedAt.coerceAtLeast(0L),
-                "parkedAt" to parkedAt.coerceAtLeast(0L),
-                "motionAlertAt" to motionAlertAt.coerceAtLeast(0L),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
+            val updateFields = LinkedHashMap<String, Any>().apply {
+                put("carName", safeName)
+                put("lat", lat.coerceIn(-90.0, 90.0))
+                put("lng", lng.coerceIn(-180.0, 180.0))
+                put("spd", spd.coerceIn(0, 400).toLong())
+                put("acc", acc.coerceIn(0, 10000).toLong())
+                put("hdg", hdg.coerceIn(-1, 360).toLong())
+                put("recordedAt", recordedAt.coerceAtLeast(0L))
+                put("ignition", safeIgnition)
+                put("engineStartedAt", engineStartedAt.coerceAtLeast(0L))
+                put("parkedAt", parkedAt.coerceAtLeast(0L))
+                put("motionAlertAt", motionAlertAt.coerceAtLeast(0L))
+                if (parkedLat != null && parkedLng != null && parkedAt > 0L) {
+                    put(
+                        "parkedLocation",
+                        mapOf(
+                            "lat" to parkedLat.coerceIn(-90.0, 90.0),
+                            "lng" to parkedLng.coerceIn(-180.0, 180.0),
+                            "acc" to (parkedAcc ?: acc).coerceIn(0, 10000).toLong(),
+                            "parkedAt" to parkedAt.coerceAtLeast(0L)
+                        )
+                    )
+                }
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
             val createFields = HashMap<String, Any>(updateFields).apply {
                 put("userId", uid)
                 put("createdAt", FieldValue.serverTimestamp())

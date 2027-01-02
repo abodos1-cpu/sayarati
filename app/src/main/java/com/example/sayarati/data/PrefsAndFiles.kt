@@ -289,6 +289,12 @@ object AppPrefs {
     private val _hiddenDesertCategories = MutableStateFlow<Set<String>>(emptySet())
     val hiddenDesertCategories: StateFlow<Set<String>> = _hiddenDesertCategories.asStateFlow()
 
+    private val _useMetricUnits = MutableStateFlow(true)
+    val useMetricUnits: StateFlow<Boolean> = _useMetricUnits.asStateFlow()
+
+    private val _autoScreenLock = MutableStateFlow(false)
+    val autoScreenLock: StateFlow<Boolean> = _autoScreenLock.asStateFlow()
+
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
         TabDef("history", "السجل", Icons.Filled.History),
@@ -411,6 +417,18 @@ object AppPrefs {
         _nightRoadDimmer.value = safeGetBoolean("night_road_dimmer_v1", false)
         _towerOperatorFilter.value = safeGetInt("tower_operator_filter_v1", 0)
         _hiddenDesertCategories.value = safePrefs()?.getStringSet("hidden_desert_cats_v1", emptySet())?.toSet() ?: emptySet()
+        _useMetricUnits.value = safeGetBoolean("use_metric_units_v1", true)
+        _autoScreenLock.value = safeGetBoolean("auto_screen_lock_v1", false)
+    }
+
+    fun setUseMetricUnits(metric: Boolean) {
+        _useMetricUnits.value = metric
+        editPrefs { putBoolean("use_metric_units_v1", metric) }
+    }
+
+    fun setAutoScreenLock(autoLock: Boolean) {
+        _autoScreenLock.value = autoLock
+        editPrefs { putBoolean("auto_screen_lock_v1", autoLock) }
     }
 
     fun setDesertCategoryVisible(groupId: String, visible: Boolean) {

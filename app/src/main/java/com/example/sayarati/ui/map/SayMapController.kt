@@ -68,6 +68,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -317,6 +318,7 @@ class SayMapController {
         addedHazardImages.clear()
         addedSearchImages.clear()
         ensureBaseSourcesAndLayers(s)
+        enforceUprightArabicLabels(s)
         // Always immediately re-attach built-in Saudi gazetteer (saudi_gazetteer.tsv.gz) + imported GPX landmarks
         // on EVERY baseId or themeId change!
         val cfg = MapStyleEngine.config.value
@@ -356,6 +358,56 @@ class SayMapController {
         }
         refreshCarProjection(AppPrefs.carIcon.value)
         refreshUserProjection()
+    }
+
+    /**
+     * Post-enforces upright Arabic rendering across EVERY loaded SymbolLayer in MapLibre:
+     * - Road/transportation layers stay aligned along the road (`map`) with `text-keep-upright = true`,
+     *   `text-pitch-alignment = viewport`, `symbol-spacing = 320`, and crisp 2.2px halo.
+     * - Place, POI, and desert name layers stay strictly `viewport`-aligned and upright at every bearing/tilt.
+     */
+    private fun enforceUprightArabicLabels(s: Style) {
+        val isDark = MapStyleEngine.config.value.isDarkBase
+        val haloColor = if (isDark) "#0B1220" else "#FFFFFF"
+        val iconOnlyLayers = setOf("say-car-layer", "say-user-arrow", "say-tower-icon")
+        s.layers.forEach { layer ->
+            val sym = layer as? SymbolLayer ?: return@forEach
+            val id = sym.id.lowercase(Locale.US)
+            if (id in iconOnlyLayers) return@forEach
+            val isRoadLayer = id.contains("road_label") ||
+                id.contains("road-label") ||
+                id.contains("transportation_name") ||
+                id.contains("highway-name") ||
+                id.contains("road-name") ||
+                id.contains("road_name") ||
+                id.contains("street")
+            runCatching {
+                if (isRoadLayer) {
+                    sym.setProperties(
+                        PropertyFactory.textKeepUpright(true),
+                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_MAP),
+                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.symbolSpacing(320f),
+                        PropertyFactory.textHaloColor(haloColor),
+                        PropertyFactory.textHaloWidth(2.2f),
+                        PropertyFactory.textLetterSpacing(0f)
+                    )
+                } else if (
+                    id.contains("place") ||
+                    id.contains("poi") ||
+                    id.contains("desert") ||
+                    id.contains("names") ||
+                    id.contains("label")
+                ) {
+                    sym.setProperties(
+                        PropertyFactory.textKeepUpright(true),
+                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textLetterSpacing(0f)
+                    )
+                }
+            }
+        }
     }
 
     /** Re-populates say-names-src from cached + live OsmNamesRepo (saudi_gazetteer.tsv.gz + custom GPX pack) on every style/theme switch. */

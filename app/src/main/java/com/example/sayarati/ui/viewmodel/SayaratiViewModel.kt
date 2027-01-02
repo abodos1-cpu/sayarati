@@ -154,6 +154,7 @@ data class IdentifyUiState(
 
 data class SpeedUiState(
     val speed: Int = 0,
+    val altitudeMeters: Int? = null,
     val limit: Int? = null,
     val fallback: Int = 140,
     val over: Boolean = false,
@@ -161,6 +162,25 @@ data class SpeedUiState(
     val avgZoneSpeed: Int? = null,
     val inAvgSpeedZone: Boolean = false
 )
+
+/**
+ * Formats car location age in clear Arabic ("الآن", "قبل 15 ثانية", "قبل 5 دقائق")
+ * and returns `isStaleOver2Min = true` whenever the fix is older than 2 minutes.
+ */
+fun formatCarFreshnessArabic(updatedAtMs: Long, nowMs: Long = System.currentTimeMillis()): Pair<String, Boolean> {
+    if (updatedAtMs <= 0L) return "غير متزامن" to true
+    val diffSec = ((nowMs - updatedAtMs) / 1000L).coerceAtLeast(0L)
+    val stale = diffSec > 120L
+    val text = when {
+        diffSec < 15L -> "الآن"
+        diffSec < 60L -> "قبل $diffSec ثانية"
+        diffSec < 120L -> "قبل دقيقة"
+        diffSec < 3600L -> "قبل ${diffSec / 60L} دقيقة"
+        diffSec < 7200L -> "قبل ساعة"
+        else -> "قبل ${diffSec / 3600L} ساعة"
+    }
+    return text to stale
+}
 
 data class PhoneUiState(
     val paired: Boolean = false,
@@ -645,7 +665,7 @@ class SayaratiViewModel(
             CarTrackingService.status.collect { st ->
                 if (AppPrefs.mode.value == AppMode.CAR && st.pos != null) {
                     applyCarFix(st.pos.lat, st.pos.lng, st.pos)
-                    updateSpeed(st.pos.lat, st.pos.lng, st.pos.spd, st.pos.hdg)
+                    updateSpeed(st.pos.lat, st.pos.lng, st.pos.spd, st.pos.hdg, st.altitudeMeters)
                 }
             }
         }
@@ -2214,7 +2234,8 @@ class SayaratiViewModel(
                 mapController.goTo(displayLat, displayLng, 15.5)
             }
             if (fromLiveStream) {
-                updateSpeed(displayLat, displayLng, fix.speedKmh, displayHdg)
+                val altM = if (loc.hasAltitude() && loc.altitude.isFinite()) loc.altitude.roundToInt() else null
+                updateSpeed(displayLat, displayLng, fix.speedKmh, displayHdg, altM)
                 if (navState.active) {
                     updateNavProgress(displayLat, displayLng, fix.accuracyM)
                 }
@@ -2593,6 +2614,66 @@ class SayaratiViewModel(
                     // Drop gracefully back to continuous BALANCED foreground scan
                     startConfiguredMeshScan(lowLatency = false, showSignalToast = false)
                 }
+            }
+        }
+    }
+
+    /**
+     * Called on Activity ON_RESUME in Phone mode or when user taps «تحديث الآن»:
+     * immediately fetches latest car state from Firestore server (bypassing stale cache)
+     * and boosts local BLE scanning for fast (< 50m) proximity lock.
+     */
+    fun onAppResumed(isPhone: Boolean) {
+        if (isPhone) {
+            refreshCarLocationNow(silent = true)
+        }
+    }
+
+    fun refreshCarLocationNow(silent: Boolean = false) {
+        boostBleForCarSearch()
+        viewModelScope.launch {
+            var updated = false
+            if (activeUid.isNotBlank()) {
+                val res = withTimeoutOrNull(4_500L) { fsRepo.fetchCarStateOnce(serverFirst = true) }
+                val doc = res?.getOrNull()
+                if (doc != null && (doc.lat != 0.0 || doc.lng != 0.0)) {
+                    val now = System.currentTimeMillis()
+                    val up = doc.updatedAt?.toDate()?.time ?: doc.recordedAt
+                    val parkedMap = doc.parkedLocation
+                    val parkedLat = (parkedMap?.get("lat") as? Number)?.toDouble()
+                    val parkedLng = (parkedMap?.get("lng") as? Number)?.toDouble()
+                    val parkedAcc = (parkedMap?.get("acc") as? Number)?.toInt()
+                    val useParked = doc.ignition == "off" && parkedLat != null && parkedLng != null
+                    val finalLat = if (useParked) parkedLat!! else doc.lat
+                    val finalLng = if (useParked) parkedLng!! else doc.lng
+                    val finalAcc = if (useParked) (parkedAcc ?: doc.acc.toInt()) else doc.acc.toInt()
+                    val p = Pt(finalLat, finalLng, doc.recordedAt, spd = doc.spd.toInt(), acc = finalAcc, hdg = doc.hdg.toInt())
+                    lastFirestoreCarRecordedAt = doc.recordedAt
+                    val cur = _phone.value
+                    val btRecent = (now - cur.lastBtAt) < 12_000L
+                    _phone.value = cur.copy(
+                        paired = true,
+                        carId = cur.carId.ifBlank { doc.id.ifEmpty { "primary" } },
+                        carName = doc.carName.ifBlank { cur.carName },
+                        ignition = doc.ignition,
+                        engineStartedAt = doc.engineStartedAt,
+                        parkedAt = doc.parkedAt,
+                        lastNetAt = up.coerceAtLeast(cur.lastNetAt),
+                        stolenMode = doc.stolenMode,
+                        stolenActivatedAt = doc.stolenActivatedAt
+                    )
+                    updatePhoneCar(p, up.takeIf { it > 0L } ?: now, if (btRecent) "both" else "net", doc.ignition, doc.engineStartedAt, doc.motionAlertAt)
+                    updated = true
+                }
+            }
+            if (!updated && AppPrefs.traccarConfig.value.isConfigured) {
+                updated = pollObdTrackerIfNeeded(force = true)
+            }
+            if (!updated) {
+                pollRemoteCar()
+            }
+            if (!silent) {
+                emitToast(if (updated) "✅ تم تحديث موقع السيارة الآن" else "📡 جاري البحث عبر البلوتوث والسحابة…")
             }
         }
     }
@@ -4773,7 +4854,7 @@ class SayaratiViewModel(
         _speed.value = _speed.value.copy(fallback = AppPrefs.speedFallback)
     }
 
-    private fun updateSpeed(lat: Double, lng: Double, kmh: Int, hdg: Int = -1) {
+    private fun updateSpeed(lat: Double, lng: Double, kmh: Int, hdg: Int = -1, altitudeMeters: Int? = null) {
         val now = System.currentTimeMillis()
         val fallbackHdg = if (AppPrefs.mode.value == AppMode.PHONE) mapController.userHeading else mapController.heading
         val headingDeg = if (hdg >= 0) hdg.toDouble() else fallbackHdg.takeIf { it >= 0.0 }
@@ -4882,6 +4963,7 @@ class SayaratiViewModel(
         }
         _speed.value = cur.copy(
             speed = kmh,
+            altitudeMeters = altitudeMeters ?: cur.altitudeMeters,
             over = over,
             camDist = nearestCam,
             avgZoneSpeed = avgSpd,

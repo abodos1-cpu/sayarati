@@ -155,6 +155,30 @@ test("Owner can create and update CarState, LookSettings, and TrailPoint", async
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+  // Owner can upload accurate parkedLocation map and invalid parkedLocation is rejected
+  await assertSucceeds(
+    carRef.update({
+      parkedAt: Date.now() - 1500,
+      parkedLocation: {
+        lat: 24.715,
+        lng: 46.676,
+        acc: 8,
+        parkedAt: Date.now() - 1500,
+      },
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertFails(
+    carRef.update({
+      parkedLocation: {
+        lat: 999.0,
+        lng: 46.676,
+        acc: 8,
+        parkedAt: Date.now() - 1500,
+      },
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
   // Invalid ignition enum must be denied
   await assertFails(
     carRef.update({
