@@ -282,6 +282,7 @@ class SayMapController {
         m.uiSettings.isCompassEnabled = false
         m.uiSettings.isAttributionEnabled = false
         m.uiSettings.isLogoEnabled = false
+        syncRotationPolicyForActiveStyle()
         m.addOnCameraMoveListener {
             val pos = m.cameraPosition
             _camera.value = CameraSnapshot(
@@ -327,6 +328,7 @@ class SayMapController {
         ensureTopVectorRoadLabelsIfCourseUp(s)
         ensureBaseSourcesAndLayers(s)
         enforceUprightArabicLabels(s)
+        syncRotationPolicyForActiveStyle()
         // Always immediately re-attach built-in Saudi gazetteer (saudi_gazetteer.tsv.gz) + imported GPX landmarks
         // on EVERY baseId or themeId change!
         val cfg = MapStyleEngine.config.value
@@ -378,6 +380,25 @@ class SayMapController {
         if (kotlin.math.abs(bearingDeg - lastLabelSyncBearing) >= 15.0) {
             lastLabelSyncBearing = bearingDeg
             style?.let { enforceUprightArabicLabels(it) }
+        }
+    }
+
+    /**
+     * Enforces North-Up lock on static raster maps (Google Road/Hybrid/Satellite/Esri/etc.)
+     * so baked-in raster street text never turns upside-down while the car/user marker arrow
+     * continues rotating freely. On pure vector maps (`openfreemap_vector`), full 360° rotation
+     * and Course-Up stay enabled with upright Arabic symbol labels.
+     */
+    fun syncRotationPolicyForActiveStyle() {
+        val m = map ?: return
+        val lockNorth = AppPrefs.lockNorthUpOnRaster.value && MapStyleEngine.isRasterBakedTextStyle()
+        runCatching {
+            m.uiSettings.isRotateGesturesEnabled = !lockNorth
+            if (lockNorth && kotlin.math.abs(m.cameraPosition.bearing) > 0.5) {
+                val cur = m.cameraPosition
+                val pos = CameraPosition.Builder(cur).bearing(0.0).build()
+                m.animateCamera(CameraUpdateFactory.newCameraPosition(pos), 220)
+            }
         }
     }
 
@@ -2618,6 +2639,9 @@ class SayMapController {
         val prevLng = lastFollowLng
         val movedM = if (prevLat != null && prevLng != null) GeoMath.meters(prevLat, prevLng, lat, lng) else 999.0
         val lockRasterNorthUp = AppPrefs.lockNorthUpOnRaster.value && MapStyleEngine.isRasterBakedTextStyle()
+        if (m.uiSettings.isRotateGesturesEnabled == lockRasterNorthUp) {
+            m.uiSettings.isRotateGesturesEnabled = !lockRasterNorthUp
+        }
         val desiredBearing = when {
             lockRasterNorthUp -> 0.0
             mode == FollowMode.HEADING && heading != null && speed >= 3 -> heading

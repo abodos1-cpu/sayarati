@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -174,6 +175,7 @@ fun LayersSheetContent(
     val displayMode by AppPrefs.displayMode.collectAsState()
     val hiddenDesertCats by AppPrefs.hiddenDesertCategories.collectAsState()
     val isNightUi by vm.isNightUi.collectAsState()
+    val lockNorthUp by AppPrefs.lockNorthUpOnRaster.collectAsState()
     val solarHint by vm.solarHint.collectAsState()
     val towersSyncing by vm.towersSyncing.collectAsState()
     val towersMetaRev by vm.towersMetaRev.collectAsState()
@@ -258,72 +260,88 @@ fun LayersSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .fillMaxHeight(0.88f)
             .background(LightMinimalCard)
             .navigationBarsPadding()
             .testTag("layers_sheet_light_minimal")
     ) {
-        // Header Row
+        // Header Row (clean spacing + deduplicated day/night solar badge)
+        val cleanSolar = solarHint
+            .removePrefix("نهاري • ")
+            .removePrefix("ليلي • ")
+            .removePrefix("نهاري")
+            .removePrefix("ليلي")
+            .trim()
+            .trimStart('•', ' ')
+        val modeBadgeText = buildString {
+            append(if (isNightUi) "ليلي" else "نهاري")
+            if (cleanSolar.isNotEmpty()) {
+                append(" • ")
+                append(cleanSolar)
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = "مصدر الخريطة والطبقات",
                 color = LightMinimalTextPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             Text(
-                text = if (isNightUi) "ليلي • $solarHint" else "نهاري • $solarHint",
+                text = modeBadgeText,
                 color = LightMinimalTextSecondary,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
-        // Clean 3-Tab Strip with crisp #1E88E5 2.5dp bottom underline indicator
+        // Fixed-height 3-Tab Strip (48.dp) with crisp #1E88E5 bottom underline indicator
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp)
+                .height(48.dp)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             val tabs = listOf(
                 Triple(0, "خرائط الإنترنت", "layers_tab_online"),
-                Triple(1, "خرائط بدون إنترنت", "layers_tab_offline"),
+                Triple(1, "بدون إنترنت", "layers_tab_offline"),
                 Triple(2, "أغطية تراكمية", "layers_tab_overlays")
             )
             tabs.forEach { (idx, label, tag) ->
                 val active = selectedTab == idx
-                Column(
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .height(48.dp)
                         .clickable { selectedTab = idx }
-                        .testTag(tag),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Bottom
+                        .testTag(tag)
                 ) {
+                    Text(
+                        text = label,
+                        color = if (active) LightMinimalBlue else LightMinimalTextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 4.dp)
+                    )
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (active) LightMinimalBlue else LightMinimalTextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
                             .fillMaxWidth(0.84f)
                             .height(2.5.dp)
                             .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
@@ -334,12 +352,13 @@ fun LayersSheetContent(
         }
         HorizontalDivider(thickness = 0.7.dp, color = LightMinimalDivider)
 
-        // Scrollable Tab Body
+        // Scrollable Tab Body (takes all remaining vertical height below fixed tab bar)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 16.dp)
+                .padding(bottom = 20.dp)
         ) {
             when (selectedTab) {
                 // ── TAB 1: خرائط الإنترنت ─────────────────────────────────
@@ -470,6 +489,7 @@ fun LayersSheetContent(
                     onlineMaps.forEachIndexed { idx, bm ->
                         val selected = cfg.baseId == bm.id
                         val mapIcon = when {
+                            bm.id == "openfreemap_vector" -> Icons.Outlined.Map
                             bm.id.contains("sat") || bm.id.contains("hybrid") || bm.id.contains("esri") ->
                                 Icons.Outlined.SatelliteAlt
                             bm.id.contains("topo") || bm.id.contains("terrain") ->
@@ -493,8 +513,37 @@ fun LayersSheetContent(
                                     }
                                 }
                             } else null,
-                            onClick = { MapStyleEngine.setBase(bm.id) }
+                            onClick = {
+                                MapStyleEngine.setBase(bm.id)
+                                if (lockNorthUp && MapStyleEngine.isRasterBakedTextStyle(cfg.copy(baseId = bm.id))) {
+                                    vm.emitToast("اتجاه الشمال للحفاظ على وضوح نصوص صور جوجل")
+                                }
+                            }
                         )
+                        if (selected && lockNorthUp && MapStyleEngine.isRasterBakedTextStyle(cfg)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(LightMinimalBlue.copy(alpha = 0.06f))
+                                    .padding(horizontal = 20.dp, vertical = 7.dp)
+                                    .testTag("raster_north_lock_note"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Explore,
+                                    contentDescription = null,
+                                    tint = LightMinimalBlue,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "اتجاه الشمال للحفاظ على وضوح نصوص صور جوجل",
+                                    color = LightMinimalTextSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
                         if (bm.id == "google_road" && selected) {
                             Row(
                                 modifier = Modifier

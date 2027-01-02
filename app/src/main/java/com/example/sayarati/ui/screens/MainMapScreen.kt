@@ -1461,10 +1461,10 @@ fun MainMapScreen(
             // Bottom-Center: Crisp Dark Map Scale Bar (never overlaps Desert Strip, bottom nav bar, or destination cards!)
             if (!hudEditMode && !hasContextualCard && !hasAdvisorOverlay) {
                 val scaleBottomPad = when {
-                    isModernMinimalLayout && drivingEnvMode == DrivingEnvMode.DESERT -> 76.dp
-                    isModernMinimalLayout -> 14.dp
-                    drivingEnvMode == DrivingEnvMode.DESERT -> 152.dp
-                    else -> 94.dp
+                    isModernMinimalLayout && drivingEnvMode == DrivingEnvMode.DESERT -> 88.dp
+                    isModernMinimalLayout -> 26.dp
+                    drivingEnvMode == DrivingEnvMode.DESERT -> 164.dp
+                    else -> 106.dp
                 }
                 MapScaleBar(
                     zoom = camera.zoom,

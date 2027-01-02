@@ -695,7 +695,7 @@ object AppPrefs {
     }
 
     var mapBase: String
-        get() = safeGetString("map_base", null) ?: "google_hybrid"
+        get() = safeGetString("map_base", null) ?: "openfreemap_vector"
         set(value) = editPrefs { putString("map_base", value) }
 
     var googleRoadDirectTiles: Boolean

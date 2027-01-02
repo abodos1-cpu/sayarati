@@ -587,6 +587,7 @@ class SayaratiViewModel(
                 } else {
                     redrawOverlays()
                 }
+                mapController.syncRotationPolicyForActiveStyle()
                 if (lockNorth && MapStyleEngine.isRasterBakedTextStyle(cfg)) {
                     mapController.resetNorth()
                 }

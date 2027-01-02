@@ -54,7 +54,7 @@ data class BaseMapDef(
 
 data class MapConfigState(
     val themeId: String = "desert_reserves",
-    val baseId: String = "google_hybrid",
+    val baseId: String = "openfreemap_vector",
     val overlays: Set<String> = setOf("trail", "pins", "names", "tracks", "hazards"),
     val customMaps: List<BaseMapDef> = emptyList(),
     val nightDim: Boolean = false,
@@ -65,7 +65,7 @@ data class MapConfigState(
     val styleOpts: Set<String> get() = overlays.intersect(setOf("relief", "contours", "borders", "nolabels", "rain"))
     val styleKey: String
         get() = "$baseId/$themeId/${if (nightDim) "n" else "d"}/${if (googleRoadDirect) "gd" else "gv"}/${if (courseUpActive) "cu" else "nu"}/${styleOpts.sorted().joinToString(",")}"
-    val offlineOk: Boolean get() = baseId == "theme"
+    val offlineOk: Boolean get() = baseId == "theme" || baseId == "openfreemap_vector"
     val offlineUrl: String get() = MapStyleEngine.BASE_URL
     val isDarkBase: Boolean
         get() = nightDim || (baseId == "theme" && themeId == "night") ||
@@ -170,6 +170,7 @@ object MapStyleEngine {
 
     /** Complete, verified catalog of keyless satellite, street, terrain, night, flood/spring & optional-key base maps */
     val builtinBaseMaps = listOf(
+        BaseMapDef("openfreemap_vector", "خريطة الشوارع العربية (فيكتور)", "أسماء شوارع عربية معتدلة دائماً مع دوران 360°", maxzoom = 19),
         BaseMapDef("google_hybrid", "ستلايت Google + أسماء عربية", "أعلى دقة (زوم 20) مع شوارع وأحياء عربية كاملة", maxzoom = 20),
         BaseMapDef("google_sat", "ستلايت Google (صافي)", "أقمار صناعية عالية الدقة بدون كتابات (زوم 20)", maxzoom = 20),
         BaseMapDef("clarity", "ستلايت Esri Maxar Clarity", "أرشيف صور فضائية نقي بدون غيوم للصحراء والمدن", maxzoom = 18),
@@ -222,7 +223,7 @@ object MapStyleEngine {
                 custom.any { it.id == rawBase } -> rawBase
                 else -> {
                     val def = builtinBaseMaps.firstOrNull { it.id == rawBase }
-                    if (def != null && isAvailable(def)) rawBase else "google_hybrid"
+                    if (def != null && isAvailable(def)) rawBase else "openfreemap_vector"
                 }
             }
             MapConfigState(
@@ -256,15 +257,18 @@ object MapStyleEngine {
         cfg.baseId in setOf("theme", "google_road", "esri_streets", "night_streets")
 
     /**
-     * Returns true when the currently displayed map relies on raster PNG tiles with baked-in text
-     * that would invert upside-down if the map bearing is rotated.
+     * Returns true when the currently displayed map relies on static raster PNG/JPEG tiles
+     * (where text is baked into pixels and would invert upside-down if the map bearing rotates).
+     * Pure vector maps (`openfreemap_vector`) always return false and support 360° Course-Up rotation.
      */
     fun isRasterBakedTextStyle(cfg: MapConfigState = _config.value): Boolean {
+        if (cfg.baseId == "openfreemap_vector") return false
         val usingVectorForCourseUp = cfg.courseUpActive && !AppPrefs.lockNorthUpOnRaster.value && supportsCourseUpVector(cfg)
         if (usingVectorForCourseUp) return false
         return cfg.baseId in setOf(
-            "theme", "google_road", "google_hybrid", "google_terrain",
-            "esri_streets", "night_streets", "opentopo"
+            "theme", "google_road", "google_hybrid", "google_sat", "google_terrain",
+            "esri_streets", "esri_latest", "clarity", "bing_aerial",
+            "night_streets", "opentopo", "eox", "nasa", "nasa_veg"
         )
     }
 
@@ -1164,14 +1168,16 @@ object MapStyleEngine {
      * every street name and place label is rendered as a vector SymbolLayer with `text-keep-upright = true`,
      * `text-rotation-alignment = "auto"`, and a 2.2px halo so Arabic street names NEVER invert upside-down!
      */
-    internal fun buildCourseUpVectorStyle(isNight: Boolean): String {
+    internal fun buildCourseUpVectorStyle(isNight: Boolean, labels: Boolean = true): String {
         val raw = loadLibertyRawOrNull(allowBackgroundRefresh = true) ?: buildFallbackVectorStyle()
         val st = JSONObject(raw.toString())
         verifiedPlanetTiles?.let { inlinePlanetTiles(st, it) }
         val layers = st.optJSONArray("layers") ?: return st.toString()
         val textColor = if (isNight) "#F1F5F9" else "#111827"
         val haloColor = if (isNight) "#0B1220" else "#FFFFFF"
-        val arabicExpr = JSONArray("""["coalesce",["get","name:ar"],["get","name_ar"],["get","name"],["get","name:latin"],["get","name:en"]]""")
+        val arabicExpr = JSONArray("""["coalesce",["get","name:ar"],["get","name"]]""")
+        val nonSymbolLayers = mutableListOf<JSONObject>()
+        val symbolLayers = mutableListOf<JSONObject>()
         for (i in 0 until layers.length()) {
             val l = layers.optJSONObject(i) ?: continue
             val id = l.optString("id")
@@ -1179,15 +1185,21 @@ object MapStyleEngine {
             val paint = l.optJSONObject("paint") ?: JSONObject().also { l.put("paint", it) }
             val layout = l.optJSONObject("layout") ?: JSONObject().also { l.put("layout", it) }
             when (type) {
-                "background" -> if (isNight) paint.put("background-color", "#0F1722")
-                "fill" -> if (isNight) {
-                    val lower = id.lowercase(Locale.US)
-                    when {
-                        lower.contains("water") -> paint.put("fill-color", "#0B3954")
-                        lower.contains("park") || lower.contains("grass") || lower.contains("wood") -> paint.put("fill-color", "#14301F")
-                        lower.contains("building") -> paint.put("fill-color", "#1B2634")
-                        else -> paint.put("fill-color", "#162130")
+                "background" -> {
+                    if (isNight) paint.put("background-color", "#0F1722")
+                    nonSymbolLayers.add(l)
+                }
+                "fill" -> {
+                    if (isNight) {
+                        val lower = id.lowercase(Locale.US)
+                        when {
+                            lower.contains("water") -> paint.put("fill-color", "#0B3954")
+                            lower.contains("park") || lower.contains("grass") || lower.contains("wood") -> paint.put("fill-color", "#14301F")
+                            lower.contains("building") -> paint.put("fill-color", "#1B2634")
+                            else -> paint.put("fill-color", "#162130")
+                        }
                     }
+                    nonSymbolLayers.add(l)
                 }
                 "line" -> {
                     val lower = id.lowercase(Locale.US)
@@ -1200,16 +1212,28 @@ object MapStyleEngine {
                             paint.put("line-color", "#475569")
                         }
                     }
+                    nonSymbolLayers.add(l)
                 }
                 "symbol" -> {
-                    layout.put("text-field", arabicExpr)
-                    tuneSymbol(l, layout, id)
-                    paint.put("text-color", textColor)
-                    paint.put("text-halo-color", haloColor)
-                    paint.put("text-halo-width", 2.2)
+                    if (labels) {
+                        layout.put("text-field", arabicExpr)
+                        tuneSymbol(l, layout, id)
+                        layout.put("text-keep-upright", true)
+                        paint.put("text-color", textColor)
+                        paint.put("text-halo-color", haloColor)
+                        paint.put("text-halo-width", 2.0)
+                        symbolLayers.add(l)
+                    }
                 }
+                else -> nonSymbolLayers.add(l)
             }
         }
+        // Guarantee ALL road/line/fill layers render strictly BELOW ALL symbol label layers
+        // so orange/blue roads never cover upright Arabic street names.
+        val orderedLayers = JSONArray()
+        nonSymbolLayers.forEach { orderedLayers.put(it) }
+        symbolLayers.forEach { orderedLayers.put(it) }
+        st.put("layers", orderedLayers)
         return st.toString()
     }
 
@@ -2472,6 +2496,9 @@ object MapStyleEngine {
             } else custom.url
         }
 
+        if (normId == "openfreemap_vector") {
+            return buildCourseUpVectorStyle(isNight = nightDim, labels = labels)
+        }
         if (normId == "google_road") {
             return if (_config.value.googleRoadDirect) {
                 googleRoadRasterStyle(nightDim)

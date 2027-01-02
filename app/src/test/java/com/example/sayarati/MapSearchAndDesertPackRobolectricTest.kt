@@ -333,7 +333,11 @@ class MapSearchAndDesertPackRobolectricTest {
             listOf("desert_reserves", "topo_contour_3d", "rahal", "clear", "night"),
             MapStyleEngine.themes.map { it.id }
         )
-        assertEquals(16, MapStyleEngine.builtinBaseMaps.size)
+        assertEquals(17, MapStyleEngine.builtinBaseMaps.size)
+        assertEquals("openfreemap_vector", MapStyleEngine.builtinBaseMaps.first().id)
+        assertFalse(MapStyleEngine.isRasterBakedTextStyle(com.example.sayarati.data.MapConfigState(baseId = "openfreemap_vector")))
+        assertTrue(MapStyleEngine.isRasterBakedTextStyle(com.example.sayarati.data.MapConfigState(baseId = "google_hybrid")))
+        assertTrue(MapStyleEngine.isRasterBakedTextStyle(com.example.sayarati.data.MapConfigState(baseId = "google_road")))
 
         // Legacy theme IDs normalize cleanly without breaking saved preferences
         for (oldDesert in listOf("sahara", "kashta", "desert", "sand", "bar")) {
