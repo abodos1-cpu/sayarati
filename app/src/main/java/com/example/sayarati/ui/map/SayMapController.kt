@@ -324,6 +324,7 @@ class SayMapController {
         addedTowerImages.clear()
         addedHazardImages.clear()
         addedSearchImages.clear()
+        ensureTopVectorRoadLabelsIfCourseUp(s)
         ensureBaseSourcesAndLayers(s)
         enforceUprightArabicLabels(s)
         // Always immediately re-attach built-in Saudi gazetteer (saudi_gazetteer.tsv.gz) + imported GPX landmarks
@@ -430,6 +431,58 @@ class SayMapController {
         }
     }
 
+    /**
+     * When Course-Up rotation is enabled on a raster base (e.g., Satellite / Hybrid) without vector road names,
+     * attaches a transparent top-level OpenMapTiles vector SymbolLayer strictly above roads, routes & traffic
+     * with `text-keep-upright = true`, `text-rotation-alignment = auto`, and a 2.2px halo.
+     */
+    private fun ensureTopVectorRoadLabelsIfCourseUp(s: Style) {
+        val cfg = MapStyleEngine.config.value
+        if (!cfg.courseUpActive || AppPrefs.lockNorthUpOnRaster.value) return
+        val hasRoadSymbol = s.layers.any { l ->
+            l is SymbolLayer && (
+                l.id.contains("road", ignoreCase = true) ||
+                    l.id.contains("highway-name", ignoreCase = true) ||
+                    l.id.contains("transportation_name", ignoreCase = true)
+                )
+        }
+        if (hasRoadSymbol) return
+        runCatching {
+            if (s.getSource("openmaptiles") == null) {
+                s.addSource(VectorSource("openmaptiles", "https://tiles.openfreemap.org/planet"))
+            }
+            if (s.getLayer("say-vec-road-labels-courseup") == null) {
+                val isDark = cfg.isDarkBase
+                val arabicName = Expression.coalesce(
+                    Expression.get("name:ar"),
+                    Expression.get("name_ar"),
+                    Expression.get("name"),
+                    Expression.get("name:latin"),
+                    Expression.get("name:en")
+                )
+                val roadLabels = SymbolLayer("say-vec-road-labels-courseup", "openmaptiles").apply {
+                    sourceLayer = "transportation_name"
+                    minZoom = 11.5f
+                    setProperties(
+                        PropertyFactory.symbolPlacement(Property.SYMBOL_PLACEMENT_LINE),
+                        PropertyFactory.textField(arabicName),
+                        PropertyFactory.textFont(arrayOf("Noto Sans Bold", "Noto Sans Regular")),
+                        PropertyFactory.textSize(12.5f),
+                        PropertyFactory.textKeepUpright(true),
+                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_AUTO),
+                        PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
+                        PropertyFactory.textColor(if (isDark) "#F8FAFC" else "#111827"),
+                        PropertyFactory.textHaloColor(if (isDark) "#0B1220" else "#FFFFFF"),
+                        PropertyFactory.textHaloWidth(2.2f),
+                        PropertyFactory.symbolSpacing(320f),
+                        PropertyFactory.textLetterSpacing(0f)
+                    )
+                }
+                s.addLayer(roadLabels)
+            }
+        }
+    }
+
     /** Re-populates say-names-src from cached + live OsmNamesRepo (saudi_gazetteer.tsv.gz + custom GPX pack) on every style/theme switch. */
     private fun restoreDesertNamesOnStyle(forceRefresh: Boolean = false) {
         desertRestoreJob?.cancel()
@@ -521,20 +574,20 @@ class SayMapController {
                 LineLayer("say-trail-layer", "say-trail-src").withProperties(
                     PropertyFactory.lineColor("#F97316"),
                     PropertyFactory.lineWidth(5f),
-                    PropertyFactory.lineOpacity(0.9f),
+                    PropertyFactory.lineOpacity(0.76f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
             )
         }
-        // 2a. Alternative Navigation Routes (drawn underneath active route)
+        // 2a. Alternative Navigation Routes (drawn underneath active route & strictly below street labels)
         if (s.getSource("say-alt-route-src") == null) {
             s.addSource(GeoJsonSource("say-alt-route-src", emptyFc()))
             addBelowLabels(
                 LineLayer("say-alt-route-layer", "say-alt-route-src").withProperties(
                     PropertyFactory.lineColor("#64748B"),
                     PropertyFactory.lineWidth(5.5f),
-                    PropertyFactory.lineOpacity(0.75f),
+                    PropertyFactory.lineOpacity(0.55f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
@@ -547,20 +600,20 @@ class SayMapController {
                 LineLayer("say-route-passed-layer", "say-route-passed-src").withProperties(
                     PropertyFactory.lineColor("#94A3B8"),
                     PropertyFactory.lineWidth(6.5f),
-                    PropertyFactory.lineOpacity(0.55f),
+                    PropertyFactory.lineOpacity(0.42f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
             )
         }
-        // 2c. Primary Remaining Navigation Route line + high-contrast dark casing (drawn below street names so labels stay readable!)
+        // 2c. Primary Remaining Navigation Route line + casing (drawn strictly below street names with clear readability!)
         if (s.getSource("say-route-src") == null) {
             s.addSource(GeoJsonSource("say-route-src", emptyFc()))
             addBelowLabels(
                 LineLayer("say-route-casing", "say-route-src").withProperties(
                     PropertyFactory.lineColor("#0F172A"),
-                    PropertyFactory.lineWidth(14.5f),
-                    PropertyFactory.lineOpacity(0.90f),
+                    PropertyFactory.lineWidth(13.5f),
+                    PropertyFactory.lineOpacity(0.72f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
@@ -568,15 +621,14 @@ class SayMapController {
             addBelowLabels(
                 LineLayer("say-route-layer", "say-route-src").withProperties(
                     PropertyFactory.lineColor("#2563EB"),
-                    PropertyFactory.lineWidth(9.5f),
-                    PropertyFactory.lineOpacity(0.98f),
+                    PropertyFactory.lineWidth(9.0f),
+                    PropertyFactory.lineOpacity(0.84f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
             )
         }
-        // 2c-2. Live Traffic Congestion Overlay Segments along Remaining Route:
-        // Free = Vivid Blue (#2563EB), Moderate = Yellow (#FACC15), Heavy = Red (#EF4444), Severe = Deep Red (#991B1B)
+        // 2c-2. Live Traffic Congestion Overlay Segments along Remaining Route (below symbol labels)
         if (s.getSource("say-route-traffic-src") == null) {
             s.addSource(GeoJsonSource("say-route-traffic-src", emptyFc()))
             addBelowLabels(
@@ -591,8 +643,8 @@ class SayMapController {
                             Expression.stop("severe", "#991B1B")
                         )
                     ),
-                    PropertyFactory.lineWidth(9.8f),
-                    PropertyFactory.lineOpacity(1.0f),
+                    PropertyFactory.lineWidth(9.2f),
+                    PropertyFactory.lineOpacity(0.86f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
                 )
@@ -2331,11 +2383,19 @@ class SayMapController {
                     setProperties(
                         PropertyFactory.lineColor("#4A3B2C"),
                         PropertyFactory.lineWidth(2.4f),
-                        PropertyFactory.lineOpacity(0.92f),
+                        PropertyFactory.lineOpacity(0.84f),
                         PropertyFactory.lineDasharray(arrayOf(3f, 2f))
                     )
                 }
-                s.addLayer(layer)
+                val firstLabelId = s.layers.firstOrNull { l ->
+                    l is SymbolLayer && !l.id.startsWith("say-car") && !l.id.startsWith("say-pin") &&
+                        !l.id.startsWith("say-dest") && !l.id.startsWith("say-turn") && !l.id.startsWith("say-convoy")
+                }?.id
+                if (firstLabelId != null && s.getLayer(firstLabelId) != null) {
+                    s.addLayerBelow(layer, firstLabelId)
+                } else {
+                    s.addLayer(layer)
+                }
             }
         }
     }
@@ -2557,7 +2617,12 @@ class SayMapController {
         val prevLat = lastFollowLat
         val prevLng = lastFollowLng
         val movedM = if (prevLat != null && prevLng != null) GeoMath.meters(prevLat, prevLng, lat, lng) else 999.0
-        val desiredBearing = if (mode == FollowMode.HEADING && heading != null && speed >= 3) heading else cam.bearing
+        val lockRasterNorthUp = AppPrefs.lockNorthUpOnRaster.value && MapStyleEngine.isRasterBakedTextStyle()
+        val desiredBearing = when {
+            lockRasterNorthUp -> 0.0
+            mode == FollowMode.HEADING && heading != null && speed >= 3 -> heading
+            else -> cam.bearing
+        }
         val bearingDiff = if (lastFollowBearing.isFinite()) kotlin.math.abs(shortestAngleDelta(lastFollowBearing, desiredBearing)) else 99.0
         val tiltDiff = kotlin.math.abs(desiredTilt - cam.tilt)
 
@@ -2583,20 +2648,25 @@ class SayMapController {
                     elapsed,
                     false
                 )
+                if (!lockRasterNorthUp) {
+                    syncLabelsForCourseUp(desiredBearing)
+                }
             }
             FollowMode.AUTO -> {
+                val autoBearing = if (lockRasterNorthUp) 0.0 else cam.bearing
                 m.easeCamera(
                     CameraUpdateFactory.newCameraPosition(
-                        CameraPosition.Builder().target(target).zoom(zoom).bearing(cam.bearing).tilt(desiredTilt).build()
+                        CameraPosition.Builder().target(target).zoom(zoom).bearing(autoBearing).tilt(desiredTilt).build()
                     ),
                     elapsed,
                     false
                 )
             }
             FollowMode.FIXED -> {
+                val fixedBearing = if (lockRasterNorthUp) 0.0 else cam.bearing
                 m.easeCamera(
                     CameraUpdateFactory.newCameraPosition(
-                        CameraPosition.Builder().target(target).zoom(zoom).bearing(cam.bearing).tilt(desiredTilt).build()
+                        CameraPosition.Builder().target(target).zoom(zoom).bearing(fixedBearing).tilt(desiredTilt).build()
                     ),
                     elapsed,
                     false

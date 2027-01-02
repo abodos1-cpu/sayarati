@@ -437,6 +437,9 @@ private fun SayaratiRoot(
                 },
                 onSyncNow = {
                     vm.refreshCarLocationNow(silent = false)
+                },
+                onToggleNorthLock = { locked ->
+                    if (locked) vm.mapController.resetNorth()
                 }
             )
             SubScreen.QR_SCANNER -> QrScannerScreen(

@@ -473,7 +473,7 @@ fun BoxWithConstraintsScope.DraggableModernHudButton(
             iconRotationDeg = iconRotationDeg,
             badgeText = badgeText,
             editMode = editMode,
-            testTagName = "hud_btn_${slot.id}"
+            testTagName = if (slot.id == HudLayoutManager.BTN_AI_ADVISOR) "smart_advisor_fab" else "hud_btn_${slot.id}"
         )
     }
 }

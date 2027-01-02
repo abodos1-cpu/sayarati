@@ -34,15 +34,12 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
@@ -51,7 +48,7 @@ import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
@@ -111,7 +108,6 @@ import com.example.sayarati.ui.components.LightMinimalTextPrimary
 import com.example.sayarati.ui.components.LightMinimalTextSecondary
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayRed
-import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -127,7 +123,8 @@ fun SettingsScreen(
     onOpenHudCustomize: () -> Unit = onBack,
     onOpenGpxManager: () -> Unit = onBack,
     onOpenNavPrefs: () -> Unit = onBack,
-    onSyncNow: () -> Unit = {}
+    onSyncNow: () -> Unit = {},
+    onToggleNorthLock: (Boolean) -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -140,7 +137,8 @@ fun SettingsScreen(
     val hasSecurityPin by AppPrefs.hasSecurityPin.collectAsState()
     val useMetricUnits by AppPrefs.useMetricUnits.collectAsState()
     val autoScreenLock by AppPrefs.autoScreenLock.collectAsState()
-    val userEmail = remember { runCatching { FirebaseAuth.getInstance().currentUser?.email }.getOrNull() }
+    val lockNorthUp by AppPrefs.lockNorthUpOnRaster.collectAsState()
+    val showSpeedElevationBar by AppPrefs.showSpeedElevationBar.collectAsState()
 
     val activeMapLabel = remember(mapConfig) {
         if (mapConfig.baseId == "theme") {
@@ -160,7 +158,7 @@ fun SettingsScreen(
     var pinSectionExpanded by remember { mutableStateOf(false) }
     var devExpanded by remember { mutableStateOf(false) }
     var helpTipsExpanded by remember { mutableStateOf(false) }
-    var syncStatusText by remember { mutableStateOf<String?>(null) }
+    var syncedNow by remember { mutableStateOf(false) }
 
     // Optional Developer Keys
     var gemini by remember { mutableStateOf(Keys.raw("gemini")) }
@@ -248,37 +246,21 @@ fun SettingsScreen(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                // ── GROUP 1: العرض والخريطة ────────────────────────────────
-                IosSettingsGroup(title = "العرض والخريطة") {
+                // ── GROUP 1: الخريطة والعرض ────────────────────────────────
+                IosSettingsGroup(title = "الخريطة والعرض") {
                     IosChevronRow(
                         icon = Icons.Filled.Public,
                         iconBg = Color(0xFF34C759),
-                        title = "مصدر الخريطة",
+                        title = "نوع الخريطة",
                         valueText = activeMapLabel,
                         testTagName = "settings_map_source_row",
                         onClick = onOpenLayers
                     )
                     IosInsetDivider()
                     IosChevronRow(
-                        icon = Icons.Filled.CloudDownload,
-                        iconBg = LightMinimalBlue,
-                        title = "تنزيل الخرائط بدون إنترنت",
-                        testTagName = "settings_download_maps_row",
-                        onClick = onOpenOfflineMaps
-                    )
-                    IosInsetDivider()
-                    IosChevronRow(
-                        icon = Icons.Filled.Layers,
-                        iconBg = Color(0xFF0EA5E9),
-                        title = "الأغطية والطبقات التراكمية",
-                        testTagName = "settings_map_objects_row",
-                        onClick = onOpenMapOverlays
-                    )
-                    IosInsetDivider()
-                    IosChevronRow(
                         icon = Icons.Filled.Palette,
                         iconBg = Color(0xFFFF9500),
-                        title = "مظهر الخريطة",
+                        title = "المظهر",
                         valueText = themeLabel,
                         testTagName = "settings_theme_row",
                         onClick = {
@@ -291,11 +273,23 @@ fun SettingsScreen(
                         }
                     )
                     IosInsetDivider()
+                    IosSwitchRow(
+                        icon = Icons.Filled.Explore,
+                        iconBg = LightMinimalBlue,
+                        title = "تثبيت اتجاه الشمال",
+                        checked = lockNorthUp,
+                        testTagName = "settings_lock_north_row",
+                        onCheckedChange = { locked ->
+                            AppPrefs.setLockNorthUpOnRaster(locked)
+                            onToggleNorthLock(locked)
+                        }
+                    )
+                    IosInsetDivider()
                     IosChevronRow(
                         icon = Icons.Filled.Straighten,
                         iconBg = Color(0xFF8E8E93),
-                        title = "وحدات القياس",
-                        valueText = if (useMetricUnits) "متري (كم/س)" else "إمبراطوري",
+                        title = "الوحدات",
+                        valueText = if (useMetricUnits) "كم" else "ميل",
                         testTagName = "settings_units_row",
                         onClick = { AppPrefs.setUseMetricUnits(!useMetricUnits) }
                     )
@@ -306,69 +300,56 @@ fun SettingsScreen(
                     IosChevronRow(
                         icon = Icons.Filled.Tune,
                         iconBg = Color(0xFFFF6B00),
-                        title = "تخصيص أيقونات الخريطة بالسحب",
+                        title = "ترتيب وتحريك الأيقونات",
                         testTagName = "settings_hud_customize_row",
                         onClick = onOpenHudCustomize
                     )
                     IosInsetDivider()
-                    IosChevronRow(
-                        icon = Icons.Filled.Route,
-                        iconBg = Color(0xFF10B981),
-                        title = "مسارات ومعالم GPX / KML",
-                        testTagName = "settings_gpx_row",
-                        onClick = onOpenGpxManager
-                    )
-                    IosInsetDivider()
-                    IosChevronRow(
-                        icon = Icons.Filled.Navigation,
-                        iconBg = Color(0xFF5856D6),
-                        title = "الملاحة والتنبيهات الصوتية",
-                        testTagName = "settings_navigation_row",
-                        onClick = onOpenNavPrefs
+                    IosSwitchRow(
+                        icon = Icons.Filled.Speed,
+                        iconBg = Color(0xFF0EA5E9),
+                        title = "شريط السرعة والارتفاع",
+                        checked = showSpeedElevationBar,
+                        testTagName = "settings_speed_elevation_row",
+                        onCheckedChange = { AppPrefs.setShowSpeedElevationBar(it) }
                     )
                     IosInsetDivider()
                     IosSwitchRow(
                         icon = Icons.Filled.ScreenLockPortrait,
                         iconBg = Color(0xFF6366F1),
-                        title = "إبقاء الشاشة مضاءة أثناء الملاحة",
-                        checked = !autoScreenLock,
+                        title = "قفل الشاشة التلقائي",
+                        checked = autoScreenLock,
                         testTagName = "settings_auto_screen_lock_row",
-                        onCheckedChange = { keepAwake -> AppPrefs.setAutoScreenLock(!keepAwake) }
+                        onCheckedChange = { AppPrefs.setAutoScreenLock(it) }
                     )
                 }
 
-                // ── GROUP 3: السيارة والتتبع ───────────────────────────────
-                IosSettingsGroup(title = "السيارة والتتبع") {
-                    if (currentMode != AppMode.PICKER) {
-                        val modeValue = if (currentMode == AppMode.CAR) "شاشة السيارة" else "جوال المالك"
-                        IosChevronRow(
-                            icon = Icons.Filled.DirectionsCar,
-                            iconBg = LightMinimalBlue,
-                            title = "وضع الجهاز والربط",
-                            valueText = modeValue,
-                            testTagName = "switch_device_mode_btn",
-                            onClick = onSwitchMode
-                        )
-                        IosInsetDivider()
-                    }
-
+                // ── GROUP 3: السيارة والمسارات ──────────────────────────────
+                IosSettingsGroup(title = "السيارة والمسارات") {
                     IosChevronRow(
                         icon = Icons.Filled.Sync,
                         iconBg = Color(0xFF14B8A6),
-                        title = "مزامنة موقع السيارة والبيانات",
-                        subtitle = syncStatusText,
+                        title = "مزامنة السيارة الآن",
+                        valueText = if (syncedNow) "تم ✓" else null,
                         testTagName = "settings_backup_row",
                         onClick = {
                             onSyncNow()
-                            syncStatusText = "تمت المزامنة السحابية الآن ✓"
+                            syncedNow = true
                         }
                     )
                     IosInsetDivider()
-
+                    IosChevronRow(
+                        icon = Icons.Filled.Route,
+                        iconBg = Color(0xFF10B981),
+                        title = "مسارات GPX ومعالم البر",
+                        testTagName = "settings_gpx_row",
+                        onClick = onOpenGpxManager
+                    )
+                    IosInsetDivider()
                     IosChevronRow(
                         icon = Icons.Filled.Security,
                         iconBg = Color(0xFFFF3B30),
-                        title = "قفل الأمان والسرقة (PIN)",
+                        title = "قفل الأمان (PIN)",
                         valueText = if (hasSecurityPin) "مفعّل" else "غير محدد",
                         expandedChevron = pinSectionExpanded,
                         testTagName = "settings_security_pin_toggle",
@@ -446,33 +427,14 @@ fun SettingsScreen(
                             }
                         }
                     }
-
-                    IosInsetDivider()
-                    IosChevronRow(
-                        icon = Icons.AutoMirrored.Filled.Logout,
-                        iconBg = Color(0xFFEF4444),
-                        title = "تسجيل الخروج من الحساب",
-                        subtitle = userEmail,
-                        testTagName = "sign_out_btn",
-                        onClick = onSignOut
-                    )
                 }
 
-                // ── GROUP 4: متقدم ─────────────────────────────────────────
-                IosSettingsGroup(title = "متقدم") {
-                    IosChevronRow(
-                        icon = Icons.Filled.Storage,
-                        iconBg = Color(0xFF8B5CF6),
-                        title = "تخزين الخرائط المحفوظة",
-                        testTagName = "settings_storage_row",
-                        onClick = onOpenOfflineMaps
-                    )
-                    IosInsetDivider()
+                // ── GROUP 4: متقدم ومساعدة ──────────────────────────────────
+                IosSettingsGroup(title = "متقدم ومساعدة") {
                     IosChevronRow(
                         icon = Icons.Filled.Code,
                         iconBg = Color(0xFF475569),
                         title = "مفاتيح المطورين",
-                        subtitle = "مفاتيح API الاختيارية وتتبع OBD-II / Traccar",
                         expandedChevron = devExpanded,
                         testTagName = "developer_settings_toggle",
                         onClick = { devExpanded = !devExpanded }
@@ -678,14 +640,11 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
-
-                // ── GROUP 5: مساعدة ────────────────────────────────────────
-                IosSettingsGroup(title = "مساعدة") {
+                    IosInsetDivider()
                     IosChevronRow(
                         icon = Icons.AutoMirrored.Filled.HelpOutline,
                         iconBg = Color(0xFF007AFF),
-                        title = "طريقة تخصيص الأيقونات على الخريطة",
+                        title = "دليل الاستخدام",
                         expandedChevron = helpTipsExpanded,
                         testTagName = "settings_help_hud_row",
                         onClick = { helpTipsExpanded = !helpTipsExpanded }
@@ -699,7 +658,7 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "اضغط مطولاً لمدة 0.6 ثانية على أي أيقونة عائمة على الخريطة لتفعيل وضع التعديل، ثم اسحبها لأي طرف على الشاشة واضغط «تم / قفل».",
+                                text = "اضغط مطولاً على أي أيقونة عائمة على الخريطة لتفعيل وضع التعديل، ثم اسحبها لأي طرف واضغط «تم / قفل».",
                                 color = LightMinimalTextSecondary,
                                 fontSize = 12.5.sp
                             )
@@ -715,13 +674,20 @@ fun SettingsScreen(
                     }
                     IosInsetDivider()
                     IosChevronRow(
-                        icon = Icons.Filled.Info,
-                        iconBg = Color(0xFF34C759),
-                        title = "حول تطبيق سيارتي",
-                        valueText = "إصدار البر والمدن",
-                        showChevron = false,
-                        testTagName = "settings_about_row",
-                        onClick = {}
+                        icon = Icons.Filled.DirectionsCar,
+                        iconBg = LightMinimalBlue,
+                        title = "تبديل الوضع",
+                        valueText = if (currentMode == AppMode.CAR) "السيارة" else "الجوال",
+                        testTagName = "switch_device_mode_btn",
+                        onClick = onSwitchMode
+                    )
+                    IosInsetDivider()
+                    IosChevronRow(
+                        icon = Icons.AutoMirrored.Filled.Logout,
+                        iconBg = Color(0xFFEF4444),
+                        title = "تسجيل الخروج",
+                        testTagName = "sign_out_btn",
+                        onClick = onSignOut
                     )
                 }
 

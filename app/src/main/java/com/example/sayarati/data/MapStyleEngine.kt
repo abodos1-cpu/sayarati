@@ -58,12 +58,13 @@ data class MapConfigState(
     val overlays: Set<String> = setOf("trail", "pins", "names", "tracks", "hazards"),
     val customMaps: List<BaseMapDef> = emptyList(),
     val nightDim: Boolean = false,
-    val googleRoadDirect: Boolean = true
+    val googleRoadDirect: Boolean = true,
+    val courseUpActive: Boolean = false
 ) {
     fun has(overlay: String): Boolean = overlay in overlays
     val styleOpts: Set<String> get() = overlays.intersect(setOf("relief", "contours", "borders", "nolabels", "rain"))
     val styleKey: String
-        get() = "$baseId/$themeId/${if (nightDim) "n" else "d"}/${if (googleRoadDirect) "gd" else "gv"}/${styleOpts.sorted().joinToString(",")}"
+        get() = "$baseId/$themeId/${if (nightDim) "n" else "d"}/${if (googleRoadDirect) "gd" else "gv"}/${if (courseUpActive) "cu" else "nu"}/${styleOpts.sorted().joinToString(",")}"
     val offlineOk: Boolean get() = baseId == "theme"
     val offlineUrl: String get() = MapStyleEngine.BASE_URL
     val isDarkBase: Boolean
@@ -245,6 +246,28 @@ object MapStyleEngine {
         _config.value = cur.copy(googleRoadDirect = enabled)
     }
 
+    fun setCourseUpActive(active: Boolean) {
+        val cur = _config.value
+        if (cur.courseUpActive == active) return
+        _config.value = cur.copy(courseUpActive = active)
+    }
+
+    fun supportsCourseUpVector(cfg: MapConfigState = _config.value): Boolean =
+        cfg.baseId in setOf("theme", "google_road", "esri_streets", "night_streets")
+
+    /**
+     * Returns true when the currently displayed map relies on raster PNG tiles with baked-in text
+     * that would invert upside-down if the map bearing is rotated.
+     */
+    fun isRasterBakedTextStyle(cfg: MapConfigState = _config.value): Boolean {
+        val usingVectorForCourseUp = cfg.courseUpActive && !AppPrefs.lockNorthUpOnRaster.value && supportsCourseUpVector(cfg)
+        if (usingVectorForCourseUp) return false
+        return cfg.baseId in setOf(
+            "theme", "google_road", "google_hybrid", "google_terrain",
+            "esri_streets", "night_streets", "opentopo"
+        )
+    }
+
     internal fun clearLibertyCacheForTest() {
         libertyMemoryJson = null
         libertyRefreshedAt = 0L
@@ -399,13 +422,20 @@ object MapStyleEngine {
     }
 
     suspend fun resolveStyle(cfg: MapConfigState = _config.value): String {
-        val key = cfg.styleKey
+        val lockNorth = AppPrefs.lockNorthUpOnRaster.value
+        val useCourseUpVector = cfg.courseUpActive && !lockNorth && supportsCourseUpVector(cfg)
+        val key = "${cfg.styleKey}/${if (useCourseUpVector) "vec" else "std"}"
         // Instant 0ms memory-cache hit for non-radar styles
         if ("rain" !in cfg.styleOpts) {
             resolvedStyleCache[key]?.let { return it }
         }
         return withContext(Dispatchers.IO) {
-            val result = if (cfg.baseId == "theme") {
+            val result = if (useCourseUpVector) {
+                val vec = buildCourseUpVectorStyle(isNight = cfg.isDarkBase || cfg.nightDim)
+                if ("rain" in cfg.styleOpts && vec.trimStart().startsWith("{")) {
+                    runCatching { JSONObject(vec).also { addRainRadar(it) }.toString() }.getOrDefault(vec)
+                } else vec
+            } else if (cfg.baseId == "theme") {
                 buildThemeStyle(normalizeThemeId(cfg.themeId), cfg.styleOpts, nightDim = cfg.nightDim)
             } else {
                 val base = buildBaseStyle(normalizeBaseId(cfg.baseId), labels = !cfg.has("nolabels"), nightDim = cfg.nightDim)
@@ -794,7 +824,7 @@ object MapStyleEngine {
                 put("paint", JSONObject().apply {
                     put("line-color", "#9C8462")
                     put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],11,2.2,14,4.8,17,8.5]"""))
-                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],11,0.75,14.5,0.40]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],11,0.58,14.5,0.28]"""))
                 })
             })
             put(JSONObject().apply {
@@ -808,7 +838,7 @@ object MapStyleEngine {
                 put("paint", JSONObject().apply {
                     put("line-color", "#FFFFFF")
                     put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],11,1.2,14,3.2,17,6.2]"""))
-                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],11,0.85,14.5,0.42]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],11,0.68,14.5,0.32]"""))
                 })
             })
             put(JSONObject().apply {
@@ -822,7 +852,7 @@ object MapStyleEngine {
                 put("paint", JSONObject().apply {
                     put("line-color", "#9C6A32")
                     put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],5.5,2.2,11,5.2,15,9.5]"""))
-                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.88,14.5,0.45]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.72,14.5,0.34]"""))
                 })
             })
             put(JSONObject().apply {
@@ -836,7 +866,7 @@ object MapStyleEngine {
                 put("paint", JSONObject().apply {
                     put("line-color", "#E68A2E")
                     put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],5.5,1.3,11,3.4,15,6.8]"""))
-                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.92,14.5,0.48]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.78,14.5,0.36]"""))
                 })
             })
         }
@@ -846,6 +876,7 @@ object MapStyleEngine {
             put("sources", sources)
             put("layers", layers)
         }
+        appendUprightArabicVectorLabelsLayer(st, isDark = false)
         if ("rain" in opts) addRainRadar(st)
         return st.toString()
     }
@@ -1027,7 +1058,7 @@ object MapStyleEngine {
                 put("paint", JSONObject().apply {
                     put("line-color", "#8A8275")
                     put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],5.5,2.2,11,5.2,15,9.5]"""))
-                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.88,14.5,0.45]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.72,14.5,0.34]"""))
                 })
             })
             put(JSONObject().apply {
@@ -1041,7 +1072,7 @@ object MapStyleEngine {
                 put("paint", JSONObject().apply {
                     put("line-color", "#F2A93B")
                     put("line-width", JSONArray("""["interpolate",["linear"],["zoom"],5.5,1.3,11,3.4,15,6.8]"""))
-                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.92,14.5,0.48]"""))
+                    put("line-opacity", JSONArray("""["interpolate",["linear"],["zoom"],5.5,0.78,14.5,0.36]"""))
                 })
             })
         }
@@ -1054,7 +1085,131 @@ object MapStyleEngine {
         if (Keys.isSet(Keys.mapTiler)) {
             addContours(st, opacity = 0.55, lineColor = "#8B7D6B")
         }
+        appendUprightArabicVectorLabelsLayer(st, isDark = false)
         if ("rain" in opts) addRainRadar(st)
+        return st.toString()
+    }
+
+    /**
+     * Appends a transparent Labels-Only Vector Symbol Layer stack at the VERY TOP of [style]
+     * (strictly above roads, routes, contours & fills) with guaranteed upright Arabic orientation.
+     */
+    internal fun appendUprightArabicVectorLabelsLayer(style: JSONObject, isDark: Boolean) {
+        val sources = style.optJSONObject("sources") ?: return
+        if (!sources.has("openmaptiles")) {
+            sources.put("openmaptiles", openMapTilesSourceJson())
+        }
+        val layers = style.optJSONArray("layers") ?: return
+        val arabicExpr = JSONArray("""["coalesce",["get","name:ar"],["get","name_ar"],["get","name"],["get","name:latin"],["get","name:en"]]""")
+        val notoFonts = JSONArray().put("Noto Sans Bold").put("Noto Sans Regular")
+        val textColor = if (isDark) "#F8FAFC" else "#111827"
+        val haloColor = if (isDark) "#0B1220" else "#FFFFFF"
+
+        layers.put(JSONObject().apply {
+            put("id", "say-vec-road-labels-minor")
+            put("type", "symbol")
+            put("source", "openmaptiles")
+            put("source-layer", "transportation_name")
+            put("minzoom", 13.0)
+            put("filter", JSONArray("""["in","class","minor","residential","secondary","tertiary"]"""))
+            put("layout", JSONObject().apply {
+                put("symbol-placement", "line")
+                put("text-field", arabicExpr)
+                put("text-font", notoFonts)
+                put("text-size", JSONArray("""["interpolate",["linear"],["zoom"],13,10.5,16,12.5,19,14.5]"""))
+                put("text-keep-upright", true)
+                put("text-rotation-alignment", "auto")
+                put("text-pitch-alignment", "viewport")
+                put("text-letter-spacing", 0.0)
+                put("text-max-angle", 30)
+                put("symbol-spacing", 320)
+                put("text-padding", 4)
+            })
+            put("paint", JSONObject().apply {
+                put("text-color", textColor)
+                put("text-halo-color", haloColor)
+                put("text-halo-width", 2.2)
+            })
+        })
+        layers.put(JSONObject().apply {
+            put("id", "say-vec-road-labels-major")
+            put("type", "symbol")
+            put("source", "openmaptiles")
+            put("source-layer", "transportation_name")
+            put("minzoom", 10.5)
+            put("filter", JSONArray("""["in","class","motorway","trunk","primary"]"""))
+            put("layout", JSONObject().apply {
+                put("symbol-placement", "line")
+                put("text-field", arabicExpr)
+                put("text-font", notoFonts)
+                put("text-size", JSONArray("""["interpolate",["linear"],["zoom"],10.5,11.0,14,13.0,18,15.2]"""))
+                put("text-keep-upright", true)
+                put("text-rotation-alignment", "auto")
+                put("text-pitch-alignment", "viewport")
+                put("text-letter-spacing", 0.0)
+                put("text-max-angle", 30)
+                put("symbol-spacing", 320)
+                put("text-padding", 4)
+            })
+            put("paint", JSONObject().apply {
+                put("text-color", textColor)
+                put("text-halo-color", haloColor)
+                put("text-halo-width", 2.2)
+            })
+        })
+    }
+
+    /**
+     * Pure OpenFreeMap vector style for Course-Up navigation mode (free heading rotation):
+     * every street name and place label is rendered as a vector SymbolLayer with `text-keep-upright = true`,
+     * `text-rotation-alignment = "auto"`, and a 2.2px halo so Arabic street names NEVER invert upside-down!
+     */
+    internal fun buildCourseUpVectorStyle(isNight: Boolean): String {
+        val raw = loadLibertyRawOrNull(allowBackgroundRefresh = true) ?: buildFallbackVectorStyle()
+        val st = JSONObject(raw.toString())
+        verifiedPlanetTiles?.let { inlinePlanetTiles(st, it) }
+        val layers = st.optJSONArray("layers") ?: return st.toString()
+        val textColor = if (isNight) "#F1F5F9" else "#111827"
+        val haloColor = if (isNight) "#0B1220" else "#FFFFFF"
+        val arabicExpr = JSONArray("""["coalesce",["get","name:ar"],["get","name_ar"],["get","name"],["get","name:latin"],["get","name:en"]]""")
+        for (i in 0 until layers.length()) {
+            val l = layers.optJSONObject(i) ?: continue
+            val id = l.optString("id")
+            val type = l.optString("type")
+            val paint = l.optJSONObject("paint") ?: JSONObject().also { l.put("paint", it) }
+            val layout = l.optJSONObject("layout") ?: JSONObject().also { l.put("layout", it) }
+            when (type) {
+                "background" -> if (isNight) paint.put("background-color", "#0F1722")
+                "fill" -> if (isNight) {
+                    val lower = id.lowercase(Locale.US)
+                    when {
+                        lower.contains("water") -> paint.put("fill-color", "#0B3954")
+                        lower.contains("park") || lower.contains("grass") || lower.contains("wood") -> paint.put("fill-color", "#14301F")
+                        lower.contains("building") -> paint.put("fill-color", "#1B2634")
+                        else -> paint.put("fill-color", "#162130")
+                    }
+                }
+                "line" -> {
+                    val lower = id.lowercase(Locale.US)
+                    if (isNight && hasAny(lower, listOf("road", "highway", "bridge", "tunnel"))) {
+                        if (hasAny(lower, listOf("casing"))) {
+                            paint.put("line-color", "#1E293B")
+                        } else if (hasAny(lower, listOf("motorway", "trunk", "primary"))) {
+                            paint.put("line-color", "#60A5FA")
+                        } else {
+                            paint.put("line-color", "#475569")
+                        }
+                    }
+                }
+                "symbol" -> {
+                    layout.put("text-field", arabicExpr)
+                    tuneSymbol(l, layout, id)
+                    paint.put("text-color", textColor)
+                    paint.put("text-halo-color", haloColor)
+                    paint.put("text-halo-width", 2.2)
+                }
+            }
+        }
         return st.toString()
     }
 

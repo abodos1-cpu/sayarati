@@ -271,7 +271,7 @@ object AppPrefs {
     private val _dashcamConfig = MutableStateFlow(DashcamConfig())
     val dashcamConfig: StateFlow<DashcamConfig> = _dashcamConfig.asStateFlow()
 
-    private val _uiLayoutStyle = MutableStateFlow(UiLayoutStyle.CLASSIC)
+    private val _uiLayoutStyle = MutableStateFlow(UiLayoutStyle.MINIMAL_CLEAN)
     val uiLayoutStyle: StateFlow<UiLayoutStyle> = _uiLayoutStyle.asStateFlow()
 
     private val _customConvoyMessages = MutableStateFlow<List<String>>(emptyList())
@@ -294,6 +294,12 @@ object AppPrefs {
 
     private val _autoScreenLock = MutableStateFlow(false)
     val autoScreenLock: StateFlow<Boolean> = _autoScreenLock.asStateFlow()
+
+    private val _lockNorthUpOnRaster = MutableStateFlow(true)
+    val lockNorthUpOnRaster: StateFlow<Boolean> = _lockNorthUpOnRaster.asStateFlow()
+
+    private val _showSpeedElevationBar = MutableStateFlow(true)
+    val showSpeedElevationBar: StateFlow<Boolean> = _showSpeedElevationBar.asStateFlow()
 
     val carTabs = listOf(
         TabDef("trip", "الرحلة", Icons.Filled.Route),
@@ -408,7 +414,7 @@ object AppPrefs {
             if (!raw.isNullOrBlank()) ParkingSpotRecord.fromJson(JSONObject(raw)) else null
         }.getOrNull()
         _dashcamConfig.value = DashcamConfig.fromJson(safeGetString("dashcam_config_v1", null))
-        _uiLayoutStyle.value = UiLayoutStyle.fromId(safeGetString("ui_layout_style_v1", UiLayoutStyle.CLASSIC.id))
+        _uiLayoutStyle.value = UiLayoutStyle.fromId(safeGetString("ui_layout_style_v1", UiLayoutStyle.MINIMAL_CLEAN.id))
         _customConvoyMessages.value = ConvoyProtocolCodec.parseCustomMessages(safeGetString("convoy_custom_msgs_v1", "") ?: "")
         _savedCampSpot.value = runCatching {
             val raw = safeGetString("convoy_camp_spot_v1", null)
@@ -419,6 +425,8 @@ object AppPrefs {
         _hiddenDesertCategories.value = safePrefs()?.getStringSet("hidden_desert_cats_v1", emptySet())?.toSet() ?: emptySet()
         _useMetricUnits.value = safeGetBoolean("use_metric_units_v1", true)
         _autoScreenLock.value = safeGetBoolean("auto_screen_lock_v1", false)
+        _lockNorthUpOnRaster.value = safeGetBoolean("lock_north_up_raster_v1", true)
+        _showSpeedElevationBar.value = safeGetBoolean("show_speed_elevation_bar_v1", true)
     }
 
     fun setUseMetricUnits(metric: Boolean) {
@@ -429,6 +437,16 @@ object AppPrefs {
     fun setAutoScreenLock(autoLock: Boolean) {
         _autoScreenLock.value = autoLock
         editPrefs { putBoolean("auto_screen_lock_v1", autoLock) }
+    }
+
+    fun setLockNorthUpOnRaster(locked: Boolean) {
+        _lockNorthUpOnRaster.value = locked
+        editPrefs { putBoolean("lock_north_up_raster_v1", locked) }
+    }
+
+    fun setShowSpeedElevationBar(show: Boolean) {
+        _showSpeedElevationBar.value = show
+        editPrefs { putBoolean("show_speed_elevation_bar_v1", show) }
     }
 
     fun setDesertCategoryVisible(groupId: String, visible: Boolean) {

@@ -479,40 +479,47 @@ fun FloatingShortcutButton(
     onClick: () -> Unit
 ) {
     val hc = rememberHudColors()
-    val btnSize = if (compact) 48.dp else 54.dp
+    val bgColor = if (hc.isDark) Color(0xF21E2530) else LightMinimalFloat
+    val borderColor = if (hc.isDark) Color(0xFF334155) else LightMinimalDivider
+    val iconColor = if (hc.isDark) Color(0xFFF8FAFC) else LightMinimalIcon
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.testTag("custom_shortcut_${spec.id}")
     ) {
-        Surface(
-            onClick = { if (!editMode) onClick() },
-            shape = CircleShape,
-            color = hc.surface,
-            border = BorderStroke(1.5.dp, if (hc.isDark) spec.accent.copy(alpha = 0.8f) else hc.border),
-            shadowElevation = if (hc.isDark) 6.dp else 5.dp,
-            modifier = Modifier.size(btnSize)
+        Box(
+            modifier = Modifier.size(48.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    spec.icon,
-                    contentDescription = spec.label,
-                    tint = spec.accent,
-                    modifier = Modifier.size(if (compact) 22.dp else 25.dp)
-                )
+            Surface(
+                onClick = { if (!editMode) onClick() },
+                shape = RoundedCornerShape(14.dp),
+                color = bgColor,
+                border = BorderStroke(0.7.dp, if (editMode) LightMinimalBlue else borderColor),
+                shadowElevation = 4.dp,
+                modifier = Modifier.size(46.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        spec.icon,
+                        contentDescription = spec.label,
+                        tint = iconColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
         Spacer(Modifier.height(2.dp))
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = hc.surface,
-            border = BorderStroke(1.dp, hc.border),
+            color = bgColor,
+            border = BorderStroke(0.7.dp, borderColor),
             shadowElevation = 2.dp
         ) {
             Text(
                 spec.shortLabel,
-                color = hc.textPrimary,
-                fontSize = if (compact) 9.5.sp else 10.5.sp,
-                fontWeight = FontWeight.Bold,
+                color = if (hc.isDark) Color(0xFFF8FAFC) else LightMinimalTextPrimary,
+                fontSize = if (compact) 9.5.sp else 10.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
             )

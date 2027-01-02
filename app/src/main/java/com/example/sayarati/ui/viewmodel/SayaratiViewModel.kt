@@ -573,16 +573,28 @@ class SayaratiViewModel(
         }
         // Pre-warm base vector style on disk & memory so theme/map taps switch in 0ms
         MapStyleEngine.prewarmAsync()
-        // Observe style changes with collectLatest so rapid theme/map taps apply immediately
+        // Observe style changes + North-Up raster lock with collectLatest so rapid theme/map/mode taps apply immediately
         viewModelScope.launch {
-            MapStyleEngine.config.collectLatest { cfg ->
-                if (cfg.styleKey != lastStyleKey) {
-                    lastStyleKey = cfg.styleKey
+            kotlinx.coroutines.flow.combine(
+                MapStyleEngine.config,
+                AppPrefs.lockNorthUpOnRaster
+            ) { cfg, lockNorth -> cfg to lockNorth }.collectLatest { (cfg, lockNorth) ->
+                val effectiveKey = "${cfg.styleKey}/${if (lockNorth) "nl" else "fr"}"
+                if (effectiveKey != lastStyleKey) {
+                    lastStyleKey = effectiveKey
                     val resolved = MapStyleEngine.resolveStyle(cfg)
                     _styleJson.value = resolved
                 } else {
                     redrawOverlays()
                 }
+                if (lockNorth && MapStyleEngine.isRasterBakedTextStyle(cfg)) {
+                    mapController.resetNorth()
+                }
+            }
+        }
+        viewModelScope.launch {
+            _followMode.collect { mode ->
+                MapStyleEngine.setCourseUpActive(mode == FollowMode.HEADING)
             }
         }
         // Periodic automatic background refresh for multi-source cell towers (PMTiles + Live Modem + OSM + OpenCelliD)

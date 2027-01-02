@@ -327,6 +327,7 @@ fun MainMapScreen(
     val awakeAlways by AppPrefs.awakeAlways.collectAsState()
     val autoScreenLock by AppPrefs.autoScreenLock.collectAsState()
     val useMetricUnits by AppPrefs.useMetricUnits.collectAsState()
+    val showSpeedElevationBar by AppPrefs.showSpeedElevationBar.collectAsState()
     val tabsRev by AppPrefs.tabsRev.collectAsState()
     val hudLayout by AppPrefs.hudLayoutFlow(isPhone).collectAsState()
     val modernHudSlots by HudLayoutManager.slotsFlow(isPhone).collectAsState()
@@ -873,7 +874,8 @@ fun MainMapScreen(
         ) {
         val activeLayoutStyle = if (layoutPreviewActive) previewLayoutStyle else uiLayoutStyle
         val effectiveLayout = UiLayoutStyle.resolveEffective(activeLayoutStyle, isLandscapeCar)
-        val proLayoutActive = effectiveLayout != UiLayoutStyle.CLASSIC && !searchMap.active && !carCockpitMode
+        val isModernMinimalLayout = effectiveLayout == UiLayoutStyle.MINIMAL_CLEAN && !searchMap.active && !carCockpitMode
+        val proLayoutActive = (effectiveLayout == UiLayoutStyle.CARPLAY_PRO || effectiveLayout == UiLayoutStyle.MBUX_SPLIT) && !searchMap.active && !carCockpitMode
         val nowLinkMs = System.currentTimeMillis()
         val phoneBtFreshTop = (nowLinkMs - phoneState.lastBtAt) < 25_000L
         val phoneNetFreshTop = (nowLinkMs - phoneState.lastNetAt) < 60_000L
@@ -999,7 +1001,7 @@ fun MainMapScreen(
                     onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "top_bar", x, y) },
                     onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "top_bar", s) }
                 ) {
-                    Box(modifier = Modifier.width(smartBannerWidth)) {
+                    Box(modifier = Modifier.width(smartBannerWidth).statusBarsPadding()) {
                         if (activePreview != null) {
                             GlassCard(
                                 modifier = Modifier.fillMaxWidth().testTag("trip_preview_banner"),
@@ -1136,36 +1138,40 @@ fun MainMapScreen(
                         }
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SpeedElevationCapsule(
-                            speedKmh = speed.speed,
-                            altitudeMeters = speed.altitudeMeters,
-                            speedLimit = speed.limit,
-                            overSpeed = speed.over,
-                            showElevation = elevationSlotVisible,
-                            useMetricUnits = useMetricUnits,
-                            isDark = isNightUi,
-                            onClick = {
-                                hudWakeNonce++
-                                showSpeedDialog = true
+                    if (showSpeedElevationBar || (isPhone && phoneState.car != null)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = if (showSpeedElevationBar) Arrangement.SpaceBetween else Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (showSpeedElevationBar) {
+                                SpeedElevationCapsule(
+                                    speedKmh = speed.speed,
+                                    altitudeMeters = speed.altitudeMeters,
+                                    speedLimit = speed.limit,
+                                    overSpeed = speed.over,
+                                    showElevation = elevationSlotVisible,
+                                    useMetricUnits = useMetricUnits,
+                                    isDark = isNightUi,
+                                    onClick = {
+                                        hudWakeNonce++
+                                        showSpeedDialog = true
+                                    }
+                                )
                             }
-                        )
 
-                        if (isPhone && phoneState.car != null) {
-                            val (freshText, isStale) = formatCarFreshnessArabic(phoneState.up, freshnessNowMs)
-                            CarFreshnessChip(
-                                freshnessText = freshText,
-                                isStaleOver2Min = isStale,
-                                isDark = isNightUi,
-                                onRefreshNow = {
-                                    hudWakeNonce++
-                                    vm.refreshCarLocationNow(silent = false)
-                                }
-                            )
+                            if (isPhone && phoneState.car != null) {
+                                val (freshText, isStale) = formatCarFreshnessArabic(phoneState.up, freshnessNowMs)
+                                CarFreshnessChip(
+                                    freshnessText = freshText,
+                                    isStaleOver2Min = isStale,
+                                    isDark = isNightUi,
+                                    onRefreshNow = {
+                                        hudWakeNonce++
+                                        vm.refreshCarLocationNow(silent = false)
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -1229,8 +1235,8 @@ fun MainMapScreen(
                 }
             }
 
-            // 3F. Thumb-Friendly Decluttered Bottom Drive Dock — steps aside cleanly during Edit Mode or when contextual cards open!
-            if (!hudEditMode && !searchFocus && !navFocus && !suppressClassicHud && !hudIdleHidden && !hasContextualCard && !hasAdvisorOverlay) {
+            // 3F. Thumb-Friendly Decluttered Bottom Drive Dock — shown in Classic layout only (Light Minimal uses clean floating squares + scale bar!)
+            if (!isModernMinimalLayout && !hudEditMode && !searchFocus && !navFocus && !suppressClassicHud && !hudIdleHidden && !hasContextualCard && !hasAdvisorOverlay) {
                 val bottomPos = anchorFor("bottom_bar")
                 DraggableHudSlot(
                     slotKey = "bottom_bar",
@@ -1246,7 +1252,7 @@ fun MainMapScreen(
                     onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "bottom_bar", x, y) },
                     onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "bottom_bar", s) }
                 ) {
-                    Box(modifier = Modifier.width(barWidth)) {
+                    Box(modifier = Modifier.width(barWidth).navigationBarsPadding()) {
                         CleanBottomDriveDock(
                             compact = isCompact,
                             parkingSpot = parkingSpot,
@@ -1452,8 +1458,14 @@ fun MainMapScreen(
                 }
             }
 
-            // Bottom-Center: Crisp Dark Map Scale Bar (never overlaps Desert Strip or destination cards!)
+            // Bottom-Center: Crisp Dark Map Scale Bar (never overlaps Desert Strip, bottom nav bar, or destination cards!)
             if (!hudEditMode && !hasContextualCard && !hasAdvisorOverlay) {
+                val scaleBottomPad = when {
+                    isModernMinimalLayout && drivingEnvMode == DrivingEnvMode.DESERT -> 76.dp
+                    isModernMinimalLayout -> 14.dp
+                    drivingEnvMode == DrivingEnvMode.DESERT -> 152.dp
+                    else -> 94.dp
+                }
                 MapScaleBar(
                     zoom = camera.zoom,
                     latitude = camera.lat,
@@ -1462,7 +1474,7 @@ fun MainMapScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = if (drivingEnvMode == DrivingEnvMode.DESERT) 152.dp else 94.dp)
+                        .padding(bottom = scaleBottomPad)
                         .zIndex(18f)
                 )
             }
@@ -1928,9 +1940,9 @@ fun MainMapScreen(
         val showBottomContextStack = !hudEditMode && hasContextualCard
         if (showBottomContextStack || showDesertStrip) {
             val bottomClearance = if (showBottomContextStack) {
-                if (isLandscapeCar) 76.dp else if (isCompact) 88.dp else 100.dp
+                if (isModernMinimalLayout) 14.dp else if (isLandscapeCar) 76.dp else if (isCompact) 88.dp else 100.dp
             } else {
-                if (uiLayoutStyle != UiLayoutStyle.CLASSIC) 74.dp else 86.dp
+                if (isModernMinimalLayout) 14.dp else if (uiLayoutStyle != UiLayoutStyle.CLASSIC) 74.dp else 86.dp
             }
             Column(
                 modifier = Modifier
