@@ -39,9 +39,12 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Landscape
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Router
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -97,9 +101,11 @@ import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.DirectGeminiRestClient
 import com.example.sayarati.data.Keys
 import com.example.sayarati.data.MapStyleEngine
+import com.example.sayarati.data.OsmNamesRepo
 import com.example.sayarati.data.TraccarTrackerClient
 import com.example.sayarati.model.AppMode
 import com.example.sayarati.model.DisplayMode
+import com.example.sayarati.model.DrivingEnvMode
 import com.example.sayarati.ui.components.LightMinimalBg
 import com.example.sayarati.ui.components.LightMinimalBlue
 import com.example.sayarati.ui.components.LightMinimalCard
@@ -123,6 +129,11 @@ fun SettingsScreen(
     onOpenHudCustomize: () -> Unit = onBack,
     onOpenGpxManager: () -> Unit = onBack,
     onOpenNavPrefs: () -> Unit = onBack,
+    onOpenDesertPlaces: () -> Unit = onBack,
+    onOpenMyTracks: () -> Unit = onBack,
+    onOpenDesertLandmarks: () -> Unit = onOpenGpxManager,
+    onOpenDesertCompass: () -> Unit = onBack,
+    onSelectDesertTheme: (String) -> Unit = { MapStyleEngine.setTheme(it); onBack() },
     onSyncNow: () -> Unit = {},
     onToggleNorthLock: (Boolean) -> Unit = {}
 ) {
@@ -132,6 +143,8 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val currentMode by AppPrefs.mode.collectAsState()
     val displayMode by AppPrefs.displayMode.collectAsState()
+    val drivingEnvMode by AppPrefs.drivingEnvMode.collectAsState()
+    val savedPins by AppPrefs.pins.collectAsState()
     val mapConfig by MapStyleEngine.config.collectAsState()
     val savedTraccar by AppPrefs.traccarConfig.collectAsState()
     val hasSecurityPin by AppPrefs.hasSecurityPin.collectAsState()
@@ -139,6 +152,11 @@ fun SettingsScreen(
     val autoScreenLock by AppPrefs.autoScreenLock.collectAsState()
     val lockNorthUp by AppPrefs.lockNorthUpOnRaster.collectAsState()
     val showSpeedElevationBar by AppPrefs.showSpeedElevationBar.collectAsState()
+    val desertPinsCount = remember(savedPins) {
+        savedPins.count { it.resolvedCategory() in setOf("kashta", "camp") }
+    }
+    val desertLandmarksCount = remember { OsmNamesRepo.totalCount() }
+    val isDesertDriving = drivingEnvMode == DrivingEnvMode.DESERT
 
     val activeMapLabel = remember(mapConfig) {
         if (mapConfig.baseId == "theme") {
@@ -155,6 +173,7 @@ fun SettingsScreen(
     }
 
     // Collapsible sections
+    var desertToolsExpanded by remember { mutableStateOf(false) }
     var pinSectionExpanded by remember { mutableStateOf(false) }
     var devExpanded by remember { mutableStateOf(false) }
     var helpTipsExpanded by remember { mutableStateOf(false) }
@@ -293,6 +312,93 @@ fun SettingsScreen(
                         testTagName = "settings_units_row",
                         onClick = { AppPrefs.setUseMetricUnits(!useMetricUnits) }
                     )
+                }
+
+                // ── GROUP 1B: مود البر (Dedicated Desert & Kashta Command Card) ──
+                IosSettingsGroup(title = "مود البر") {
+                    IosChevronRow(
+                        icon = Icons.Filled.LocalFireDepartment,
+                        iconBg = Color(0xFFE67E22),
+                        title = "أماكن البر والكشتات",
+                        valueText = if (desertPinsCount > 0) "$desertPinsCount موقع" else "الكل",
+                        testTagName = "settings_desert_places_row",
+                        onClick = onOpenDesertPlaces
+                    )
+                    IosInsetDivider()
+                    IosChevronRow(
+                        icon = Icons.Filled.Route,
+                        iconBg = Color(0xFFD97706),
+                        title = "مساراتي",
+                        valueText = "عرض وتصدير GPX",
+                        testTagName = "settings_my_tracks_row",
+                        onClick = onOpenMyTracks
+                    )
+                    IosInsetDivider()
+                    IosChevronRow(
+                        icon = Icons.Filled.Place,
+                        iconBg = Color(0xFFC27803),
+                        title = "معالم البر المدمجة والمستوردة (GPX/KML)",
+                        valueText = if (desertLandmarksCount > 0) "$desertLandmarksCount" else null,
+                        testTagName = "settings_desert_landmarks_row",
+                        onClick = onOpenDesertLandmarks
+                    )
+                    IosInsetDivider()
+                    IosChevronRow(
+                        icon = Icons.Filled.Terrain,
+                        iconBg = Color(0xFFB45309),
+                        title = "خرائط وأدوات الصحراء",
+                        valueText = if (isDesertDriving) "وضع البر مفعّل" else null,
+                        expandedChevron = desertToolsExpanded,
+                        testTagName = "settings_desert_tools_row",
+                        onClick = { desertToolsExpanded = !desertToolsExpanded }
+                    )
+                    AnimatedVisibility(visible = desertToolsExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(LightMinimalBg.copy(alpha = 0.45f))
+                        ) {
+                            IosInsetDivider()
+                            IosChevronRow(
+                                icon = Icons.Filled.Landscape,
+                                iconBg = Color(0xFFD97706),
+                                title = "ثيم الصحراء والمحميات",
+                                valueText = if (mapConfig.baseId == "theme" && mapConfig.themeId == "desert_reserves") "نشط" else null,
+                                testTagName = "settings_theme_desert_reserves_row",
+                                onClick = { onSelectDesertTheme("desert_reserves") }
+                            )
+                            IosInsetDivider()
+                            IosChevronRow(
+                                icon = Icons.Filled.Terrain,
+                                iconBg = Color(0xFF92400E),
+                                title = "التضاريس والكنتور 3D",
+                                valueText = if (mapConfig.baseId == "theme" && mapConfig.themeId == "topo_contour_3d") "نشط" else null,
+                                testTagName = "settings_theme_topo_3d_row",
+                                onClick = { onSelectDesertTheme("topo_contour_3d") }
+                            )
+                            IosInsetDivider()
+                            IosChevronRow(
+                                icon = Icons.Filled.Explore,
+                                iconBg = Color(0xFFEA580C),
+                                title = "بوصلة القبلة والبر والميلان",
+                                testTagName = "settings_desert_compass_row",
+                                onClick = onOpenDesertCompass
+                            )
+                            IosInsetDivider()
+                            IosSwitchRow(
+                                icon = Icons.Filled.LocalFireDepartment,
+                                iconBg = Color(0xFFF59E0B),
+                                title = "تفعيل وضع القيادة البرية",
+                                checked = isDesertDriving,
+                                testTagName = "settings_desert_driving_switch",
+                                onCheckedChange = { enabled ->
+                                    AppPrefs.setDrivingEnvMode(
+                                        if (enabled) DrivingEnvMode.DESERT else DrivingEnvMode.CITY
+                                    )
+                                }
+                            )
+                        }
+                    }
                 }
 
                 // ── GROUP 2: تخصيص الواجهة ─────────────────────────────────

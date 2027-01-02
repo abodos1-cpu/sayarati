@@ -549,6 +549,31 @@ class SayaratiFirestoreRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun updatePin(pinId: String, name: String, icon: String): Result<Unit> {
+        var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
+        return try {
+            val uid = requireUserId()
+            val safeId = sanitizeId(pinId)
+            val safeName = name.trim().ifEmpty { "مكان محفوظ" }.take(100)
+            val safeIcon = icon.trim().ifEmpty { "pin" }.take(30)
+            val ref = db.collection("users").document(uid).collection("pins").document(safeId)
+            docPath = ref.path
+            ref.update(
+                mapOf(
+                    "name" to safeName,
+                    "icon" to safeIcon,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updatePinIcon(pinId: String, icon: String): Result<Unit> {
         var docPath = "users/${auth?.currentUser?.uid ?: "unauthenticated"}/pins/$pinId"
         return try {

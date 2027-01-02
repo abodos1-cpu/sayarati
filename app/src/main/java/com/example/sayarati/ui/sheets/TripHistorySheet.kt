@@ -22,30 +22,40 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -58,6 +68,7 @@ import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBlue
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayMuted
+import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayTextSecondary
 import com.example.sayarati.ui.theme.SayTileBg
 import com.example.sayarati.ui.viewmodel.SayaratiViewModel
@@ -73,9 +84,13 @@ fun TripHistorySheetContent(
     onOpenSummary: (TripRecord) -> Unit = {},
     onStartNewTrip: () -> Unit
 ) {
+    val context = LocalContext.current
     val allTrips by vm.trips.collectAsState()
     val pins by AppPrefs.pins.collectAsState()
     var filterMode by remember { mutableIntStateOf(0) } // 0 = All, 1 = Today, 2 = Last 7 days
+    var renamingTrip by remember { mutableStateOf<TripRecord?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var deletingTrip by remember { mutableStateOf<TripRecord?>(null) }
 
     val filteredTrips = remember(allTrips, filterMode) {
         val now = System.currentTimeMillis()
@@ -243,18 +258,90 @@ fun TripHistorySheetContent(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 360.dp),
+                    .heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filteredTrips, key = { it.id }) { trip ->
                     TripRecordCard(
                         trip = trip,
                         onClick = { onPreviewTrip(trip) },
-                        onSummary = { onOpenSummary(trip) }
+                        onSummary = { onOpenSummary(trip) },
+                        onRename = {
+                            renamingTrip = trip
+                            renameInput = trip.customName
+                        },
+                        onExportGpx = { vm.exportTripGpx(context, trip) },
+                        onDelete = { deletingTrip = trip }
                     )
                 }
             }
         }
+    }
+
+    renamingTrip?.let { trip ->
+        AlertDialog(
+            onDismissRequest = { renamingTrip = null },
+            containerColor = Color(0xFF162130),
+            title = { Text("إعادة تسمية المسار", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it.take(60) },
+                    label = { Text("اسم المسار (مثال: كشتة الدهناء)") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = SayAccent,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("rename_trip_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.renameTrip(trip.id, renameInput)
+                        renamingTrip = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("حفظ", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingTrip = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("إلغاء", color = SayTextSecondary)
+                }
+            }
+        )
+    }
+
+    deletingTrip?.let { trip ->
+        AlertDialog(
+            onDismissRequest = { deletingTrip = null },
+            containerColor = Color(0xFF162130),
+            title = { Text("تأكيد حذف المسار", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = { Text("هل تريد حذف هذا المسار نهائياً؟", color = SayTextSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.deleteTrip(trip)
+                        deletingTrip = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SayRed),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("حذف نهائي", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingTrip = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("إلغاء", color = SayTextSecondary)
+                }
+            }
+        )
     }
 }
 
@@ -293,7 +380,10 @@ private fun HistoryStatCard(
 private fun TripRecordCard(
     trip: TripRecord,
     onClick: () -> Unit,
-    onSummary: () -> Unit
+    onSummary: () -> Unit,
+    onRename: () -> Unit,
+    onExportGpx: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val dateLabel = remember(trip.startMs, trip.endMs) { formatTripHeader(trip.startMs, trip.endMs) }
     val durLabel = remember(trip.durationMinutes) {
@@ -330,9 +420,9 @@ private fun TripRecordCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        dateLabel,
+                        trip.customName.ifBlank { dateLabel },
                         color = Color.White,
-                        fontSize = 13.5.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -364,6 +454,15 @@ private fun TripRecordCard(
                         }
                     }
                 }
+                if (trip.customName.isNotBlank()) {
+                    Text(
+                        dateLabel,
+                        color = SayTextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -389,12 +488,26 @@ private fun TripRecordCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        "اضغط لعرض المسار (${trip.pts.size} نقطة)",
-                        color = SayMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onRename,
+                            modifier = Modifier.testTag("trip_rename_btn_${trip.id}")
+                        ) {
+                            Icon(Icons.Filled.Edit, contentDescription = "إعادة تسمية المسار", tint = SayTextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = onExportGpx,
+                            modifier = Modifier.testTag("trip_export_gpx_btn_${trip.id}")
+                        ) {
+                            Icon(Icons.Filled.Share, contentDescription = "تصدير GPX", tint = SayBlue, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("trip_delete_btn_${trip.id}")
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = "حذف المسار", tint = SayRed, modifier = Modifier.size(18.dp))
+                        }
+                    }
                     Surface(
                         onClick = onSummary,
                         shape = RoundedCornerShape(999.dp),

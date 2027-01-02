@@ -435,6 +435,26 @@ private fun SayaratiRoot(
                     pendingMapAction = "nav_prefs"
                     subScreen = SubScreen.NONE
                 },
+                onOpenDesertPlaces = {
+                    pendingMapAction = "pins_kashta"
+                    subScreen = SubScreen.NONE
+                },
+                onOpenMyTracks = {
+                    pendingMapAction = "history"
+                    subScreen = SubScreen.NONE
+                },
+                onOpenDesertLandmarks = {
+                    pendingMapAction = "layers_1"
+                    subScreen = SubScreen.NONE
+                },
+                onOpenDesertCompass = {
+                    pendingMapAction = "desert_guide"
+                    subScreen = SubScreen.NONE
+                },
+                onSelectDesertTheme = { themeId ->
+                    pendingMapAction = "theme_$themeId"
+                    subScreen = SubScreen.NONE
+                },
                 onSyncNow = {
                     vm.refreshCarLocationNow(silent = false)
                 },

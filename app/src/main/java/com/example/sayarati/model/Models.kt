@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.asin
 import kotlin.math.atan2
@@ -64,7 +65,8 @@ data class TripRecord(
     val pts: List<Pt>,
     val distanceMeters: Double,
     val maxSpeedKmh: Int,
-    val syncedToCloud: Boolean
+    val syncedToCloud: Boolean,
+    val customName: String = ""
 ) {
     val durationMinutes: Long get() = ((endMs - startMs) / 60_000L).coerceAtLeast(1L)
 }
@@ -124,8 +126,32 @@ data class Pin(
     val lat: Double,
     val lng: Double,
     val t: Long,
-    val u: Long
+    val u: Long,
+    val category: String = "",
+    val notes: String = ""
 ) {
+    fun resolvedCategory(): String {
+        val explicit = category.trim().lowercase(Locale.ROOT)
+        if (explicit in setOf("home", "work", "kashta", "camp", "general")) return explicit
+        val ic = icon.trim().lowercase(Locale.ROOT)
+        val n = name.trim().lowercase(Locale.ROOT)
+        return when {
+            ic == "home" || ic == "house" || n.contains("بيت") || n.contains("منزل") || n.contains("home") -> "home"
+            ic == "work" || ic == "office" || n.contains("عمل") || n.contains("دوام") || n.contains("مكتب") || n.contains("work") -> "work"
+            ic == "tent" || ic == "camp" || n.contains("مخيم") || n.contains("خيمة") -> "camp"
+            ic in setOf("fire", "tree", "water", "flag") || n.contains("كشت") || n.contains("فيض") || n.contains("روض") || n.contains("شعيب") || n.contains("وادي") || n.contains("نفود") -> "kashta"
+            else -> "general"
+        }
+    }
+
+    fun categoryLabelAr(): String = when (resolvedCategory()) {
+        "home" -> "بيتي"
+        "work" -> "عملي"
+        "camp" -> "مخيم"
+        "kashta" -> "كشتة"
+        else -> "عام"
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
@@ -134,6 +160,8 @@ data class Pin(
         put("lng", lng)
         put("t", t)
         put("u", u)
+        if (category.isNotBlank()) put("category", category)
+        if (notes.isNotBlank()) put("notes", notes)
     }
 
     companion object {
@@ -146,7 +174,9 @@ data class Pin(
                 lat = o.optDouble("lat", 0.0),
                 lng = o.optDouble("lng", 0.0),
                 t = t,
-                u = o.optLong("u", t)
+                u = o.optLong("u", t),
+                category = o.optString("category", ""),
+                notes = o.optString("notes", "")
             )
         }
     }

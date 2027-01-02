@@ -1293,12 +1293,53 @@ object AppPrefs {
         editPrefs { putString("pins_del", obj.toString()) }
     }
 
-    fun addPin(name: String, lat: Double, lng: Double, icon: String): Pin {
+    fun addPin(
+        name: String,
+        lat: Double,
+        lng: Double,
+        icon: String,
+        category: String = "",
+        notes: String = ""
+    ): Pin {
         val now = System.currentTimeMillis()
         val id = "p${now.toString(36)}${SecureRandom().nextInt(1 shl 30).toString(36)}"
-        val pin = Pin(id = id, name = name, icon = icon, lat = lat, lng = lng, t = now, u = now)
+        val pin = Pin(
+            id = id,
+            name = name.trim().ifEmpty { "مكان محفوظ" },
+            icon = icon.ifBlank { "pin" },
+            lat = lat,
+            lng = lng,
+            t = now,
+            u = now,
+            category = category.trim(),
+            notes = notes.trim()
+        )
         savePinsToPrefs(_pins.value + pin)
         return pin
+    }
+
+    fun updatePin(
+        id: String,
+        name: String,
+        icon: String,
+        category: String,
+        notes: String
+    ): Pin? {
+        val now = System.currentTimeMillis()
+        var updated: Pin? = null
+        val next = _pins.value.map { p ->
+            if (p.id == id) {
+                p.copy(
+                    name = name.trim().ifEmpty { p.name },
+                    icon = icon.ifBlank { p.icon },
+                    category = category.trim(),
+                    notes = notes.trim(),
+                    u = now
+                ).also { updated = it }
+            } else p
+        }
+        savePinsToPrefs(next)
+        return updated
     }
 
     fun updatePinIcon(id: String, icon: String) {
@@ -1315,9 +1356,54 @@ object AppPrefs {
     }
 
     fun replacePinsFromCloud(cloudPins: List<Pin>) {
-        if (cloudPins != _pins.value) {
-            savePinsToPrefs(cloudPins)
+        val localById = _pins.value.associateBy { it.id }
+        val enriched = cloudPins.map { cp ->
+            val local = localById[cp.id]
+            if (local != null) {
+                cp.copy(
+                    category = cp.category.ifBlank { local.category },
+                    notes = cp.notes.ifBlank { local.notes }
+                )
+            } else cp
         }
+        if (enriched != _pins.value) {
+            savePinsToPrefs(enriched)
+        }
+    }
+
+    // ---- Trip Custom Names & Deleted Trips Persistence ----
+    fun getTripCustomNames(): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        runCatching {
+            val obj = JSONObject(safeGetString("trip_custom_names_v1", "{}") ?: "{}")
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k, "").trim()
+                if (v.isNotEmpty()) out[k] = v
+            }
+        }
+        return out
+    }
+
+    fun setTripCustomName(tripId: String, name: String) {
+        val map = getTripCustomNames().toMutableMap()
+        val clean = name.trim().take(60)
+        if (clean.isEmpty()) map.remove(tripId) else map[tripId] = clean
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        editPrefs { putString("trip_custom_names_v1", obj.toString()) }
+    }
+
+    fun getDeletedTripIds(): Set<String> {
+        return runCatching {
+            safePrefs()?.getStringSet("deleted_trip_ids_v1", emptySet())?.toSet() ?: emptySet()
+        }.getOrDefault(emptySet())
+    }
+
+    fun markTripDeleted(tripId: String) {
+        val next = getDeletedTripIds() + tripId
+        editPrefs { putStringSet("deleted_trip_ids_v1", next) }
     }
 
     private val syncMutex = Mutex()

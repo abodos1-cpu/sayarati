@@ -162,6 +162,7 @@ import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.HudAnchor
 import com.example.sayarati.data.HudLayoutManager
 import com.example.sayarati.data.LocationLinkParser
+import com.example.sayarati.data.MapStyleEngine
 import com.example.sayarati.model.AppMode
 import com.example.sayarati.model.DisplayMode
 import com.example.sayarati.model.FollowMode
@@ -262,6 +263,7 @@ import com.example.sayarati.ui.sheets.LookSheetContent
 import com.example.sayarati.ui.sheets.MeshSecuritySheetContent
 import com.example.sayarati.ui.sheets.MultiStopPlannerSheetContent
 import com.example.sayarati.ui.sheets.OfflinePickerSheetContent
+import com.example.sayarati.ui.sheets.PinDetailSheetContent
 import com.example.sayarati.ui.sheets.PinsListSheetContent
 import com.example.sayarati.ui.sheets.PlaceSheetContent
 import com.example.sayarati.ui.sheets.QrPairingDialog
@@ -381,6 +383,8 @@ fun MainMapScreen(
 
     var sheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var layersInitialTab by remember { mutableIntStateOf(0) }
+    var pinsInitialFilter by remember { mutableIntStateOf(0) }
+    val selectedPin by vm.selectedPin.collectAsState()
     var freshnessNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var layoutPreviewActive by remember { mutableStateOf(false) }
     var previewLayoutStyle by remember { mutableStateOf(UiLayoutStyle.CARPLAY_PRO) }
@@ -429,6 +433,28 @@ fun MainMapScreen(
                 hudEditMode = true
             }
             "nav_prefs" -> sheet = ActiveSheet.VOICE_ALERTS
+            "pins_kashta" -> {
+                pinsInitialFilter = 2
+                sheet = ActiveSheet.PINS
+            }
+            "history" -> sheet = ActiveSheet.HISTORY
+            "desert_guide" -> {
+                val origin = vm.currentUserOrigin()
+                desertGuideTarget = Triple(
+                    origin?.first ?: camera.lat,
+                    origin?.second ?: camera.lng,
+                    if (origin != null) "موقعك الحالي" else "مركز الخريطة الحالية"
+                )
+                sheet = ActiveSheet.DESERT_GUIDE
+            }
+            "theme_desert_reserves" -> {
+                MapStyleEngine.setTheme("desert_reserves")
+                AppPrefs.setDrivingEnvMode(DrivingEnvMode.DESERT)
+            }
+            "theme_topo_contour_3d" -> {
+                MapStyleEngine.setTheme("topo_contour_3d")
+                AppPrefs.setDrivingEnvMode(DrivingEnvMode.DESERT)
+            }
         }
     }
 
@@ -1385,11 +1411,11 @@ fun MainMapScreen(
                                 )
                                 HudLayoutManager.BTN_SAVED_GPX -> HudSlotRender(
                                     icon = Icons.Outlined.BookmarkBorder,
-                                    desc = "المحفوظات وملفات GPX",
+                                    desc = "كشتاتي والمحفوظات",
                                     activeColor = LightMinimalBlue,
                                     action = {
-                                        layersInitialTab = 1
-                                        sheet = ActiveSheet.LAYERS
+                                        pinsInitialFilter = 0
+                                        sheet = ActiveSheet.PINS
                                     }
                                 )
                                 HudLayoutManager.BTN_SETTINGS -> HudSlotRender(
@@ -2593,7 +2619,9 @@ fun MainMapScreen(
 
     // ---- Modal Bottom Sheets ----
     if (sheet != ActiveSheet.NONE) {
-        val isLightSheet = sheet == ActiveSheet.LAYERS || sheet == ActiveSheet.SHORTCUT_PICKER
+        val isLightSheet = sheet == ActiveSheet.LAYERS ||
+            sheet == ActiveSheet.SHORTCUT_PICKER ||
+            sheet == ActiveSheet.PINS
         ModalBottomSheet(
             onDismissRequest = { sheet = ActiveSheet.NONE },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -2868,6 +2896,7 @@ fun MainMapScreen(
                 ActiveSheet.OFFLINE -> OfflinePickerSheetContent(vm = vm, onDone = { sheet = ActiveSheet.NONE })
                 ActiveSheet.PINS -> PinsListSheetContent(
                     vm = vm,
+                    initialFilter = pinsInitialFilter,
                     onGoToPin = { pin ->
                         sheet = ActiveSheet.NONE
                         vm.pauseFollow()
@@ -2876,6 +2905,19 @@ fun MainMapScreen(
                     onNavToPin = { pin ->
                         sheet = ActiveSheet.NONE
                         vm.startNavigation(pin.lat, pin.lng, pin.name)
+                    },
+                    onAddNewPlace = {
+                        sheet = ActiveSheet.NONE
+                        val origin = vm.currentUserOrigin()
+                        pinDraft = Triple(origin?.first ?: camera.lat, origin?.second ?: camera.lng, "")
+                    },
+                    onPreviewTrip = { trip ->
+                        sheet = ActiveSheet.NONE
+                        vm.previewTrip(trip)
+                    },
+                    onStartNewTrip = {
+                        sheet = ActiveSheet.NONE
+                        vm.startNewTrip()
                     }
                 )
                 ActiveSheet.MESH -> MeshSecuritySheetContent(
@@ -3035,12 +3077,37 @@ fun MainMapScreen(
         )
     }
 
+    // Direct Map Tap on a Saved Place -> Clean Detail Sheet (Navigate / Edit / Share / Delete)
+    selectedPin?.let { tappedPin ->
+        ModalBottomSheet(
+            onDismissRequest = { vm.clearSelectedPin() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = LightMinimalCard,
+            dragHandle = { BottomSheetDefaults.DragHandle(color = Color(0xFFD1D5DB)) }
+        ) {
+            PinDetailSheetContent(
+                pin = tappedPin,
+                vm = vm,
+                onNavigate = { p ->
+                    vm.clearSelectedPin()
+                    vm.startNavigation(p.lat, p.lng, p.name)
+                },
+                onShowOnMap = { p ->
+                    vm.clearSelectedPin()
+                    vm.pauseFollow()
+                    vm.mapController.goTo(p.lat, p.lng, 16.5)
+                },
+                onDismiss = { vm.clearSelectedPin() }
+            )
+        }
+    }
+
     pinDraft?.let { (lat, lng, initialName) ->
         SavePinDialog(
             initialName = initialName,
             onDismiss = { pinDraft = null },
-            onConfirm = { name, icon ->
-                vm.addPin(name, lat, lng, icon)
+            onConfirmFull = { name, icon, category, notes ->
+                vm.addPin(name, lat, lng, icon, category = category, notes = notes)
                 pinDraft = null
             }
         )

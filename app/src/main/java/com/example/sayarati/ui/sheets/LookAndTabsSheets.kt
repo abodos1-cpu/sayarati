@@ -1,5 +1,7 @@
 package com.example.sayarati.ui.sheets
 
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -26,13 +29,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Route
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -53,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,9 +71,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
@@ -71,16 +83,28 @@ import com.example.sayarati.data.AppPrefs
 import com.google.firebase.auth.FirebaseAuth
 import com.example.sayarati.data.Keys
 import com.example.sayarati.graphics.MapBitmaps
+import com.example.sayarati.model.GeoMath
 import com.example.sayarati.model.Pin
+import com.example.sayarati.model.TripRecord
 import com.example.sayarati.ui.components.GlassCard
+import com.example.sayarati.ui.components.LightMinimalBg
+import com.example.sayarati.ui.components.LightMinimalBlue
+import com.example.sayarati.ui.components.LightMinimalCard
+import com.example.sayarati.ui.components.LightMinimalDivider
+import com.example.sayarati.ui.components.LightMinimalTextPrimary
+import com.example.sayarati.ui.components.LightMinimalTextSecondary
 import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayBlue
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayMuted
+import com.example.sayarati.ui.theme.SayRed
 import com.example.sayarati.ui.theme.SayTextSecondary
 import com.example.sayarati.ui.theme.SayTileBg
 import com.example.sayarati.ui.viewmodel.SayaratiViewModel
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 // ---- 1. Look & Car Icon Customization Sheet ----
@@ -631,55 +655,189 @@ fun TabsSheetContent(phone: Boolean, vm: SayaratiViewModel) {
     }
 }
 
-// ---- 3. Save / Edit Pin Shape Dialog ----
+private data class PinCategorySpec(
+    val id: String,
+    val label: String,
+    val defaultIcon: String
+)
+
+private val kPinCategories = listOf(
+    PinCategorySpec("home", "بيتي", "house"),
+    PinCategorySpec("work", "عملي", "office"),
+    PinCategorySpec("kashta", "كشتة", "fire"),
+    PinCategorySpec("camp", "مخيم", "tent"),
+    PinCategorySpec("general", "عام", "pin")
+)
+
+fun shareSavedPinLocation(context: Context, pin: Pin) {
+    val coords = String.format(Locale.US, "%.6f, %.6f", pin.lat, pin.lng)
+    val mapsUrl = String.format(Locale.US, "https://maps.google.com/?q=%.6f,%.6f", pin.lat, pin.lng)
+    val body = buildString {
+        append("📍 ${pin.name} (${pin.categoryLabelAr()})\n")
+        if (pin.notes.isNotBlank()) append("📝 ${pin.notes}\n")
+        append("الإحداثيات: $coords\n")
+        append(mapsUrl)
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, pin.name)
+        putExtra(Intent.EXTRA_TEXT, body)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "مشاركة الموقع المحفوظ"))
+    }
+}
+
+// ---- 3. Save / Full Edit Pin Dialog (Light Minimal) ----
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SavePinDialog(
     initialName: String,
     initialIcon: String = "pin",
+    initialCategory: String = "kashta",
+    initialNotes: String = "",
+    isEdit: Boolean = false,
     isEditIconOnly: Boolean = false,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, iconId: String) -> Unit
+    onConfirm: (name: String, iconId: String) -> Unit = { _, _ -> },
+    onConfirmFull: ((name: String, iconId: String, category: String, notes: String) -> Unit)? = null
 ) {
     var name by remember { mutableStateOf(initialName) }
-    var selectedIcon by remember { mutableStateOf(initialIcon) }
+    var selectedIcon by remember { mutableStateOf(initialIcon.ifBlank { "pin" }) }
+    var selectedCategory by remember { mutableStateOf(initialCategory.ifBlank { "kashta" }) }
+    var notes by remember { mutableStateOf(initialNotes) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF162130),
+        containerColor = LightMinimalCard,
         title = {
             Text(
-                if (isEditIconOnly) "تغيير شكل الدبوس" else "حفظ كشتة / موقع",
-                color = Color.White,
+                text = when {
+                    isEditIconOnly -> "تغيير أيقونة المكان"
+                    isEdit -> "تعديل المكان المحفوظ"
+                    else -> "إضافة مكان جديد"
+                },
+                color = LightMinimalTextPrimary,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 if (!isEditIconOnly) {
                     OutlinedTextField(
                         value = name,
-                        onValueChange = { name = it },
-                        label = { Text("اسم المكان (مثال: فيضة خريم)") },
+                        onValueChange = { name = it.take(80) },
+                        label = { Text("اسم المكان (مثال: بيتي، فيضة خريم)") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("pin_name_input")
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LightMinimalTextPrimary,
+                            unfocusedTextColor = LightMinimalTextPrimary,
+                            focusedBorderColor = LightMinimalBlue,
+                            unfocusedBorderColor = LightMinimalDivider,
+                            focusedLabelColor = LightMinimalBlue,
+                            unfocusedLabelColor = LightMinimalTextSecondary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pin_name_input")
+                    )
+
+                    Text(
+                        text = "التصنيف",
+                        color = LightMinimalTextSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        kPinCategories.forEach { cat ->
+                            val active = selectedCategory == cat.id
+                            Surface(
+                                onClick = {
+                                    selectedCategory = cat.id
+                                    selectedIcon = cat.defaultIcon
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (active) LightMinimalBlue.copy(alpha = 0.14f) else LightMinimalBg,
+                                border = BorderStroke(
+                                    if (active) 1.5.dp else 0.7.dp,
+                                    if (active) LightMinimalBlue else LightMinimalDivider
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("pin_cat_${cat.id}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = cat.label,
+                                        color = if (active) LightMinimalBlue else LightMinimalTextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it.take(180) },
+                        label = { Text("ملاحظات (اختياري)") },
+                        maxLines = 3,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LightMinimalTextPrimary,
+                            unfocusedTextColor = LightMinimalTextPrimary,
+                            focusedBorderColor = LightMinimalBlue,
+                            unfocusedBorderColor = LightMinimalDivider,
+                            focusedLabelColor = LightMinimalBlue,
+                            unfocusedLabelColor = LightMinimalTextSecondary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pin_notes_input")
                     )
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                Text(
+                    text = "الأيقونة على الخريطة",
+                    color = LightMinimalTextSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     MapBitmaps.pinShapes.forEach { shape ->
                         val active = selectedIcon == shape.id
                         Surface(
                             onClick = { selectedIcon = shape.id },
                             shape = RoundedCornerShape(12.dp),
-                            color = if (active) Color(shape.colorInt).copy(alpha = 0.35f) else SayTileBg,
-                            border = BorderStroke(if (active) 2.dp else 1.dp, if (active) Color(shape.colorInt) else Color.White.copy(alpha = 0.1f))
+                            color = if (active) Color(shape.colorInt).copy(alpha = 0.18f) else LightMinimalBg,
+                            border = BorderStroke(
+                                if (active) 1.6.dp else 0.7.dp,
+                                if (active) Color(shape.colorInt) else LightMinimalDivider
+                            ),
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text(shape.symbol, fontSize = 20.sp)
-                                Text(shape.name, color = Color.White, fontSize = 11.sp)
+                                Text(shape.symbol, fontSize = 18.sp)
+                                Text(shape.name, color = LightMinimalTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
@@ -688,75 +846,607 @@ fun SavePinDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(name.trim().ifEmpty { "كشتة" }, selectedIcon) },
-                colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
-                modifier = Modifier.testTag("confirm_save_pin_btn")
+                onClick = {
+                    val cleanName = name.trim().ifEmpty {
+                        kPinCategories.firstOrNull { it.id == selectedCategory }?.label ?: "مكان محفوظ"
+                    }
+                    if (onConfirmFull != null) {
+                        onConfirmFull(cleanName, selectedIcon, selectedCategory, notes.trim())
+                    } else {
+                        onConfirm(cleanName, selectedIcon)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_save_pin_btn")
             ) {
                 Text("حفظ", color = Color.White, fontWeight = FontWeight.Bold)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء", color = SayTextSecondary) } }
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("إلغاء", color = LightMinimalTextSecondary, fontWeight = FontWeight.Medium)
+            }
+        }
     )
 }
 
-// ---- 4. Pins List ("كشتاتي") Sheet ----
+// ---- 3B. Saved Pin Detail Sheet (Navigate / Edit / Delete w/ Confirm / Share) ----
 @Composable
-fun PinsListSheetContent(
+fun PinDetailSheetContent(
+    pin: Pin,
     vm: SayaratiViewModel,
-    onGoToPin: (Pin) -> Unit,
-    onNavToPin: (Pin) -> Unit
+    onNavigate: (Pin) -> Unit,
+    onShowOnMap: (Pin) -> Unit,
+    onDismiss: () -> Unit
 ) {
-    val pins by AppPrefs.pins.collectAsState()
-    var editingPin by remember { mutableStateOf<Pin?>(null) }
+    val context = LocalContext.current
+    val shape = MapBitmaps.pinShapeById(pin.icon)
+    var showEditDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(LightMinimalCard)
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .heightIn(min = 240.dp, max = 520.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .testTag("pin_detail_sheet"),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("كشتاتي ومواقعي (${pins.size})", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Black)
-        if (pins.isEmpty()) {
-            Text(
-                "ما فيه مواقع محفوظة للحين.\nاضغط مطوّلاً على أي نقطة في الخريطة أو استخدم «ثبّت كشتة».",
-                color = SayTextSecondary,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(vertical = 20.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(Color(shape.colorInt).copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+            ) {
+                Text(shape.symbol, fontSize = 24.sp)
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = pin.name,
+                    color = LightMinimalTextPrimary,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = LightMinimalBlue.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            text = pin.categoryLabelAr(),
+                            color = LightMinimalBlue,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Text(
+                        text = String.format(Locale.US, "%.5f, %.5f", pin.lat, pin.lng),
+                        color = LightMinimalTextSecondary,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+        }
+
+        if (pin.notes.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = LightMinimalBg,
+                border = BorderStroke(0.7.dp, LightMinimalDivider),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = pin.notes,
+                    color = LightMinimalTextPrimary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        // Primary CTA: التوجيه إليه
+        Button(
+            onClick = { onNavigate(pin) },
+            colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .testTag("pin_detail_nav_btn")
+        ) {
+            Icon(Icons.Filled.Directions, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("التوجيه إليه", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        }
+
+        // Secondary Actions Row: تعديل | مشاركة الموقع | حذف
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { showEditDialog = true },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.7.dp, LightMinimalDivider),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("pin_detail_edit_btn")
+            ) {
+                Icon(Icons.Filled.Edit, contentDescription = "تعديل", tint = LightMinimalBlue, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("تعديل", color = LightMinimalTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { shareSavedPinLocation(context, pin) },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.7.dp, LightMinimalDivider),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("pin_detail_share_btn")
+            ) {
+                Icon(Icons.Filled.Share, contentDescription = "مشاركة الموقع", tint = LightMinimalBlue, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("مشاركة", color = LightMinimalTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { showDeleteConfirm = true },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.7.dp, SayRed.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("pin_detail_delete_btn")
+            ) {
+                Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = SayRed, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("حذف", color = SayRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+
+        TextButton(
+            onClick = { onShowOnMap(pin) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("pin_detail_map_btn")
+        ) {
+            Icon(Icons.Filled.Map, contentDescription = null, tint = LightMinimalTextSecondary, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("عرض الموقع على الخريطة", color = LightMinimalTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+
+    if (showEditDialog) {
+        SavePinDialog(
+            initialName = pin.name,
+            initialIcon = pin.icon,
+            initialCategory = pin.resolvedCategory(),
+            initialNotes = pin.notes,
+            isEdit = true,
+            onDismiss = { showEditDialog = false },
+            onConfirmFull = { newName, newIcon, newCat, newNotes ->
+                vm.updatePin(pin.id, newName, newIcon, newCat, newNotes)
+                showEditDialog = false
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = LightMinimalCard,
+            title = {
+                Text("تأكيد حذف المكان", color = LightMinimalTextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "هل تريد حذف «${pin.name}» من الأماكن المحفوظة نهائياً؟",
+                    color = LightMinimalTextSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        vm.removePin(pin.id)
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SayRed),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_delete_pin_btn")
+                ) {
+                    Text("حذف نهائي", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("إلغاء", color = LightMinimalTextSecondary)
+                }
+            }
+        )
+    }
+}
+
+// ---- 4. Saved Places & My Tracks Sheet ("المحفوظات وكشتاتي") ----
+@Composable
+fun PinsListSheetContent(
+    vm: SayaratiViewModel,
+    onGoToPin: (Pin) -> Unit,
+    onNavToPin: (Pin) -> Unit,
+    initialFilter: Int = 0,
+    onAddNewPlace: () -> Unit = {},
+    onPreviewTrip: (TripRecord) -> Unit = {},
+    onStartNewTrip: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val pins by AppPrefs.pins.collectAsState()
+    val trips by vm.trips.collectAsState()
+    var selectedFilter by remember(initialFilter) { mutableIntStateOf(initialFilter.coerceIn(0, 3)) }
+    var activeDetailPinId by remember { mutableStateOf<String?>(null) }
+    var editingPin by remember { mutableStateOf<Pin?>(null) }
+    var deletingPin by remember { mutableStateOf<Pin?>(null) }
+    var renamingTrip by remember { mutableStateOf<TripRecord?>(null) }
+    var renameTripInput by remember { mutableStateOf("") }
+    var deletingTrip by remember { mutableStateOf<TripRecord?>(null) }
+
+    val activeDetailPin = remember(activeDetailPinId, pins) {
+        activeDetailPinId?.let { id -> pins.firstOrNull { it.id == id } }
+    }
+
+    if (activeDetailPin != null) {
+        PinDetailSheetContent(
+            pin = activeDetailPin,
+            vm = vm,
+            onNavigate = { p ->
+                activeDetailPinId = null
+                onNavToPin(p)
+            },
+            onShowOnMap = { p ->
+                activeDetailPinId = null
+                onGoToPin(p)
+            },
+            onDismiss = { activeDetailPinId = null }
+        )
+        return
+    }
+
+    val filteredPins = remember(pins, selectedFilter) {
+        when (selectedFilter) {
+            1 -> pins.filter { it.resolvedCategory() in setOf("home", "work") }
+            2 -> pins.filter { it.resolvedCategory() in setOf("kashta", "camp") }
+            else -> pins
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.86f)
+            .background(LightMinimalCard)
+            .navigationBarsPadding()
+            .testTag("saved_places_sheet")
+    ) {
+        // Header + "+ إضافة مكان جديد"
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "الأماكن المحفوظة والكشتات",
+                    color = LightMinimalTextPrimary,
+                    fontSize = 18.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${pins.size} مكان محفوظ • ${trips.size} مسار",
+                    color = LightMinimalTextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+            Button(
+                onClick = onAddNewPlace,
+                colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("add_new_saved_place_btn")
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("إضافة مكان جديد", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
+
+        // 4 Quick Filter Chips: الكل | بيتي وعملي | كشتات ومخيمات | مساراتي
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val filters = listOf(
+                Triple(0, "الكل", "pins_filter_all"),
+                Triple(1, "بيتي وعملي", "pins_filter_home_work"),
+                Triple(2, "كشتات ومخيمات", "pins_filter_kashta"),
+                Triple(3, "مساراتي", "pins_filter_tracks")
             )
+            filters.forEach { (idx, label, tag) ->
+                val active = selectedFilter == idx
+                Surface(
+                    onClick = { selectedFilter = idx },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (active) LightMinimalBlue else LightMinimalBg,
+                    border = BorderStroke(
+                        width = if (active) 0.dp else 0.7.dp,
+                        color = if (active) Color.Transparent else LightMinimalDivider
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag(tag)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) Color.White else LightMinimalTextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(
+            thickness = 0.7.dp,
+            color = LightMinimalDivider,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+
+        if (selectedFilter == 3) {
+            // ── TAB: مساراتي ───────────────────────────────────────────
+            if (trips.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Filled.Route, contentDescription = null, tint = LightMinimalBlue, modifier = Modifier.size(42.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text("لا توجد مسارات مسجّلة حتى الآن", color = LightMinimalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "ابدأ تسجيل مسار جديد ليُحفظ هنا تلقائياً مع إمكانية إعادة التسمية وتصدير GPX.",
+                        color = LightMinimalTextSecondary,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = onStartNewTrip,
+                        colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("بدء تسجيل مسار جديد", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(trips, key = { it.id }) { trip ->
+                        val dateText = remember(trip.startMs) {
+                            SimpleDateFormat("d MMM • hh:mm a", Locale("ar")).format(Date(trip.startMs))
+                        }
+                        val title = trip.customName.ifBlank { "مسار $dateText" }
+                        Surface(
+                            onClick = { onPreviewTrip(trip) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = LightMinimalBg,
+                            border = BorderStroke(0.7.dp, LightMinimalDivider),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("saved_track_row_${trip.id}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .background(LightMinimalBlue.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                                    ) {
+                                        Icon(Icons.Filled.Route, contentDescription = null, tint = LightMinimalBlue, modifier = Modifier.size(22.dp))
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = title,
+                                            color = LightMinimalTextPrimary,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${GeoMath.fmtDist(trip.distanceMeters)} • ${trip.durationMinutes} د • ${trip.pts.size} نقطة",
+                                            color = LightMinimalTextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onPreviewTrip(trip) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(0.7.dp, LightMinimalDivider),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                    ) {
+                                        Text("عرض", color = LightMinimalBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            renamingTrip = trip
+                                            renameTripInput = trip.customName
+                                        }
+                                    ) {
+                                        Icon(Icons.Filled.Edit, contentDescription = "إعادة تسمية", tint = LightMinimalTextPrimary)
+                                    }
+                                    IconButton(onClick = { vm.exportTripGpx(context, trip) }) {
+                                        Icon(Icons.Filled.Share, contentDescription = "تصدير GPX", tint = LightMinimalBlue)
+                                    }
+                                    IconButton(onClick = { deletingTrip = trip }) {
+                                        Icon(Icons.Filled.Delete, contentDescription = "حذف المسار", tint = SayRed)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (filteredPins.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = if (pins.isEmpty()) "لا توجد أماكن محفوظة حالياً" else "لا توجد أماكن ضمن هذا التصنيف",
+                    color = LightMinimalTextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "اضغط «+ إضافة مكان جديد» لحفظ موقعك الحالي أو منتصف الخريطة، أو اضغط مطوّلاً على أي نقطة بالخريطة.",
+                    color = LightMinimalTextSecondary,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(pins, key = { it.id }) { p ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filteredPins, key = { it.id }) { p ->
                     val shape = MapBitmaps.pinShapeById(p.icon)
                     Surface(
-                        onClick = { onGoToPin(p) },
+                        onClick = { activeDetailPinId = p.id },
                         shape = RoundedCornerShape(14.dp),
-                        color = SayTileBg
+                        color = LightMinimalBg,
+                        border = BorderStroke(0.7.dp, LightMinimalDivider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("saved_pin_row_${p.id}")
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.size(40.dp).background(Color(shape.colorInt), CircleShape)
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .background(Color(shape.colorInt).copy(alpha = 0.16f), RoundedCornerShape(12.dp))
                             ) {
-                                Text(shape.symbol, fontSize = 18.sp)
+                                Text(shape.symbol, fontSize = 20.sp)
                             }
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(p.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                Text(shape.name, color = SayMuted, fontSize = 12.sp)
+                                Text(
+                                    text = p.name,
+                                    color = LightMinimalTextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(p.categoryLabelAr())
+                                        if (p.notes.isNotBlank()) {
+                                            append(" • ")
+                                            append(p.notes)
+                                        }
+                                    },
+                                    color = LightMinimalTextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             IconButton(onClick = { onNavToPin(p) }) {
-                                Icon(Icons.Filled.Directions, contentDescription = "ملاحة", tint = SayGreen)
+                                Icon(Icons.Filled.Directions, contentDescription = "التوجيه إليه", tint = LightMinimalBlue)
                             }
                             IconButton(onClick = { editingPin = p }) {
-                                Icon(Icons.Filled.Edit, contentDescription = "تغيير الشكل", tint = SayTextSecondary)
+                                Icon(Icons.Filled.Edit, contentDescription = "تعديل", tint = LightMinimalTextSecondary)
                             }
-                            IconButton(onClick = { vm.removePin(p.id) }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = Color(0xFFF87171))
+                            IconButton(onClick = { deletingPin = p }) {
+                                Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = SayRed)
                             }
                         }
                     }
@@ -769,11 +1459,108 @@ fun PinsListSheetContent(
         SavePinDialog(
             initialName = p.name,
             initialIcon = p.icon,
-            isEditIconOnly = true,
+            initialCategory = p.resolvedCategory(),
+            initialNotes = p.notes,
+            isEdit = true,
             onDismiss = { editingPin = null },
-            onConfirm = { _, icon ->
-                vm.updatePinIcon(p.id, icon)
+            onConfirmFull = { newName, newIcon, newCat, newNotes ->
+                vm.updatePin(p.id, newName, newIcon, newCat, newNotes)
                 editingPin = null
+            }
+        )
+    }
+
+    deletingPin?.let { p ->
+        AlertDialog(
+            onDismissRequest = { deletingPin = null },
+            containerColor = LightMinimalCard,
+            title = { Text("تأكيد حذف المكان", color = LightMinimalTextPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("هل تريد حذف «${p.name}» من المحفوظات؟", color = LightMinimalTextSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.removePin(p.id)
+                        deletingPin = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SayRed),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("حذف", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingPin = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("إلغاء", color = LightMinimalTextSecondary)
+                }
+            }
+        )
+    }
+
+    renamingTrip?.let { tr ->
+        AlertDialog(
+            onDismissRequest = { renamingTrip = null },
+            containerColor = LightMinimalCard,
+            title = { Text("إعادة تسمية المسار", color = LightMinimalTextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameTripInput,
+                    onValueChange = { renameTripInput = it.take(60) },
+                    label = { Text("اسم المسار (مثال: كشتة الصمان)") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = LightMinimalTextPrimary,
+                        unfocusedTextColor = LightMinimalTextPrimary,
+                        focusedBorderColor = LightMinimalBlue,
+                        unfocusedBorderColor = LightMinimalDivider
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.renameTrip(tr.id, renameTripInput)
+                        renamingTrip = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("حفظ", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingTrip = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("إلغاء", color = LightMinimalTextSecondary)
+                }
+            }
+        )
+    }
+
+    deletingTrip?.let { tr ->
+        AlertDialog(
+            onDismissRequest = { deletingTrip = null },
+            containerColor = LightMinimalCard,
+            title = { Text("تأكيد حذف المسار", color = LightMinimalTextPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("هل تريد حذف هذا المسار نهائياً من سجلك؟", color = LightMinimalTextSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.deleteTrip(tr)
+                        deletingTrip = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SayRed),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("حذف", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingTrip = null }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("إلغاء", color = LightMinimalTextSecondary)
+                }
             }
         )
     }

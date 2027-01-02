@@ -35,6 +35,7 @@ import com.example.sayarati.data.ConvoyMemberDoc
 import com.example.sayarati.data.DesertGuideEngine
 import com.example.sayarati.data.FileStore
 import com.example.sayarati.data.GeoAndRouting
+import com.example.sayarati.data.GpxTrailCodec
 import com.example.sayarati.data.Keys
 import com.example.sayarati.data.LiveServicesRepo
 import com.example.sayarati.data.LocationLinkParser
@@ -373,6 +374,17 @@ class SayaratiViewModel(
 
     private val _previewTrip = MutableStateFlow<TripRecord?>(null)
     val previewTrip: StateFlow<TripRecord?> = _previewTrip.asStateFlow()
+
+    private val _selectedPin = MutableStateFlow<Pin?>(null)
+    val selectedPin: StateFlow<Pin?> = _selectedPin.asStateFlow()
+
+    fun selectPin(pin: Pin) {
+        _selectedPin.value = pin
+    }
+
+    fun clearSelectedPin() {
+        _selectedPin.value = null
+    }
 
     // Unified manual trail recording across BOTH Car & Phone modes — always OFF on startup
     val trailRecording: StateFlow<Boolean> = CarTrackingService.trailRecording
@@ -752,7 +764,14 @@ class SayaratiViewModel(
     }
 
     private fun rebuildTrips() {
+        val deletedIds = AppPrefs.getDeletedTripIds()
+        val customNames = AppPrefs.getTripCustomNames()
         _trips.value = TripBuilder.buildTrips(localAllTrailPts, cloudTrailPts)
+            .filter { it.id !in deletedIds }
+            .map { tr ->
+                val custom = customNames[tr.id].orEmpty()
+                if (custom.isNotEmpty()) tr.copy(customName = custom) else tr
+            }
     }
 
     private fun startFirestoreObservers() {
@@ -1226,6 +1245,48 @@ class SayaratiViewModel(
             mapController.updateStart(if (_backMode.value) _tripStart.value else null)
             mapController.updatePicked(null, null)
             redrawOverlays()
+        }
+    }
+
+    fun renameTrip(tripId: String, newName: String) {
+        val clean = newName.trim().take(60)
+        AppPrefs.setTripCustomName(tripId, clean)
+        rebuildTrips()
+        _previewTrip.value?.let { cur ->
+            if (cur.id == tripId) _previewTrip.value = cur.copy(customName = clean)
+        }
+        emitToast(if (clean.isNotEmpty()) "تمت إعادة تسمية المسار إلى «$clean» ✅" else "تمت استعادة الاسم الافتراضي للمسار ✅")
+    }
+
+    fun deleteTrip(trip: TripRecord) {
+        AppPrefs.markTripDeleted(trip.id)
+        if (_previewTrip.value?.id == trip.id) {
+            clearTripPreview()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val remainingLocal = localAllTrailPts.filterNot { it.t in trip.startMs..trip.endMs }
+            FileStore.writeAll(CarTrackingService.TRAIL_FILE, remainingLocal.map { it.toJson() })
+            withContext(Dispatchers.Main) {
+                localAllTrailPts = remainingLocal
+                cloudTrailPts = cloudTrailPts.filterNot { it.t in trip.startMs..trip.endMs }
+                rebuildTrips()
+                emitToast("تم حذف المسار نهائياً ✅")
+            }
+        }
+    }
+
+    fun exportTripGpx(context: Context, trip: TripRecord) {
+        val title = trip.customName.ifBlank { "مسار سيارتي ${trip.id}" }
+        val res = GpxTrailCodec.writeAndShareGpx(
+            context = context,
+            trailName = title,
+            points = trip.pts,
+            campSpot = AppPrefs.savedCampSpot.value
+        )
+        res.onSuccess {
+            emitToast("تم تصدير المسار بصيغة GPX ✅")
+        }.onFailure { err ->
+            emitToast(err.message ?: "تعذّر تصدير المسار GPX")
         }
     }
 
@@ -2877,8 +2938,15 @@ class SayaratiViewModel(
         }
     }
 
-    fun addPin(name: String, lat: Double, lng: Double, icon: String) {
-        val pin = AppPrefs.addPin(name, lat, lng, icon)
+    fun addPin(
+        name: String,
+        lat: Double,
+        lng: Double,
+        icon: String,
+        category: String = "",
+        notes: String = ""
+    ) {
+        val pin = AppPrefs.addPin(name, lat, lng, icon, category = category, notes = notes)
         pendingLocalPinIds.add(pin.id)
         deletedLocalPinIds.remove(pin.id)
         MapStyleEngine.setOverlay("pins", true)
@@ -2890,13 +2958,38 @@ class SayaratiViewModel(
             }
             AppPrefs.syncPinsAndLook(activeCloud())
         }
-        emitToast("انحفظ «$name» وتزامن بين الجوال والسيارة ✅")
+        emitToast("انحفظ «${pin.name}» وتحدّث على الخريطة ✅")
+        refreshCommuteEstimates(force = true)
+    }
+
+    fun updatePin(
+        id: String,
+        name: String,
+        icon: String,
+        category: String,
+        notes: String
+    ) {
+        val updated = AppPrefs.updatePin(id, name, icon, category, notes) ?: return
+        mapController.updatePins(AppPrefs.pins.value)
+        if (_selectedPin.value?.id == id) {
+            _selectedPin.value = updated
+        }
+        viewModelScope.launch {
+            if (activeUid.isNotBlank()) {
+                fsRepo.updatePin(updated.id, updated.name, updated.icon)
+            }
+            AppPrefs.syncPinsAndLook(activeCloud())
+        }
+        emitToast("تم حفظ تعديلات «${updated.name}» ✅")
         refreshCommuteEstimates(force = true)
     }
 
     fun updatePinIcon(id: String, icon: String) {
         AppPrefs.updatePinIcon(id, icon)
         mapController.updatePins(AppPrefs.pins.value)
+        AppPrefs.pins.value.firstOrNull { it.id == id }?.let { updated ->
+            if (_selectedPin.value?.id == id) _selectedPin.value = updated
+        }
         viewModelScope.launch {
             if (activeUid.isNotBlank()) {
                 fsRepo.updatePinIcon(id, icon)
@@ -2909,6 +3002,9 @@ class SayaratiViewModel(
     fun removePin(id: String) {
         deletedLocalPinIds.add(id)
         pendingLocalPinIds.remove(id)
+        if (_selectedPin.value?.id == id) {
+            _selectedPin.value = null
+        }
         AppPrefs.removePin(id)
         mapController.updatePins(AppPrefs.pins.value)
         viewModelScope.launch {
@@ -2917,6 +3013,7 @@ class SayaratiViewModel(
             }
             AppPrefs.syncPinsAndLook(activeCloud())
         }
+        emitToast("تم حذف المكان المحفوظ ✅")
         refreshCommuteEstimates(force = true)
     }
 
@@ -3754,6 +3851,30 @@ class SayaratiViewModel(
         identifyHideJob?.cancel()
         val zoom = mapController.camera.value.zoom
         val cfg = MapStyleEngine.config.value
+
+        // Check if user tapped directly on any Saved Pin ("بيتي / عملي / كشتة / مخيم / مفضل")
+        val savedPinsNow = AppPrefs.pins.value
+        if (cfg.has("pins") && savedPinsNow.isNotEmpty()) {
+            val pinTapRadiusM = when {
+                zoom >= 16.0 -> 36.0
+                zoom >= 14.0 -> 90.0
+                zoom >= 12.0 -> 260.0
+                zoom >= 9.0 -> 900.0
+                else -> 2800.0
+            }
+            val hitPin = savedPinsNow
+                .map { it to GeoMath.meters(lat, lng, it.lat, it.lng) }
+                .filter { it.second <= pinTapRadiusM }
+                .minByOrNull { it.second }
+                ?.first
+            if (hitPin != null) {
+                clearIdentify()
+                _selectedHazard.value = null
+                _selectedPin.value = hitPin
+                return
+            }
+        }
+        _selectedPin.value = null
 
         // Check if user tapped directly on one of the active Map Search Result pins
         val srch = _searchMap.value
