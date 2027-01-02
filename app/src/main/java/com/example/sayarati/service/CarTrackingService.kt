@@ -113,18 +113,28 @@ class CarTrackingService : Service() {
         const val MESH_QUEUE_FILE = "mesh_queue.jsonl"
         const val ACTION_POWER_ON = "com.example.sayarati.action.CAR_POWER_ON"
         const val ACTION_POWER_OFF = "com.example.sayarati.action.CAR_POWER_OFF"
+        const val ACTION_UPLOAD_PARKED = "com.example.sayarati.action.UPLOAD_PARKED"
         const val CAR_MAX_ACCURACY_METERS = 35f
+        const val CAR_FALLBACK_MAX_ACCURACY_METERS = 120f
+        const val ACCURACY_FALLBACK_WINDOW_MS = 15_000L
         const val STATIONARY_PARK_SPEED_KMH = 2
-        const val STATIONARY_PARK_DURATION_MS = 8_000L
+        const val STATIONARY_PARK_DURATION_MS = 15_000L
         const val MOVING_SYNC_MIN_DISPLACEMENT_M = 10.0
         private const val CHANNEL_ID = "sayarati_tracking"
         private const val NOTIF_ID = 888
 
-        /** Strictly rejects cell-tower / coarse GPS fixes > 35m so the car pin never jumps. */
-        fun isAcceptableCarFix(loc: Location): Boolean {
+        /**
+         * Strict <= 35m GPS accuracy gate so the car pin never jumps to distant cell towers.
+         * If no <= 35m fix has arrived for 15+ seconds, allows a bounded fallback up to 120m
+         * so indoor/covered parking never stalls indefinitely.
+         */
+        fun isAcceptableCarFix(loc: Location, elapsedSinceLastGoodFixMs: Long = 0L): Boolean {
             if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) return false
             if (kotlin.math.abs(loc.latitude) < 1e-6 && kotlin.math.abs(loc.longitude) < 1e-6) return false
-            return loc.hasAccuracy() && loc.accuracy > 0f && loc.accuracy <= CAR_MAX_ACCURACY_METERS
+            if (!loc.hasAccuracy() || loc.accuracy <= 0f) return false
+            if (loc.accuracy <= CAR_MAX_ACCURACY_METERS) return true
+            return elapsedSinceLastGoodFixMs >= ACCURACY_FALLBACK_WINDOW_MS &&
+                loc.accuracy <= CAR_FALLBACK_MAX_ACCURACY_METERS
         }
 
         private val _status = MutableStateFlow(TrackingStatus())
@@ -165,6 +175,12 @@ class CarTrackingService : Service() {
             val intent = Intent(context, CarTrackingService::class.java).apply { this.action = action }
             runCatching { ContextCompat.startForegroundService(context, intent) }
                 .onFailure { Log.e("CarTrackingService", "Failed to start foreground service with action $action", it) }
+        }
+
+        fun uploadParkedNow(context: Context) {
+            if (!hasLocationPermission(context)) return
+            val intent = Intent(context, CarTrackingService::class.java).apply { action = ACTION_UPLOAD_PARKED }
+            runCatching { context.startService(intent) }
         }
 
         fun stop(context: Context) {
@@ -229,6 +245,7 @@ class CarTrackingService : Service() {
     @Volatile private var stolenModeActive: Boolean = false
     @Volatile private var lowSpeedSinceMs: Long = 0L
     @Volatile private var parkedUploadedForCurrentStop: Boolean = false
+    @Volatile private var lastGoodFixAtMs: Long = System.currentTimeMillis()
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -539,6 +556,17 @@ class CarTrackingService : Service() {
         when (intent?.action) {
             ACTION_POWER_ON -> handlePowerOn()
             ACTION_POWER_OFF -> handlePowerOff()
+            ACTION_UPLOAD_PARKED -> {
+                val cur = latest
+                if (cur != null) {
+                    parkedAt = System.currentTimeMillis()
+                    parkedAnchor = cur
+                    latestSent = false
+                    if (scope.isActive) {
+                        scope.launch { pushLiveStateNow(force = true, includeParkedLocation = true) }
+                    }
+                }
+            }
         }
         return START_STICKY
     }
@@ -546,15 +574,32 @@ class CarTrackingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep tracking alive in background even if the user swipes the app away on the car screen
+        // Keep tracking alive and flush current parked location immediately when app is swiped away
+        val cur = latest
+        if (cur != null) {
+            parkedAt = System.currentTimeMillis()
+            parkedAnchor = cur
+        }
         latestSent = false
         if (scope.isActive) {
-            scope.launch { pushLiveStateNow(force = true) }
+            scope.launch { pushLiveStateNow(force = true, includeParkedLocation = cur != null) }
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        val cur = latest
+        if (cur != null) {
+            parkedAt = System.currentTimeMillis()
+            parkedAnchor = cur
+            runCatching {
+                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeoutOrNull(1_200L) {
+                        pushLiveStateNow(force = true, includeParkedLocation = true)
+                    }
+                }
+            }
+        }
         if (powerReceiverRegistered.compareAndSet(true, false)) {
             runCatching { unregisterReceiver(powerReceiver) }
         }
@@ -702,16 +747,22 @@ class CarTrackingService : Service() {
     }
 
     private fun onFix(loc: Location) {
-        lastRawCallbackAt = System.currentTimeMillis()
-        // Strict <= 35m accuracy filter so car marker NEVER jumps to a distant cell tower
-        if (!isAcceptableCarFix(loc)) {
+        val nowMs = System.currentTimeMillis()
+        lastRawCallbackAt = nowMs
+        val elapsedSinceGood = (nowMs - lastGoodFixAtMs).coerceAtLeast(0L)
+        // Strict <= 35m accuracy filter (with 15s coarse fallback so covered garages never stall)
+        if (!isAcceptableCarFix(loc, elapsedSinceGood)) {
             if (latest == null && loc.accuracy > 0f) {
                 gpsState = "بانتظار دقة GPS أفضل من 35 م (الحالية ${loc.accuracy.roundToInt()} م)…"
                 emitStatus()
             }
             return
         }
-        val fix = gpsStabilizer.process(loc, allowCoarseColdStart = false)
+        val allowFallback = loc.accuracy > CAR_MAX_ACCURACY_METERS && elapsedSinceGood >= ACCURACY_FALLBACK_WINDOW_MS
+        if (loc.accuracy <= CAR_MAX_ACCURACY_METERS) {
+            lastGoodFixAtMs = nowMs
+        }
+        val fix = gpsStabilizer.process(loc, allowCoarseColdStart = allowFallback)
         if (fix == null) {
             if (latest == null && loc.accuracy > 0f) {
                 gpsState = "جاري تحسين دقة الـ GPS (${loc.accuracy.roundToInt()} م)…"

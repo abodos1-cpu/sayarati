@@ -72,22 +72,22 @@ object HudLayoutManager {
         val rightEdge = if (isPhone) 0.92f else 0.08f
         val leftEdge = if (isPhone) 0.08f else 0.92f
         return listOf(
-            // Top-left Layers button (always crisp & accessible)
-            HudButtonSlot(BTN_LAYERS, normalizedX = leftEdge, normalizedY = 0.145f, visible = true),
-            // Right-side clean vertical cluster (Compass, Search, Route, REC, Saved/GPX, Settings)
-            HudButtonSlot(BTN_COMPASS, normalizedX = rightEdge, normalizedY = 0.215f, visible = true),
+            // Top-left Layers button (cleanly below the top search bar)
+            HudButtonSlot(BTN_LAYERS, normalizedX = leftEdge, normalizedY = 0.165f, visible = true),
+            // Right-side clean vertical cluster (8dp spacing rhythm: Compass, Search, Route, REC, Saved/GPX, Settings)
+            HudButtonSlot(BTN_COMPASS, normalizedX = rightEdge, normalizedY = 0.225f, visible = true),
             HudButtonSlot(BTN_SEARCH, normalizedX = rightEdge, normalizedY = 0.295f, visible = true),
-            HudButtonSlot(BTN_ROUTE, normalizedX = rightEdge, normalizedY = 0.375f, visible = true),
-            HudButtonSlot(BTN_RECORD_TRAIL, normalizedX = rightEdge, normalizedY = 0.455f, visible = true),
-            HudButtonSlot(BTN_SAVED_GPX, normalizedX = rightEdge, normalizedY = 0.535f, visible = true),
-            HudButtonSlot(BTN_SETTINGS, normalizedX = rightEdge, normalizedY = 0.615f, visible = true),
-            // Toggleable extra shortcuts (managed in Edit Mode bottom tray)
-            HudButtonSlot(BTN_AI_ADVISOR, normalizedX = rightEdge, normalizedY = 0.695f, visible = true),
-            HudButtonSlot(BTN_DASHCAM, normalizedX = 0.79f, normalizedY = 0.615f, visible = false),
-            HudButtonSlot(BTN_CONVOY, normalizedX = 0.79f, normalizedY = 0.695f, visible = false),
-            HudButtonSlot(BTN_FIND_CAR, normalizedX = 0.79f, normalizedY = 0.535f, visible = false),
-            // Controls altitude readout inside the top-right Speed+Elevation capsule
-            HudButtonSlot(BTN_ELEVATION, normalizedX = 0.84f, normalizedY = 0.145f, visible = true)
+            HudButtonSlot(BTN_ROUTE, normalizedX = rightEdge, normalizedY = 0.365f, visible = true),
+            HudButtonSlot(BTN_RECORD_TRAIL, normalizedX = rightEdge, normalizedY = 0.435f, visible = true),
+            HudButtonSlot(BTN_SAVED_GPX, normalizedX = rightEdge, normalizedY = 0.505f, visible = true),
+            HudButtonSlot(BTN_SETTINGS, normalizedX = rightEdge, normalizedY = 0.575f, visible = true),
+            // Toggleable extra shortcuts (managed in Edit Mode)
+            HudButtonSlot(BTN_AI_ADVISOR, normalizedX = rightEdge, normalizedY = 0.645f, visible = true),
+            HudButtonSlot(BTN_DASHCAM, normalizedX = 0.79f, normalizedY = 0.575f, visible = false),
+            HudButtonSlot(BTN_CONVOY, normalizedX = 0.79f, normalizedY = 0.645f, visible = false),
+            HudButtonSlot(BTN_FIND_CAR, normalizedX = 0.79f, normalizedY = 0.505f, visible = false),
+            // Controls altitude readout inside the top Speed+Elevation capsule
+            HudButtonSlot(BTN_ELEVATION, normalizedX = 0.84f, normalizedY = 0.165f, visible = true)
         )
     }
 

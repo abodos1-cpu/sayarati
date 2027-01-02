@@ -1028,7 +1028,7 @@ class MapSearchAndDesertPackRobolectricTest {
     }
 
     @Test
-    fun `MapStyleEngine tuneSymbol forces upright Arabic street labels with map alignment and 320px spacing`() {
+    fun `MapStyleEngine tuneSymbol forces upright Arabic street labels with auto alignment and 320px spacing`() {
         val roadLayer = JSONObject().apply {
             put("id", "road_label_primary")
             put("type", "symbol")
@@ -1039,7 +1039,7 @@ class MapSearchAndDesertPackRobolectricTest {
         }
         MapStyleEngine.tuneSymbol(roadLayer, roadLayout, "road_label_primary")
         assertTrue(roadLayout.getBoolean("text-keep-upright"))
-        assertEquals("map", roadLayout.getString("text-rotation-alignment"))
+        assertEquals("auto", roadLayout.getString("text-rotation-alignment"))
         assertEquals("viewport", roadLayout.getString("text-pitch-alignment"))
         assertEquals(320, roadLayout.getInt("symbol-spacing"))
         assertEquals(0.0, roadLayout.getDouble("text-letter-spacing"), 0.001)
@@ -1059,7 +1059,7 @@ class MapSearchAndDesertPackRobolectricTest {
     }
 
     @Test
-    fun `CarTrackingService accuracy gate rejects over 35m fixes and car freshness badge flags over 2min as stale`() {
+    fun `CarTrackingService accuracy gate enforces 35m with 15s bounded fallback and car freshness badge flags over 2min as stale`() {
         fun makeFix(lat: Double, lng: Double, acc: Float): android.location.Location =
             android.location.Location("gps").apply {
                 latitude = lat
@@ -1070,14 +1070,18 @@ class MapSearchAndDesertPackRobolectricTest {
         assertTrue(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 8f)))
         assertTrue(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 35f)))
         assertFalse(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 36f)))
-        assertFalse(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 120f)))
+        assertFalse(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 80f), elapsedSinceLastGoodFixMs = 5_000L))
+        // After 15 seconds without a <= 35m fix, bounded fallback up to 120m is accepted
+        assertTrue(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 80f), elapsedSinceLastGoodFixMs = 15_000L))
+        assertFalse(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(24.7136, 46.6753, 180f), elapsedSinceLastGoodFixMs = 15_000L))
         assertFalse(com.example.sayarati.service.CarTrackingService.isAcceptableCarFix(makeFix(0.0, 0.0, 5f)))
 
         val now = 1_750_000_000_000L
         assertEquals("الآن" to false, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 5_000L, now))
-        assertEquals("قبل 30 ثانية" to false, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 30_000L, now))
-        assertEquals("قبل دقيقة" to false, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 90_000L, now))
-        assertEquals("قبل 5 دقيقة" to true, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 300_000L, now))
+        assertEquals("الآن" to false, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 30_000L, now))
+        assertEquals("منذ 1 د" to false, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 90_000L, now))
+        assertEquals("منذ 5 د" to true, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 300_000L, now))
+        assertEquals("منذ 1 س" to true, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(now - 3_700_000L, now))
         assertEquals("غير متزامن" to true, com.example.sayarati.ui.viewmodel.formatCarFreshnessArabic(0L, now))
 
         val metricSpec = com.example.sayarati.ui.components.computeScaleBarSpec(

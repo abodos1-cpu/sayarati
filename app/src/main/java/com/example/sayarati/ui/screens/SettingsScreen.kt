@@ -7,7 +7,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,10 +28,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudDownload
@@ -40,7 +39,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FontDownload
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Navigation
@@ -54,9 +53,11 @@ import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -64,12 +65,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -102,8 +103,12 @@ import com.example.sayarati.data.MapStyleEngine
 import com.example.sayarati.data.TraccarTrackerClient
 import com.example.sayarati.model.AppMode
 import com.example.sayarati.model.DisplayMode
-import com.example.sayarati.ui.theme.SayAccent
-import com.example.sayarati.ui.theme.SayBlue
+import com.example.sayarati.ui.components.LightMinimalBg
+import com.example.sayarati.ui.components.LightMinimalBlue
+import com.example.sayarati.ui.components.LightMinimalCard
+import com.example.sayarati.ui.components.LightMinimalDivider
+import com.example.sayarati.ui.components.LightMinimalTextPrimary
+import com.example.sayarati.ui.components.LightMinimalTextSecondary
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayRed
 import com.google.firebase.auth.FirebaseAuth
@@ -137,36 +142,25 @@ fun SettingsScreen(
     val autoScreenLock by AppPrefs.autoScreenLock.collectAsState()
     val userEmail = remember { runCatching { FirebaseAuth.getInstance().currentUser?.email }.getOrNull() }
 
-    val isDark = when (displayMode) {
-        DisplayMode.NIGHT -> true
-        DisplayMode.DAY -> false
-        DisplayMode.AUTO -> isSystemInDarkTheme()
-    }
-
-    val screenBg = if (isDark) Color(0xFF0F141B) else Color(0xFFF2F2F7)
-    val cardBg = if (isDark) Color(0xFF1A222D) else Color(0xFFFFFFFF)
-    val titleColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val subtitleColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
-    val dividerColor = if (isDark) Color(0xFF283344) else Color(0xFFE5E7EB)
-
     val activeMapLabel = remember(mapConfig) {
         if (mapConfig.baseId == "theme") {
             MapStyleEngine.themes.firstOrNull { it.id == mapConfig.themeId }?.name ?: "الصحراء والمحميات"
         } else {
-            MapStyleEngine.visibleBaseMaps().firstOrNull { it.id == mapConfig.baseId }?.name ?: "Google Hybrid"
+            MapStyleEngine.visibleBaseMaps().firstOrNull { it.id == mapConfig.baseId }?.name ?: "خريطة الإنترنت"
         }
     }
 
     val themeLabel = when (displayMode) {
-        DisplayMode.DAY -> "فاتح"
-        DisplayMode.NIGHT -> "داكن"
+        DisplayMode.DAY -> "نهاري"
+        DisplayMode.NIGHT -> "ليلي"
         else -> "تلقائي"
     }
 
     // Collapsible sections
     var pinSectionExpanded by remember { mutableStateOf(false) }
     var devExpanded by remember { mutableStateOf(false) }
-    var backupStatusText by remember { mutableStateOf<String?>(null) }
+    var helpTipsExpanded by remember { mutableStateOf(false) }
+    var syncStatusText by remember { mutableStateOf<String?>(null) }
 
     // Optional Developer Keys
     var gemini by remember { mutableStateOf(Keys.raw("gemini")) }
@@ -204,21 +198,38 @@ fun SettingsScreen(
     )
 
     Scaffold(
-        containerColor = screenBg,
+        containerColor = LightMinimalBg,
         topBar = {
-            TopAppBar(
-                title = { Text("الإعدادات", fontWeight = FontWeight.Black, fontSize = 20.sp) },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_btn")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = cardBg,
-                    titleContentColor = titleColor,
-                    navigationIconContentColor = titleColor
+            Column {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Text(
+                            text = "الإعدادات",
+                            color = LightMinimalTextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("settings_back_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "رجوع",
+                                tint = LightMinimalBlue
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                        containerColor = LightMinimalCard,
+                        titleContentColor = LightMinimalTextPrimary,
+                        navigationIconContentColor = LightMinimalBlue
+                    )
                 )
-            )
+                HorizontalDivider(thickness = 0.7.dp, color = LightMinimalDivider)
+            }
         }
     ) { innerPadding ->
         Column(
@@ -227,77 +238,48 @@ fun SettingsScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .testTag("ios_grouped_settings_screen"),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
                 modifier = Modifier
                     .widthIn(max = 600.dp)
                     .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                // ── Top Card: مصدر الخريطة ─────────────────────────────────
-                SettingsGroupCard(cardBg = cardBg, borderColor = dividerColor) {
-                    SettingsChevronRow(
+                // ── GROUP 1: العرض والخريطة ────────────────────────────────
+                IosSettingsGroup(title = "العرض والخريطة") {
+                    IosChevronRow(
                         icon = Icons.Filled.Public,
-                        iconBg = Color(0xFF16A34A),
+                        iconBg = Color(0xFF34C759),
                         title = "مصدر الخريطة",
                         valueText = activeMapLabel,
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
                         testTagName = "settings_map_source_row",
                         onClick = onOpenLayers
                     )
-                }
-
-                // ── Section 1: خرائط التوجيه ───────────────────────────────
-                SettingsSectionHeader("خرائط التوجيه", subtitleColor)
-                SettingsGroupCard(cardBg = cardBg, borderColor = dividerColor) {
-                    SettingsChevronRow(
+                    IosInsetDivider()
+                    IosChevronRow(
                         icon = Icons.Filled.CloudDownload,
-                        iconBg = Color(0xFF2563EB),
-                        title = "تنزيل الخرائط",
-                        subtitle = "حفظ المناطق للعمل بدون إنترنت في البر",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
+                        iconBg = LightMinimalBlue,
+                        title = "تنزيل الخرائط بدون إنترنت",
                         testTagName = "settings_download_maps_row",
                         onClick = onOpenOfflineMaps
                     )
-                    HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
-                    SettingsChevronRow(
+                    IosInsetDivider()
+                    IosChevronRow(
                         icon = Icons.Filled.Layers,
-                        iconBg = Color(0xFF0D9488),
-                        title = "الأشياء على الخريطة",
-                        subtitle = "الأبراج، التحذيرات، الكنتور، رادار الأمطار، المسارات",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
+                        iconBg = Color(0xFF0EA5E9),
+                        title = "الأغطية والطبقات التراكمية",
                         testTagName = "settings_map_objects_row",
                         onClick = onOpenMapOverlays
                     )
-                    HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
-                    SettingsChevronRow(
-                        icon = Icons.Filled.FontDownload,
-                        iconBg = Color(0xFF6366F1),
-                        title = "الخط واللغة",
-                        valueText = "العربية • خطوط واضحة",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
-                        testTagName = "settings_font_lang_row",
-                        onClick = onOpenLayers
-                    )
-                }
-
-                // ── Section 2: المظهر والواجهة ─────────────────────────────
-                SettingsSectionHeader("المظهر والواجهة", subtitleColor)
-                SettingsGroupCard(cardBg = cardBg, borderColor = dividerColor) {
-                    SettingsChevronRow(
+                    IosInsetDivider()
+                    IosChevronRow(
                         icon = Icons.Filled.Palette,
-                        iconBg = Color(0xFFF59E0B),
-                        title = "السمة",
-                        subtitle = "فاتح / داكن / تلقائي حسب الشروق والغروب",
+                        iconBg = Color(0xFFFF9500),
+                        title = "مظهر الخريطة",
                         valueText = themeLabel,
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
                         testTagName = "settings_theme_row",
                         onClick = {
                             val next = when (displayMode) {
@@ -308,70 +290,86 @@ fun SettingsScreen(
                             AppPrefs.setDisplayMode(next)
                         }
                     )
-                    HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
-                    SettingsChevronRow(
-                        icon = Icons.Filled.Tune,
-                        iconBg = Color(0xFFEA580C),
-                        title = "تخصيص أيقونات الرئيسية",
-                        subtitle = "تحريك وإظهار/إخفاء أزرار الخريطة بالسحب",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
-                        testTagName = "settings_hud_customize_row",
-                        onClick = onOpenHudCustomize
-                    )
-                    HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
-                    SettingsChevronRow(
-                        icon = Icons.Filled.Route,
-                        iconBg = Color(0xFF10B981),
-                        title = "مسارات GPS ومعالم GPX",
-                        subtitle = "استيراد ملفات البر وتصفية الفئات",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
-                        testTagName = "settings_gpx_row",
-                        onClick = onOpenGpxManager
-                    )
-                    HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
-                    SettingsSwitchRow(
-                        icon = Icons.Filled.ScreenLockPortrait,
-                        iconBg = Color(0xFF475569),
-                        title = "قفل الشاشة الأوتوماتيكي",
-                        subtitle = if (autoScreenLock) "السماح بقفل الشاشة تلقائياً" else "إبقاء الشاشة مضاءة أثناء الملاحة",
-                        checked = autoScreenLock,
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
-                        testTagName = "settings_auto_screen_lock_row",
-                        onCheckedChange = { AppPrefs.setAutoScreenLock(it) }
+                    IosInsetDivider()
+                    IosChevronRow(
+                        icon = Icons.Filled.Straighten,
+                        iconBg = Color(0xFF8E8E93),
+                        title = "وحدات القياس",
+                        valueText = if (useMetricUnits) "متري (كم/س)" else "إمبراطوري",
+                        testTagName = "settings_units_row",
+                        onClick = { AppPrefs.setUseMetricUnits(!useMetricUnits) }
                     )
                 }
 
-                // ── Section 3: السيارة والتتبع ──────────────────────────────
-                SettingsSectionHeader("السيارة والتتبع", subtitleColor)
-                SettingsGroupCard(cardBg = cardBg, borderColor = dividerColor) {
+                // ── GROUP 2: تخصيص الواجهة ─────────────────────────────────
+                IosSettingsGroup(title = "تخصيص الواجهة") {
+                    IosChevronRow(
+                        icon = Icons.Filled.Tune,
+                        iconBg = Color(0xFFFF6B00),
+                        title = "تخصيص أيقونات الخريطة بالسحب",
+                        testTagName = "settings_hud_customize_row",
+                        onClick = onOpenHudCustomize
+                    )
+                    IosInsetDivider()
+                    IosChevronRow(
+                        icon = Icons.Filled.Route,
+                        iconBg = Color(0xFF10B981),
+                        title = "مسارات ومعالم GPX / KML",
+                        testTagName = "settings_gpx_row",
+                        onClick = onOpenGpxManager
+                    )
+                    IosInsetDivider()
+                    IosChevronRow(
+                        icon = Icons.Filled.Navigation,
+                        iconBg = Color(0xFF5856D6),
+                        title = "الملاحة والتنبيهات الصوتية",
+                        testTagName = "settings_navigation_row",
+                        onClick = onOpenNavPrefs
+                    )
+                    IosInsetDivider()
+                    IosSwitchRow(
+                        icon = Icons.Filled.ScreenLockPortrait,
+                        iconBg = Color(0xFF6366F1),
+                        title = "إبقاء الشاشة مضاءة أثناء الملاحة",
+                        checked = !autoScreenLock,
+                        testTagName = "settings_auto_screen_lock_row",
+                        onCheckedChange = { keepAwake -> AppPrefs.setAutoScreenLock(!keepAwake) }
+                    )
+                }
+
+                // ── GROUP 3: السيارة والتتبع ───────────────────────────────
+                IosSettingsGroup(title = "السيارة والتتبع") {
                     if (currentMode != AppMode.PICKER) {
                         val modeValue = if (currentMode == AppMode.CAR) "شاشة السيارة" else "جوال المالك"
-                        SettingsChevronRow(
+                        IosChevronRow(
                             icon = Icons.Filled.DirectionsCar,
-                            iconBg = Color(0xFF0284C7),
-                            title = "ربط الجوال بالسيارة",
-                            subtitle = "تبديل وضع السيارة / الجوال والمزامنة السحابية",
+                            iconBg = LightMinimalBlue,
+                            title = "وضع الجهاز والربط",
                             valueText = modeValue,
-                            titleColor = titleColor,
-                            subtitleColor = subtitleColor,
                             testTagName = "switch_device_mode_btn",
                             onClick = onSwitchMode
                         )
-                        HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
+                        IosInsetDivider()
                     }
 
-                    // Expandable Anti-Theft PIN Row
-                    SettingsChevronRow(
+                    IosChevronRow(
+                        icon = Icons.Filled.Sync,
+                        iconBg = Color(0xFF14B8A6),
+                        title = "مزامنة موقع السيارة والبيانات",
+                        subtitle = syncStatusText,
+                        testTagName = "settings_backup_row",
+                        onClick = {
+                            onSyncNow()
+                            syncStatusText = "تمت المزامنة السحابية الآن ✓"
+                        }
+                    )
+                    IosInsetDivider()
+
+                    IosChevronRow(
                         icon = Icons.Filled.Security,
-                        iconBg = Color(0xFFDC2626),
-                        title = "وضع الأمان / السرقة (رمز PIN)",
-                        subtitle = "قفل شاشة السيارة وحمايتها عند تفعيل وضع السرقة",
+                        iconBg = Color(0xFFFF3B30),
+                        title = "قفل الأمان والسرقة (PIN)",
                         valueText = if (hasSecurityPin) "مفعّل" else "غير محدد",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
                         expandedChevron = pinSectionExpanded,
                         testTagName = "settings_security_pin_toggle",
                         onClick = { pinSectionExpanded = !pinSectionExpanded }
@@ -380,13 +378,14 @@ fun SettingsScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .background(LightMinimalBg.copy(alpha = 0.45f))
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            KeyField(
+                            IosKeyField(
                                 label = if (hasSecurityPin) "تغيير رمز PIN (4–8 أرقام)" else "تعيين رمز PIN للمالك (4–8 أرقام)",
                                 hint = "مثال: 4829",
-                                helper = "يُحفظ مشفّراً محلياً (SHA-256)",
+                                helper = "يُحفظ مشفّراً محلياً لحماية شاشة السيارة",
                                 value = pinInput,
                                 onValueChange = { raw ->
                                     pinInput = raw.filter { it.isDigit() }.take(8)
@@ -394,16 +393,14 @@ fun SettingsScreen(
                                 },
                                 tag = "security_pin_input",
                                 isSecret = true,
-                                keyboardType = KeyboardType.NumberPassword,
-                                titleColor = titleColor,
-                                subtitleColor = subtitleColor
+                                keyboardType = KeyboardType.NumberPassword
                             )
                             pinStatus?.let { (ok, msg) ->
                                 Text(
                                     text = msg,
                                     color = if (ok) SayGreen else SayRed,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                             Row(
@@ -414,12 +411,12 @@ fun SettingsScreen(
                                     onClick = {
                                         if (AppPrefs.setSecurityPin(pinInput)) {
                                             pinInput = ""
-                                            pinStatus = Pair(true, "✅ تم حفظ رمز قفل الشاشة ضد السرقة بنجاح")
+                                            pinStatus = Pair(true, "تم حفظ رمز قفل الأمان بنجاح")
                                         } else {
-                                            pinStatus = Pair(false, "⚠️ أدخل من 4 إلى 8 أرقام فقط")
+                                            pinStatus = Pair(false, "أدخل من 4 إلى 8 أرقام فقط")
                                         }
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = SayRed),
+                                    colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -437,91 +434,45 @@ fun SettingsScreen(
                                             pinInput = ""
                                             pinStatus = Pair(true, "تم إزالة رمز القفل")
                                         },
-                                        border = BorderStroke(1.dp, SayRed.copy(alpha = 0.6f)),
+                                        border = BorderStroke(0.7.dp, SayRed),
                                         shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.heightIn(min = 48.dp).testTag("clear_security_pin_btn")
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("clear_security_pin_btn")
                                     ) {
-                                        Text("إزالة", color = SayRed, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                        Text("إزالة", color = SayRed, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
                         }
                     }
 
-                    HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
-                    SettingsChevronRow(
+                    IosInsetDivider()
+                    IosChevronRow(
                         icon = Icons.AutoMirrored.Filled.Logout,
                         iconBg = Color(0xFFEF4444),
-                        title = "حساب Google",
-                        subtitle = userEmail ?: "تسجيل الخروج من الحساب السحابي",
-                        valueText = "خروج",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
+                        title = "تسجيل الخروج من الحساب",
+                        subtitle = userEmail,
                         testTagName = "sign_out_btn",
                         onClick = onSignOut
                     )
                 }
 
-                // ── Section 4: متقدم ───────────────────────────────────────
-                SettingsSectionHeader("متقدم", subtitleColor)
-                SettingsGroupCard(cardBg = cardBg, borderColor = dividerColor) {
-                    SettingsChevronRow(
-                        icon = Icons.Filled.Navigation,
-                        iconBg = Color(0xFF3B82F6),
-                        title = "تنقل",
-                        subtitle = "التوجيه الصوتي وتنبيهات السرعة",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
-                        testTagName = "settings_navigation_row",
-                        onClick = onOpenNavPrefs
-                    )
-                    HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
-                    SettingsChevronRow(
-                        icon = Icons.Filled.Backup,
-                        iconBg = Color(0xFF14B8A6),
-                        title = "نسخ احتياطي للبيانات",
-                        subtitle = backupStatusText ?: "مزامنة الكشتات وموقع السيارة مع السحابة الآن",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
-                        testTagName = "settings_backup_row",
-                        onClick = {
-                            onSyncNow()
-                            backupStatusText = "✅ تمت المزامنة السحابية الآن"
-                        }
-                    )
-                    HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
-                    SettingsChevronRow(
+                // ── GROUP 4: متقدم ─────────────────────────────────────────
+                IosSettingsGroup(title = "متقدم") {
+                    IosChevronRow(
                         icon = Icons.Filled.Storage,
                         iconBg = Color(0xFF8B5CF6),
-                        title = "تخزين الخرائط",
-                        subtitle = "إدارة مساحة الخرائط المحفوظة بدون إنترنت",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
+                        title = "تخزين الخرائط المحفوظة",
                         testTagName = "settings_storage_row",
                         onClick = onOpenOfflineMaps
                     )
-                    HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
-                    SettingsChevronRow(
-                        icon = Icons.Filled.Straighten,
-                        iconBg = Color(0xFF64748B),
-                        title = "تنسيق الوحدات",
-                        subtitle = "وحدات السرعة والمسافات والارتفاع",
-                        valueText = if (useMetricUnits) "متري (كم/س • م)" else "إمبراطوري (ميل/س)",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
-                        testTagName = "settings_units_row",
-                        onClick = { AppPrefs.setUseMetricUnits(!useMetricUnits) }
-                    )
-                    HorizontalDivider(color = dividerColor, modifier = Modifier.padding(start = 58.dp))
-
-                    // Collapsible Developer Settings (all optional keys & OBD-II folded neatly inside!)
-                    SettingsChevronRow(
+                    IosInsetDivider()
+                    IosChevronRow(
                         icon = Icons.Filled.Code,
-                        iconBg = Color(0xFF334155),
-                        title = "إعدادات المطور",
-                        subtitle = "OBD-II / Traccar ومفاتيح API الاختيارية",
-                        titleColor = titleColor,
-                        subtitleColor = subtitleColor,
+                        iconBg = Color(0xFF475569),
+                        title = "مفاتيح المطورين",
+                        subtitle = "مفاتيح API الاختيارية وتتبع OBD-II / Traccar",
                         expandedChevron = devExpanded,
                         testTagName = "developer_settings_toggle",
                         onClick = { devExpanded = !devExpanded }
@@ -531,17 +482,16 @@ fun SettingsScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .background(LightMinimalBg.copy(alpha = 0.45f))
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
                                 .testTag("developer_settings_content"),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            HorizontalDivider(color = dividerColor)
-
                             // 1. Optional OBD-II / Traccar Backup Tracker
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = Color(0xFF06B6D4).copy(alpha = 0.08f),
-                                border = BorderStroke(1.dp, Color(0xFF06B6D4).copy(alpha = 0.35f))
+                                color = LightMinimalCard,
+                                border = BorderStroke(0.7.dp, LightMinimalDivider)
                             ) {
                                 Column(
                                     modifier = Modifier.padding(12.dp),
@@ -552,10 +502,10 @@ fun SettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(Icons.Filled.Router, contentDescription = null, tint = Color(0xFF0891B2), modifier = Modifier.size(20.dp))
+                                        Icon(Icons.Filled.Router, contentDescription = null, tint = LightMinimalBlue, modifier = Modifier.size(20.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("قطعة التتبع المخفية (OBD-II / Traccar)", color = titleColor, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-                                            Text("تتبع احتياطي يظهر تلقائياً عند إطفاء الشاشة > 60 ثانية", color = subtitleColor, fontSize = 11.sp)
+                                            Text("تتبع OBD-II / Traccar الاحتياطي", color = LightMinimalTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("يعمل تلقائياً عند توقف شاشة السيارة > 60 ثانية", color = LightMinimalTextSecondary, fontSize = 11.5.sp)
                                         }
                                         Switch(
                                             checked = traccarEnabled,
@@ -564,20 +514,20 @@ fun SettingsScreen(
                                                 traccarTestStatus = null
                                                 AppPrefs.updateTraccarConfig(buildCurrentTraccarConfig().copy(enabled = enabled))
                                             },
-                                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF06B6D4)),
+                                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LightMinimalBlue),
                                             modifier = Modifier.testTag("traccar_enabled_switch")
                                         )
                                     }
 
                                     if (traccarEnabled) {
-                                        KeyField("رابط خادم Traccar", "https://tracker.example.com", "رابط الخادم المستضيف", traccarUrl, { traccarUrl = it; traccarTestStatus = null }, "traccar_url_input", keyboardType = KeyboardType.Uri, titleColor = titleColor, subtitleColor = subtitleColor)
-                                        KeyField("معرّف الجهاز (deviceId أو IMEI)", "12 أو 358912345678901", "رقم الجهاز في Traccar", traccarDeviceId, { traccarDeviceId = it; traccarTestStatus = null }, "traccar_device_id_input", titleColor = titleColor, subtitleColor = subtitleColor)
-                                        KeyField("التوكن (API Token)", "RzBFAiEA...", "مفضّل بدل البريد وكلمة المرور", traccarToken, { traccarToken = it; traccarTestStatus = null }, "traccar_token_input", isSecret = true, titleColor = titleColor, subtitleColor = subtitleColor)
-                                        KeyField("البريد الإلكتروني (اختياري)", "owner@example.com", "يُستخدم مع كلمة المرور فقط", traccarEmail, { traccarEmail = it; traccarTestStatus = null }, "traccar_email_input", keyboardType = KeyboardType.Email, titleColor = titleColor, subtitleColor = subtitleColor)
-                                        KeyField("كلمة المرور (اختياري)", "••••••••", "تُحفظ محلياً على جهازك فقط", traccarPassword, { traccarPassword = it; traccarTestStatus = null }, "traccar_password_input", isSecret = true, keyboardType = KeyboardType.Password, titleColor = titleColor, subtitleColor = subtitleColor)
+                                        IosKeyField("رابط خادم Traccar", "https://tracker.example.com", "رابط الخادم المستضيف", traccarUrl, { traccarUrl = it; traccarTestStatus = null }, "traccar_url_input", keyboardType = KeyboardType.Uri)
+                                        IosKeyField("معرّف الجهاز (deviceId أو IMEI)", "12 أو 358912345678901", "رقم الجهاز في Traccar", traccarDeviceId, { traccarDeviceId = it; traccarTestStatus = null }, "traccar_device_id_input")
+                                        IosKeyField("التوكن (API Token)", "RzBFAiEA...", "مفضّل بدل البريد وكلمة المرور", traccarToken, { traccarToken = it; traccarTestStatus = null }, "traccar_token_input", isSecret = true)
+                                        IosKeyField("البريد الإلكتروني (اختياري)", "owner@example.com", "يُستخدم مع كلمة المرور فقط", traccarEmail, { traccarEmail = it; traccarTestStatus = null }, "traccar_email_input", keyboardType = KeyboardType.Email)
+                                        IosKeyField("كلمة المرور (اختياري)", "••••••••", "تُحفظ محلياً فقط", traccarPassword, { traccarPassword = it; traccarTestStatus = null }, "traccar_password_input", isSecret = true, keyboardType = KeyboardType.Password)
 
                                         traccarTestStatus?.let { (ok, msg) ->
-                                            Text(msg, color = if (ok) SayGreen else SayRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(msg, color = if (ok) SayGreen else SayRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                         Button(
                                             onClick = {
@@ -590,15 +540,18 @@ fun SettingsScreen(
                                                     traccarTesting = false
                                                     res.onSuccess { fix ->
                                                         AppPrefs.updateTraccarConfig(cfg)
-                                                        traccarTestStatus = Pair(true, "✅ متصل بـ ${fix.deviceName} (${fix.speedKmh} كم/س)")
+                                                        traccarTestStatus = Pair(true, "متصل بـ ${fix.deviceName} (${fix.speedKmh} كم/س)")
                                                     }.onFailure { err ->
-                                                        traccarTestStatus = Pair(false, "⚠️ ${err.message?.take(90) ?: "تعذّر الاتصال"}")
+                                                        traccarTestStatus = Pair(false, err.message?.take(90) ?: "تعذّر الاتصال")
                                                     }
                                                 }
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0891B2)),
+                                            colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue),
                                             shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("traccar_test_save_btn")
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("traccar_test_save_btn")
                                         ) {
                                             if (traccarTesting) {
                                                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
@@ -615,20 +568,20 @@ fun SettingsScreen(
                             // 2. Optional Gemini API Key
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = SayAccent.copy(alpha = 0.08f),
-                                border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.3f))
+                                color = LightMinimalCard,
+                                border = BorderStroke(0.7.dp, LightMinimalDivider)
                             ) {
                                 Column(
                                     modifier = Modifier.padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
-                                        Text("مفتاح Gemini API مخصص (اختياري)", color = titleColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = LightMinimalBlue, modifier = Modifier.size(18.dp))
+                                        Text("مفتاح Gemini API مخصص (اختياري)", color = LightMinimalTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                     }
-                                    KeyField("مفتاح Gemini API", "AIzaSy...", "اتركه فارغاً لاستخدام التحقق الافتراضي", gemini, { gemini = it; geminiTestStatus = null }, "key_gemini_input", titleColor = titleColor, subtitleColor = subtitleColor)
+                                    IosKeyField("مفتاح Gemini API", "AIzaSy...", "اتركه فارغاً لاستخدام الربط الافتراضي", gemini, { gemini = it; geminiTestStatus = null }, "key_gemini_input")
                                     geminiTestStatus?.let { (ok, msg) ->
-                                        Text(msg, color = if (ok) SayGreen else SayRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(msg, color = if (ok) SayGreen else SayRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
@@ -647,15 +600,18 @@ fun SettingsScreen(
                                                     geminiTesting = false
                                                     res.onSuccess { model ->
                                                         Keys.set("gemini", trimmed)
-                                                        geminiTestStatus = Pair(true, "✅ المفتاح شغّال وتم الحفظ ($model)")
+                                                        geminiTestStatus = Pair(true, "المفتاح صالح وتم الحفظ ($model)")
                                                     }.onFailure { err ->
-                                                        geminiTestStatus = Pair(false, "⚠️ تعذّر التحقق: ${err.message?.take(70) ?: "تأكد من نسخه"}")
+                                                        geminiTestStatus = Pair(false, "تعذّر التحقق: ${err.message?.take(70) ?: "تأكد من نسخه"}")
                                                     }
                                                 }
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
+                                            colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue),
                                             shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_gemini_key_btn")
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("test_gemini_key_btn")
                                         ) {
                                             if (geminiTesting) {
                                                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
@@ -669,26 +625,28 @@ fun SettingsScreen(
                                                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
                                                 }
                                             },
-                                            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.6f)),
+                                            border = BorderStroke(0.7.dp, LightMinimalBlue),
                                             shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.heightIn(min = 48.dp).testTag("open_gemini_apikey_page_btn")
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("open_gemini_apikey_page_btn")
                                         ) {
-                                            Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = SayAccent, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Filled.OpenInNew, contentDescription = null, tint = LightMinimalBlue, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text("مفتاح مجاني", color = SayAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text("مفتاح مجاني", color = LightMinimalBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }
                             }
 
                             // 3. Optional External Map / Routing / Cell Keys
-                            KeyField("مفتاح TomTom مخصص (اختياري)", "اتركه فارغاً للافتراضي", "للبحث والزحام الحي", tomTom, { tomTom = it }, "key_tomtom_input", titleColor = titleColor, subtitleColor = subtitleColor)
-                            KeyField("مفتاح Google Routes API (اختياري)", "AIzaSy...", "للزحام الحي الإضافي", googleRoutes, { googleRoutes = it }, "key_google_routes_input", titleColor = titleColor, subtitleColor = subtitleColor)
-                            KeyField("مفتاح Google Places API (اختياري)", "AIzaSy...", "مصدر إضافي للمحلات", googlePlaces, { googlePlaces = it }, "key_google_places_input", titleColor = titleColor, subtitleColor = subtitleColor)
-                            KeyField("مفتاح OpenCelliD (إضافي)", "pk.xxxxxxxx...", "قاعدة أبراج إضافية", openCellId, { openCellId = it }, "key_opencellid_input", titleColor = titleColor, subtitleColor = subtitleColor)
-                            KeyField("مفتاح MapTiler (إضافي)", "xxxxxxxx...", "تفعيل خرائط MapTiler", mapTiler, { mapTiler = it }, "key_maptiler_input", titleColor = titleColor, subtitleColor = subtitleColor)
-                            KeyField("معرّف Sentinel Hub (إضافي)", "xxxxxxxx-xxxx...", "تفعيل صور Sentinel-2", sentinel, { sentinel = it }, "key_sentinel_input", titleColor = titleColor, subtitleColor = subtitleColor)
-                            KeyField("رابط Firebase RTDB مخصص", "https://...firebaseio.com", "للتوافق مع أجهزة قديمة", firebase, { firebase = it }, "key_firebase_input", titleColor = titleColor, subtitleColor = subtitleColor)
+                            IosKeyField("مفتاح TomTom مخصص (اختياري)", "اتركه فارغاً للافتراضي", "للبحث والزحام الحي", tomTom, { tomTom = it }, "key_tomtom_input")
+                            IosKeyField("مفتاح Google Routes API (اختياري)", "AIzaSy...", "للزحام الحي الإضافي", googleRoutes, { googleRoutes = it }, "key_google_routes_input")
+                            IosKeyField("مفتاح Google Places API (اختياري)", "AIzaSy...", "مصدر إضافي للمحلات", googlePlaces, { googlePlaces = it }, "key_google_places_input")
+                            IosKeyField("مفتاح OpenCelliD (إضافي)", "pk.xxxxxxxx...", "قاعدة أبراج إضافية", openCellId, { openCellId = it }, "key_opencellid_input")
+                            IosKeyField("مفتاح MapTiler (إضافي)", "xxxxxxxx...", "تفعيل خرائط MapTiler", mapTiler, { mapTiler = it }, "key_maptiler_input")
+                            IosKeyField("معرّف Sentinel Hub (إضافي)", "xxxxxxxx-xxxx...", "تفعيل صور Sentinel-2", sentinel, { sentinel = it }, "key_sentinel_input")
+                            IosKeyField("رابط Firebase RTDB مخصص", "https://...firebaseio.com", "للتوافق مع أجهزة قديمة", firebase, { firebase = it }, "key_firebase_input")
 
                             Button(
                                 onClick = {
@@ -709,17 +667,62 @@ fun SettingsScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 50.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("settings_save_btn"),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = SayGreen)
+                                colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue)
                             ) {
-                                Icon(Icons.Filled.Save, contentDescription = null, tint = Color.White)
+                                Icon(Icons.Filled.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("حفظ إعدادات المطور", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("حفظ مفاتيح المطورين", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
+                }
+
+                // ── GROUP 5: مساعدة ────────────────────────────────────────
+                IosSettingsGroup(title = "مساعدة") {
+                    IosChevronRow(
+                        icon = Icons.AutoMirrored.Filled.HelpOutline,
+                        iconBg = Color(0xFF007AFF),
+                        title = "طريقة تخصيص الأيقونات على الخريطة",
+                        expandedChevron = helpTipsExpanded,
+                        testTagName = "settings_help_hud_row",
+                        onClick = { helpTipsExpanded = !helpTipsExpanded }
+                    )
+                    AnimatedVisibility(visible = helpTipsExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(LightMinimalBg.copy(alpha = 0.45f))
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "اضغط مطولاً لمدة 0.6 ثانية على أي أيقونة عائمة على الخريطة لتفعيل وضع التعديل، ثم اسحبها لأي طرف على الشاشة واضغط «تم / قفل».",
+                                color = LightMinimalTextSecondary,
+                                fontSize = 12.5.sp
+                            )
+                            OutlinedButton(
+                                onClick = onOpenHudCustomize,
+                                border = BorderStroke(0.7.dp, LightMinimalBlue),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("ابدأ التخصيص الآن", color = LightMinimalBlue, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    IosInsetDivider()
+                    IosChevronRow(
+                        icon = Icons.Filled.Info,
+                        iconBg = Color(0xFF34C759),
+                        title = "حول تطبيق سيارتي",
+                        valueText = "إصدار البر والمدن",
+                        showChevron = false,
+                        testTagName = "settings_about_row",
+                        onClick = {}
+                    )
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -729,60 +732,68 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSectionHeader(title: String, color: Color) {
-    Text(
-        text = title,
-        color = color,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(horizontal = 8.dp)
-    )
-}
-
-@Composable
-private fun SettingsGroupCard(
-    cardBg: Color,
-    borderColor: Color,
+private fun IosSettingsGroup(
+    title: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = cardBg,
-        border = BorderStroke(0.8.dp, borderColor),
-        shadowElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = title,
+            color = LightMinimalTextSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 12.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = LightMinimalCard,
+            border = BorderStroke(0.7.dp, LightMinimalDivider),
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                content = content
+            )
+        }
     }
 }
 
 @Composable
-private fun SettingsChevronRow(
+private fun IosInsetDivider() {
+    HorizontalDivider(
+        thickness = 0.7.dp,
+        color = LightMinimalDivider,
+        modifier = Modifier.padding(start = 56.dp, end = 14.dp)
+    )
+}
+
+@Composable
+private fun IosChevronRow(
     icon: ImageVector,
     iconBg: Color,
     title: String,
-    titleColor: Color,
-    subtitleColor: Color,
-    onClick: () -> Unit,
     subtitle: String? = null,
     valueText: String? = null,
+    showChevron: Boolean = true,
     expandedChevron: Boolean? = null,
-    testTagName: String = ""
+    testTagName: String,
+    onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .let { if (testTagName.isNotBlank()) it.testTag(testTagName) else it }
+            .heightIn(min = 52.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag(testTagName),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
                 .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(iconBg),
             contentAlignment = Alignment.Center
         ) {
@@ -796,16 +807,16 @@ private fun SettingsChevronRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = titleColor,
+                color = LightMinimalTextPrimary,
                 fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    color = subtitleColor,
+                    color = LightMinimalTextSecondary,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -815,52 +826,52 @@ private fun SettingsChevronRow(
         if (!valueText.isNullOrBlank()) {
             Text(
                 text = valueText,
-                color = subtitleColor,
+                color = LightMinimalTextSecondary,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Icon(
-            imageVector = when (expandedChevron) {
+        if (showChevron) {
+            val chevronIcon = when (expandedChevron) {
                 true -> Icons.Filled.ExpandLess
                 false -> Icons.Filled.ExpandMore
                 null -> Icons.AutoMirrored.Filled.KeyboardArrowRight
-            },
-            contentDescription = null,
-            tint = subtitleColor.copy(alpha = 0.7f),
-            modifier = Modifier.size(20.dp)
-        )
+            }
+            Icon(
+                imageVector = chevronIcon,
+                contentDescription = null,
+                tint = LightMinimalTextSecondary.copy(alpha = 0.65f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 
 @Composable
-private fun SettingsSwitchRow(
+private fun IosSwitchRow(
     icon: ImageVector,
     iconBg: Color,
     title: String,
-    subtitle: String,
     checked: Boolean,
-    titleColor: Color,
-    subtitleColor: Color,
     testTagName: String,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .testTag(testTagName)
+            .heightIn(min = 52.dp)
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag(testTagName),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
                 .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(iconBg),
             contentAlignment = Alignment.Center
         ) {
@@ -871,20 +882,30 @@ private fun SettingsSwitchRow(
                 modifier = Modifier.size(18.dp)
             )
         }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = titleColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(subtitle, color = subtitleColor, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Text(
+            text = title,
+            color = LightMinimalTextPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SayGreen)
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = LightMinimalBlue,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = LightMinimalDivider
+            )
         )
     }
 }
 
 @Composable
-private fun KeyField(
+private fun IosKeyField(
     label: String,
     hint: String,
     helper: String,
@@ -892,33 +913,44 @@ private fun KeyField(
     onValueChange: (String) -> Unit,
     tag: String,
     isSecret: Boolean = false,
-    keyboardType: KeyboardType = KeyboardType.Text,
-    titleColor: Color = Color.White,
-    subtitleColor: Color = Color(0xFF94A3B8)
+    keyboardType: KeyboardType = KeyboardType.Text
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, color = titleColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = LightMinimalTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             OutlinedTextField(
                 value = value,
                 onValueChange = onValueChange,
-                placeholder = { Text(hint, color = subtitleColor.copy(alpha = 0.7f), fontSize = 12.sp) },
+                placeholder = { Text(hint, color = LightMinimalTextSecondary, fontSize = 12.sp) },
                 singleLine = true,
                 visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-                trailingIcon = if (value.isNotEmpty()) {
-                    {
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = LightMinimalBlue,
+                    unfocusedBorderColor = LightMinimalDivider,
+                    focusedContainerColor = LightMinimalCard,
+                    unfocusedContainerColor = LightMinimalCard,
+                    focusedTextColor = LightMinimalTextPrimary,
+                    unfocusedTextColor = LightMinimalTextPrimary
+                ),
+                trailingIcon = {
+                    if (value.isNotEmpty()) {
                         IconButton(onClick = { onValueChange("") }) {
-                            Icon(Icons.Filled.Clear, contentDescription = "مسح", tint = subtitleColor)
+                            Icon(
+                                Icons.Filled.Clear,
+                                contentDescription = "مسح",
+                                tint = LightMinimalTextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
-                } else null,
-                shape = RoundedCornerShape(12.dp),
+                },
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(tag)
             )
         }
-        Text(helper, color = subtitleColor, fontSize = 11.sp)
+        Text(helper, color = LightMinimalTextSecondary, fontSize = 11.sp)
     }
 }

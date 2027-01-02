@@ -143,6 +143,13 @@ class MainActivity : ComponentActivity() {
         checkAndResumePlayInAppUpdate()
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (AppPrefs.isInitialized() && AppPrefs.mode.value == AppMode.CAR) {
+            CarTrackingService.uploadParkedNow(this)
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {

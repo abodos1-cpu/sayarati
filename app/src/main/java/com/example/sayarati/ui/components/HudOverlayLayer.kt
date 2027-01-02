@@ -318,13 +318,13 @@ fun DraggableHudSlot(
 
                                 while (true) {
                                     val elapsed = System.currentTimeMillis() - startMs
-                                    val waitMs = (450L - elapsed).coerceAtLeast(16L)
+                                    val waitMs = (600L - elapsed).coerceAtLeast(16L)
                                     val event = withTimeoutOrNull(waitMs) {
                                         awaitPointerEvent(PointerEventPass.Initial)
                                     }
 
                                     if (event == null) {
-                                        // Held still past 450ms -> enter Edit Mode cleanly with zero accidental drag
+                                        // Held still past 600ms -> enter Edit Mode cleanly with zero accidental drag
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         curOnDirectCustomize()
                                         while (true) {
@@ -541,12 +541,12 @@ fun HudEditBanner(
             .wrapContentWidth()
             .testTag("hud_edit_banner"),
         shape = CircleShape,
-        color = Color(0xDC0F172A),
-        border = BorderStroke(1.2.dp, SayAccent.copy(alpha = 0.75f)),
-        shadowElevation = 8.dp
+        color = LightMinimalCard,
+        border = BorderStroke(0.7.dp, LightMinimalDivider),
+        shadowElevation = 4.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -554,7 +554,7 @@ fun HudEditBanner(
                 onClick = onAddShortcut,
                 modifier = Modifier.testTag("hud_add_shortcut_btn")
             ) {
-                Icon(Icons.Filled.Add, contentDescription = "إضافة اختصار", tint = SayAccent, modifier = Modifier.size(22.dp))
+                Icon(Icons.Filled.Add, contentDescription = "إضافة أيقونة", tint = LightMinimalBlue, modifier = Modifier.size(22.dp))
             }
 
             if (onToggleCoreDetach != null) {
@@ -565,7 +565,7 @@ fun HudEditBanner(
                     Icon(
                         imageVector = if (coreRailDetached) Icons.Filled.ViewAgenda else Icons.Filled.CallSplit,
                         contentDescription = if (coreRailDetached) "دمج أزرار الشريط الأساسي" else "فك ارتباط أزرار الشريط الأساسي",
-                        tint = if (coreRailDetached) SayBlue else Color.White.copy(alpha = 0.90f),
+                        tint = if (coreRailDetached) LightMinimalBlue else LightMinimalIcon,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -576,13 +576,13 @@ fun HudEditBanner(
                     onClick = { onScaleChange((selectedScale - 0.10f).coerceIn(0.55f, 1.65f)) },
                     modifier = Modifier.testTag("hud_scale_minus_btn")
                 ) {
-                    Icon(Icons.Filled.Remove, contentDescription = "تصغير", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Filled.Remove, contentDescription = "تصغير", tint = LightMinimalIcon, modifier = Modifier.size(20.dp))
                 }
                 IconButton(
                     onClick = { onScaleChange((selectedScale + 0.10f).coerceIn(0.55f, 1.65f)) },
                     modifier = Modifier.testTag("hud_scale_plus_btn")
                 ) {
-                    Icon(Icons.Filled.OpenInFull, contentDescription = "تكبير", tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.OpenInFull, contentDescription = "تكبير", tint = LightMinimalIcon, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -590,7 +590,7 @@ fun HudEditBanner(
                 onClick = onReset,
                 modifier = Modifier.testTag("hud_reset_layout_btn")
             ) {
-                Icon(Icons.Filled.RestartAlt, contentDescription = "افتراضي", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+                Icon(Icons.Filled.RestartAlt, contentDescription = "إعادة الافتراضي", tint = LightMinimalTextSecondary, modifier = Modifier.size(20.dp))
             }
 
             IconButton(
@@ -601,9 +601,9 @@ fun HudEditBanner(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(34.dp)
-                        .background(SayGreen, CircleShape)
+                        .background(LightMinimalBlue, CircleShape)
                 ) {
-                    Icon(Icons.Filled.Check, contentDescription = "حفظ", tint = Color(0xFF052E16), modifier = Modifier.size(20.dp))
+                    Icon(Icons.Filled.Check, contentDescription = "تم / قفل", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -626,14 +626,14 @@ fun ShortcutPickerSheetContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            "اختصارات الشاشة الرئيسية (${if (isPhone) "الجوال" else "شاشة السيارة"})",
-            color = Color.White,
+            "إضافة أيقونات للخريطة (${if (isPhone) "الجوال" else "شاشة السيارة"})",
+            color = LightMinimalTextPrimary,
             fontSize = 18.sp,
-            fontWeight = FontWeight.Black
+            fontWeight = FontWeight.Bold
         )
         Text(
-            "أيقونات الشريط الأساسي الست (+ − 2D/3D موقعي سيارتي تحذير) مثبتة دائماً ولا تُحذف؛ ويمكنك إضافة اختصارات ثانوية بجانبها وسحبها لأي مكان.",
-            color = SayTextSecondary,
+            "أيقونات الشريط الأساسي الست (+ − 2D/3D موقعي سيارتي تحذير) مثبتة دائماً ولا تُحذف؛ ويمكنك إضافة أيقونات ثانوية وتحريكها بحرية.",
+            color = LightMinimalTextSecondary,
             fontSize = 12.5.sp
         )
 
@@ -647,10 +647,10 @@ fun ShortcutPickerSheetContent(
                     Surface(
                         onClick = { onToggleShortcut(spec.id) },
                         shape = RoundedCornerShape(14.dp),
-                        color = if (added) spec.accent.copy(alpha = 0.22f) else SayTileBg,
+                        color = if (added) LightMinimalBlue.copy(alpha = 0.10f) else LightMinimalBg,
                         border = BorderStroke(
-                            width = if (added) 1.5.dp else 1.dp,
-                            color = if (added) spec.accent else Color.White.copy(alpha = 0.12f)
+                            width = if (added) 1.4.dp else 0.7.dp,
+                            color = if (added) LightMinimalBlue else LightMinimalDivider
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -662,21 +662,21 @@ fun ShortcutPickerSheetContent(
                             verticalArrangement = Arrangement.Center,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
                         ) {
-                            Icon(spec.icon, contentDescription = spec.label, tint = spec.accent, modifier = Modifier.size(24.dp))
+                            Icon(spec.icon, contentDescription = spec.label, tint = if (added) LightMinimalBlue else spec.accent, modifier = Modifier.size(23.dp))
                             Spacer(Modifier.height(5.dp))
                             Text(
                                 spec.label,
-                                color = Color.White,
+                                color = LightMinimalTextPrimary,
                                 fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                if (added) "مضاف على الشاشة ✓" else "+ إضافة للشاشة",
-                                color = if (added) SayGreen else SayTextSecondary,
-                                fontSize = 10.5.sp,
+                                if (added) "مضاف ✓" else "+ إضافة",
+                                color = if (added) LightMinimalBlue else LightMinimalTextSecondary,
+                                fontSize = 11.sp,
                                 fontWeight = if (added) FontWeight.Bold else FontWeight.Normal
                             )
                         }
@@ -688,13 +688,13 @@ fun ShortcutPickerSheetContent(
 
         Button(
             onClick = onDone,
-            colors = ButtonDefaults.buttonColors(containerColor = SayGreen, contentColor = Color(0xFF07130C)),
+            colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue, contentColor = Color.White),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 50.dp)
+                .heightIn(min = 48.dp)
         ) {
-            Text("تم — حرّك الاختصارات على الشاشة", fontSize = 14.sp, fontWeight = FontWeight.Black)
+            Text("تم — اسحب الأيقونات على الشاشة", fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(8.dp))
     }

@@ -1,9 +1,9 @@
 package com.example.sayarati.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,12 +25,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Apartment
+import androidx.compose.material.icons.outlined.Landscape
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -43,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,11 +57,11 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -63,12 +69,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sayarati.data.HudButtonSlot
 import com.example.sayarati.data.HudLayoutManager
-import com.example.sayarati.ui.theme.SayAccent
 import com.example.sayarati.ui.theme.SayGreen
 import com.example.sayarati.ui.theme.SayRed
+import java.util.Locale
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Light Minimal HUD Design System Tokens
+// ─────────────────────────────────────────────────────────────────────────────
+val LightMinimalBg = Color(0xFFF2F2F7)
+val LightMinimalCard = Color(0xFFFFFFFF)
+val LightMinimalFloat = Color(0xF2FFFFFF) // 0.95f alpha pure white
+val LightMinimalTextPrimary = Color(0xFF1C1C1E)
+val LightMinimalTextSecondary = Color(0xFF6E6E73)
+val LightMinimalDivider = Color(0xFFE5E5EA)
+val LightMinimalBlue = Color(0xFF1E88E5)
+val LightMinimalIcon = Color(0xFF1E1E1E)
+val LightMinimalHazardBg = Color(0xFFFFF3E0)
+val LightMinimalOrange = Color(0xFFF97316)
 
 data class ScaleBarSpec(
     val label: String,
@@ -77,7 +98,7 @@ data class ScaleBarSpec(
 
 /**
  * Pure scale-bar calculator based on Web Mercator ground resolution at the current
- * camera zoom and latitude. Picks a crisp rounded distance (20m, 50m, 100m, 500m, 1km...).
+ * camera zoom and latitude. Picks a crisp rounded distance (20m, 50m, 100m, 200m, 500m, 1km...).
  */
 fun computeScaleBarSpec(
     zoom: Double,
@@ -120,10 +141,141 @@ fun computeScaleBarSpec(
 }
 
 /**
- * Calm, high-contrast rounded-square floating button (`46.dp` visual inside `48.dp` accessible touch target).
- * Matches modern navigation styling: `#FFFFFF` day / `#1E2530` night with crisp shadow and icon.
+ * Clean white Light Minimal floating top search bar with soft shadow (`4.dp`),
+ * preserving the signature orange «البر» / «المدينة» toggle button and orange voice Mic button.
  */
-@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun LightMinimalTopSearchBar(
+    isDesertMode: Boolean,
+    isDark: Boolean,
+    onToggleDesert: () -> Unit,
+    onSearchClick: () -> Unit,
+    onVoiceSearchClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val barBg = if (isDark) Color(0xF21E2530) else Color(0xFAFFFFFF)
+    val barBorder = if (isDark) Color(0xFF334155) else LightMinimalDivider
+    val placeholderColor = if (isDark) Color(0xFF94A3B8) else LightMinimalTextSecondary
+    val iconColor = if (isDark) Color(0xFFF8FAFC) else LightMinimalIcon
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .testTag("light_minimal_search_bar"),
+        shape = RoundedCornerShape(26.dp),
+        color = barBg,
+        shadowElevation = 4.dp,
+        border = BorderStroke(0.7.dp, barBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Orange «البر» / «المدينة» toggle pill (preserved with exact function)
+            Surface(
+                onClick = onToggleDesert,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("desert_mode_toggle_btn"),
+                shape = RoundedCornerShape(20.dp),
+                color = if (isDesertMode) LightMinimalOrange else Color(0xFFFFF3E0),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isDesertMode) LightMinimalOrange else LightMinimalOrange.copy(alpha = 0.55f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isDesertMode) Icons.Outlined.Landscape else Icons.Outlined.Apartment,
+                        contentDescription = if (isDesertMode) "وضع البر مفعل" else "التبديل لوضع البر",
+                        tint = if (isDesertMode) Color.White else LightMinimalOrange,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (isDesertMode) "البر" else "المدينة",
+                        color = if (isDesertMode) Color.White else Color(0xFFC2410C),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // Search tap target («ابحث عن وجهة أو كشتة...»)
+            Surface(
+                onClick = onSearchClick,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("top_search_trigger_btn"),
+                color = Color.Transparent,
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = "بحث",
+                        tint = iconColor.copy(alpha = 0.72f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Text(
+                        text = if (isDesertMode) "ابحث عن شعيب، فيضة، معلم..." else "ابحث عن وجهة أو كشتة...",
+                        color = placeholderColor,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Signature orange voice Mic search button (48.dp touch target)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("top_voice_search_btn"),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    onClick = onVoiceSearchClick,
+                    modifier = Modifier.size(40.dp),
+                    shape = CircleShape,
+                    color = LightMinimalOrange,
+                    shadowElevation = 2.dp
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Mic,
+                            contentDescription = "بحث صوتي",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Calm Light Minimal rounded-square floating button:
+ * `46.dp × 46.dp` visual inside `48.dp` accessible touch target, `RoundedCornerShape(14.dp)`,
+ * `#FFFFFF` (0.95f) day / `#1E2530` night, `shadowElevation = 4.dp`, `#1E1E1E` outline icon.
+ */
 @Composable
 fun ModernFloatingSquareButton(
     icon: ImageVector,
@@ -133,7 +285,7 @@ fun ModernFloatingSquareButton(
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     active: Boolean = false,
-    activeColor: Color = SayAccent,
+    activeColor: Color = LightMinimalBlue,
     iconTintOverride: Color? = null,
     iconRotationDeg: Float = 0f,
     badgeText: String? = null,
@@ -142,47 +294,77 @@ fun ModernFloatingSquareButton(
 ) {
     val bgColor = when {
         active && activeColor == SayRed -> SayRed
-        isDark -> Color(0xFF1E2530)
-        else -> Color(0xFFFFFFFF)
+        isDark -> Color(0xF21E2530)
+        else -> LightMinimalFloat
     }
     val borderColor = when {
-        editMode -> SayAccent
+        editMode -> LightMinimalBlue
         active -> activeColor
         isDark -> Color(0xFF334155)
-        else -> Color(0xFFE2E8F0)
+        else -> LightMinimalDivider
     }
     val iconColor = when {
         iconTintOverride != null -> iconTintOverride
         active && activeColor == SayRed -> Color.White
         active -> activeColor
         isDark -> Color(0xFFF8FAFC)
-        else -> Color(0xFF1E293B)
+        else -> LightMinimalIcon
     }
     val haptic = LocalHapticFeedback.current
+    val curOnLongClick by rememberUpdatedState(onLongClick)
+
+    // 600ms clean press-and-hold detector when outside Edit Mode
+    val holdModifier = if (!editMode && onLongClick != null) {
+        Modifier.pointerInput(testTagName, editMode) {
+            val moveCancelSlop = viewConfiguration.touchSlop * 1.25f
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val pointerId = down.id
+                val startPos = down.position
+                val startMs = System.currentTimeMillis()
+                while (true) {
+                    val elapsed = System.currentTimeMillis() - startMs
+                    val waitMs = (600L - elapsed).coerceAtLeast(16L)
+                    val ev = withTimeoutOrNull(waitMs) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                    }
+                    if (ev == null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        curOnLongClick?.invoke()
+                        while (true) {
+                            val next = awaitPointerEvent(PointerEventPass.Initial)
+                            val ch = next.changes.firstOrNull { it.id == pointerId } ?: break
+                            ch.consume()
+                            if (!ch.pressed) break
+                        }
+                        break
+                    }
+                    val ch = ev.changes.firstOrNull { it.id == pointerId } ?: break
+                    if (!ch.pressed) break
+                    val dx = ch.position.x - startPos.x
+                    val dy = ch.position.y - startPos.y
+                    if (hypot(dx.toDouble(), dy.toDouble()).toFloat() > moveCancelSlop) break
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
             .size(48.dp)
             .let { if (testTagName.isNotBlank()) it.testTag(testTagName) else it }
-            .combinedClickable(
-                role = Role.Button,
-                onClickLabel = contentDescription,
-                onClick = onClick,
-                onLongClick = {
-                    if (onLongClick != null) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongClick()
-                    }
-                }
-            ),
+            .then(holdModifier),
         contentAlignment = Alignment.Center
     ) {
         Surface(
+            onClick = { if (!editMode) onClick() },
             modifier = Modifier.size(46.dp),
             shape = RoundedCornerShape(14.dp),
             color = bgColor,
-            shadowElevation = if (editMode) 8.dp else 4.dp,
-            border = BorderStroke(if (editMode || active) 1.6.dp else 1.dp, borderColor)
+            shadowElevation = if (editMode) 7.dp else 4.dp,
+            border = BorderStroke(if (editMode || active) 1.5.dp else 0.7.dp, borderColor)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -199,7 +381,7 @@ fun ModernFloatingSquareButton(
                             .align(Alignment.TopEnd)
                             .padding(3.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (active) Color.White else SayAccent)
+                            .background(if (active) Color.White else LightMinimalBlue)
                             .padding(horizontal = 4.dp, vertical = 1.dp)
                     ) {
                         Text(
@@ -217,9 +399,9 @@ fun ModernFloatingSquareButton(
 }
 
 /**
- * Draggable wrapper for modern floating buttons:
- * - Outside [editMode]: zero drag gesture interception so tapping while driving is instant and rock-solid.
- * - Inside [editMode]: free smooth drag across the screen with magnetic edge snapping on release.
+ * Draggable wrapper for Light Minimal floating buttons:
+ * - Outside [editMode]: zero drag gesture interception so taps while driving are instant; 600ms long-press enters Edit Mode.
+ * - Inside [editMode]: free smooth drag via `detectDragGestures` with magnetic edge snapping & safe-bounds clamping.
  */
 @Composable
 fun BoxWithConstraintsScope.DraggableModernHudButton(
@@ -232,7 +414,7 @@ fun BoxWithConstraintsScope.DraggableModernHudButton(
     onEnterEditMode: () -> Unit,
     onMoved: (Float, Float) -> Unit,
     active: Boolean = false,
-    activeColor: Color = SayAccent,
+    activeColor: Color = LightMinimalBlue,
     iconTintOverride: Color? = null,
     iconRotationDeg: Float = 0f,
     badgeText: String? = null
@@ -241,12 +423,13 @@ fun BoxWithConstraintsScope.DraggableModernHudButton(
     val parentW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
     val parentH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
     val btnPx = with(density) { 48.dp.toPx() }
+    val safeEdgePx = with(density) { 10.dp.toPx() }
 
     var dragX by remember(slot.id, slot.normalizedX, editMode) { mutableFloatStateOf(slot.normalizedX) }
     var dragY by remember(slot.id, slot.normalizedY, editMode) { mutableFloatStateOf(slot.normalizedY) }
 
-    val posX = ((dragX * parentW) - btnPx / 2f).coerceIn(8f, (parentW - btnPx - 8f).coerceAtLeast(8f))
-    val posY = ((dragY * parentH) - btnPx / 2f).coerceIn(8f, (parentH - btnPx - 8f).coerceAtLeast(8f))
+    val posX = ((dragX * parentW) - btnPx / 2f).coerceIn(safeEdgePx, (parentW - btnPx - safeEdgePx).coerceAtLeast(safeEdgePx))
+    val posY = ((dragY * parentH) - btnPx / 2f).coerceIn(safeEdgePx, (parentH - btnPx - safeEdgePx).coerceAtLeast(safeEdgePx))
 
     val dragMod = if (editMode) {
         Modifier.pointerInput(slot.id, editMode, parentW, parentH) {
@@ -296,7 +479,137 @@ fun BoxWithConstraintsScope.DraggableModernHudButton(
 }
 
 /**
- * Clean top-right capsule displaying `السرعة كم/س | ↑ الارتفاع متر` (plus optional speed-limit ring).
+ * Clean floating white pill for Edit Mode at top of the map:
+ * «تم / قفل» | «+ إضافة أيقونة» | «إعادة الافتراضي».
+ */
+@Composable
+fun LightMinimalEditTopBar(
+    isDark: Boolean,
+    onDoneAndLock: () -> Unit,
+    onAddIcon: () -> Unit,
+    onResetDefault: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = if (isDark) Color(0xF51E2530) else LightMinimalCard
+    val borderColor = if (isDark) Color(0xFF334155) else LightMinimalDivider
+    val primaryText = if (isDark) Color(0xFFF8FAFC) else LightMinimalTextPrimary
+    val secondaryText = if (isDark) Color(0xFF94A3B8) else LightMinimalTextSecondary
+
+    Surface(
+        modifier = modifier.testTag("light_minimal_edit_top_bar"),
+        shape = RoundedCornerShape(26.dp),
+        color = bgColor,
+        shadowElevation = 4.dp,
+        border = BorderStroke(0.7.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            // Done / Lock primary blue pill
+            Surface(
+                onClick = onDoneAndLock,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("hud_edit_top_done_btn"),
+                shape = RoundedCornerShape(20.dp),
+                color = LightMinimalBlue
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "تم وقفل التخصيص",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "تم / قفل",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // + Add Icon
+            Surface(
+                onClick = onAddIcon,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("hud_edit_top_add_btn"),
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Transparent
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "إضافة أيقونة",
+                        tint = LightMinimalBlue,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Text(
+                        text = "إضافة أيقونة",
+                        color = primaryText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(0.7.dp)
+                    .height(20.dp)
+                    .background(borderColor)
+            )
+
+            // Reset to default
+            Surface(
+                onClick = onResetDefault,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("hud_edit_top_reset_btn"),
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Transparent
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.RestartAlt,
+                        contentDescription = "إعادة الافتراضي",
+                        tint = secondaryText,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Text(
+                        text = "الافتراضي",
+                        color = secondaryText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean white Light Minimal measurement pill:
+ * displays `0.00 كم/س | ↑ 585 متر` with a crisp `0.7.dp` vertical divider (`#E5E5EA`).
  */
 @Composable
 fun SpeedElevationCapsule(
@@ -310,26 +623,32 @@ fun SpeedElevationCapsule(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val displaySpeed = if (useMetricUnits) speedKmh else (speedKmh * 0.621371).roundToInt()
+    val speedVal = if (useMetricUnits) speedKmh.toDouble() else speedKmh * 0.621371
+    val formattedSpeed = String.format(Locale.US, "%.2f", speedVal)
     val unitText = if (useMetricUnits) "كم/س" else "ميل/س"
     val altText = altitudeMeters?.let { alt ->
-        if (useMetricUnits) "↑ $alt م" else "↑ ${(alt * 3.28084).roundToInt()} قدم"
-    } ?: if (useMetricUnits) "↑ — م" else "↑ — قدم"
+        if (useMetricUnits) "↑ $alt متر" else "↑ ${(alt * 3.28084).roundToInt()} قدم"
+    } ?: if (useMetricUnits) "↑ — متر" else "↑ — قدم"
 
     val bgColor = when {
         overSpeed -> SayRed
-        isDark -> Color(0xFF1E2530)
-        else -> Color(0xFFFFFFFF)
+        isDark -> Color(0xF21E2530)
+        else -> LightMinimalFloat
     }
     val textColor = when {
         overSpeed -> Color.White
         isDark -> Color(0xFFF8FAFC)
-        else -> Color(0xFF0F172A)
+        else -> LightMinimalTextPrimary
     }
     val subColor = when {
-        overSpeed -> Color.White.copy(alpha = 0.88f)
+        overSpeed -> Color.White.copy(alpha = 0.90f)
         isDark -> Color(0xFF94A3B8)
-        else -> Color(0xFF64748B)
+        else -> LightMinimalTextSecondary
+    }
+    val dividerColor = when {
+        overSpeed -> Color.White.copy(alpha = 0.4f)
+        isDark -> Color(0xFF334155)
+        else -> LightMinimalDivider
     }
 
     Surface(
@@ -340,10 +659,7 @@ fun SpeedElevationCapsule(
         shape = RoundedCornerShape(14.dp),
         color = bgColor,
         shadowElevation = 4.dp,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (overSpeed) SayRed else if (isDark) Color(0xFF334155) else Color(0xFFE2E8F0)
-        )
+        border = BorderStroke(0.7.dp, if (overSpeed) SayRed else dividerColor)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -352,50 +668,53 @@ fun SpeedElevationCapsule(
         ) {
             if (speedLimit != null) {
                 Surface(
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(26.dp),
                     shape = CircleShape,
                     color = Color.White,
-                    border = BorderStroke(2.5.dp, SayRed)
+                    border = BorderStroke(2.2.dp, SayRed)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = speedLimit.toString(),
-                            color = Color(0xFF0F172A),
-                            fontSize = 11.sp,
+                            color = LightMinimalTextPrimary,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Black,
                             maxLines = 1
                         )
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
-                    text = displaySpeed.toString(),
+                    text = formattedSpeed,
                     color = textColor,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Black,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
                 Text(
                     text = unitText,
                     color = subColor,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1
                 )
             }
             if (showElevation) {
                 Box(
                     modifier = Modifier
-                        .width(1.dp)
+                        .width(0.7.dp)
                         .height(16.dp)
-                        .background(subColor.copy(alpha = 0.35f))
+                        .background(dividerColor)
                 )
                 Text(
                     text = altText,
                     color = textColor,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
             }
@@ -404,7 +723,7 @@ fun SpeedElevationCapsule(
 }
 
 /**
- * Dynamic bottom-center map scale bar (`100 m` / `500 m` / `1 km`) calculated from live camera zoom & latitude.
+ * Dynamic bottom-center map scale bar (`100 m` / `200 m` / `500 m`) in crisp dark `#1C1C1E`.
  */
 @Composable
 fun MapScaleBar(
@@ -418,14 +737,16 @@ fun MapScaleBar(
     val spec = remember(zoom, latitude, density, useMetricUnits) {
         computeScaleBarSpec(zoom, latitude, density, useMetricUnits)
     }
-    val barColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val pillBg = if (isDark) Color(0xCC0F172A) else Color(0xD9FFFFFF)
+    val barColor = if (isDark) Color(0xFFF8FAFC) else LightMinimalTextPrimary
+    val pillBg = if (isDark) Color(0xCC1E2530) else Color(0xEBFFFFFF)
+    val pillBorder = if (isDark) Color(0xFF334155) else LightMinimalDivider
 
     Surface(
         modifier = modifier.testTag("map_scale_bar"),
         shape = RoundedCornerShape(10.dp),
         color = pillBg,
-        shadowElevation = 2.dp
+        shadowElevation = 2.dp,
+        border = BorderStroke(0.7.dp, pillBorder)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -445,20 +766,20 @@ fun MapScaleBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .width(2.dp)
-                        .height(6.dp)
+                        .width(1.6.dp)
+                        .height(5.dp)
                         .background(barColor)
                 )
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(2.dp)
+                        .height(1.6.dp)
                         .background(barColor)
                 )
                 Box(
                     modifier = Modifier
-                        .width(2.dp)
-                        .height(6.dp)
+                        .width(1.6.dp)
+                        .height(5.dp)
                         .background(barColor)
                 )
             }
@@ -467,9 +788,8 @@ fun MapScaleBar(
 }
 
 /**
- * Car location freshness indicator for Phone Mode:
- * displays clear Arabic age ("الآن", "قبل 15 ثانية", "قبل 5 دقائق");
- * turns orange with an accessible «تحديث الآن» button when age exceeds 2 minutes.
+ * Compact Light Minimal Car Freshness Badge (`الآن` / `منذ 2 د` / `منذ 1 س`):
+ * green live indicator for `<= 2 min`, muted gray/amber for older + accessible tap-to-refresh.
  */
 @Composable
 fun CarFreshnessChip(
@@ -480,33 +800,33 @@ fun CarFreshnessChip(
     modifier: Modifier = Modifier
 ) {
     val bgColor = when {
-        isStaleOver2Min && isDark -> Color(0xFF431407)
-        isStaleOver2Min -> Color(0xFFFFF7ED)
-        isDark -> Color(0xFF1E2530)
-        else -> Color(0xFFFFFFFF)
+        isDark -> Color(0xF21E2530)
+        else -> LightMinimalFloat
     }
     val borderColor = when {
-        isStaleOver2Min -> Color(0xFFEA580C)
+        isStaleOver2Min -> Color(0xFFD97706).copy(alpha = 0.55f)
         isDark -> Color(0xFF334155)
-        else -> Color(0xFFE2E8F0)
+        else -> LightMinimalDivider
     }
-    val dotColor = if (isStaleOver2Min) Color(0xFFEA580C) else SayGreen
+    val dotColor = if (isStaleOver2Min) Color(0xFFD97706) else SayGreen
     val textColor = when {
-        isStaleOver2Min && isDark -> Color(0xFFFDBA74)
-        isStaleOver2Min -> Color(0xFFC2410C)
+        isStaleOver2Min -> if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
         isDark -> Color(0xFFF8FAFC)
-        else -> Color(0xFF0F172A)
+        else -> LightMinimalTextPrimary
     }
 
     Surface(
-        modifier = modifier.testTag("car_freshness_chip"),
+        onClick = onRefreshNow,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag("car_freshness_chip"),
         shape = RoundedCornerShape(14.dp),
         color = bgColor,
         shadowElevation = 4.dp,
-        border = BorderStroke(1.2.dp, borderColor)
+        border = BorderStroke(0.7.dp, borderColor)
     ) {
         Row(
-            modifier = Modifier.padding(start = 10.dp, end = if (isStaleOver2Min) 4.dp else 10.dp, top = 4.dp, bottom = 4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -517,50 +837,28 @@ fun CarFreshnessChip(
                     .background(dotColor)
             )
             Text(
-                text = "آخر تحديث: $freshnessText",
+                text = "السيارة: $freshnessText",
                 color = textColor,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (isStaleOver2Min) {
-                Surface(
-                    onClick = onRefreshNow,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("car_refresh_now_button"),
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFFEA580C)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "تحديث موقع السيارة الآن",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "تحديث الآن",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
+            Icon(
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = "تحديث موقع السيارة الآن",
+                tint = if (isStaleOver2Min) Color(0xFFD97706) else LightMinimalBlue,
+                modifier = Modifier
+                    .size(16.dp)
+                    .testTag("car_refresh_now_button")
+            )
         }
     }
 }
 
 /**
- * Clean bottom tray displayed ONLY in Edit Mode («تخصيص الواجهة»):
- * lets users show/hide extra floating buttons, reset positions to defaults, and save & lock.
+ * Light Minimal bottom tray shown ONLY in Edit Mode («تخصيص الواجهة»):
+ * lets users toggle secondary buttons, detach/re-attach the 6 core buttons, reset, and save & lock.
  */
 @Composable
 fun HudCustomizeBottomTray(
@@ -573,9 +871,10 @@ fun HudCustomizeBottomTray(
     onSaveAndLock: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bgColor = if (isDark) Color(0xFF151C26) else Color(0xFFFFFFFF)
-    val textColor = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-    val subColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val bgColor = if (isDark) Color(0xFF1C222D) else LightMinimalCard
+    val textColor = if (isDark) Color(0xFFF8FAFC) else LightMinimalTextPrimary
+    val subColor = if (isDark) Color(0xFF94A3B8) else LightMinimalTextSecondary
+    val borderColor = if (isDark) Color(0xFF334155) else LightMinimalDivider
 
     Surface(
         modifier = modifier
@@ -585,8 +884,8 @@ fun HudCustomizeBottomTray(
             .testTag("hud_customize_tray"),
         shape = RoundedCornerShape(20.dp),
         color = bgColor,
-        shadowElevation = 10.dp,
-        border = BorderStroke(1.2.dp, SayAccent.copy(alpha = 0.7f))
+        shadowElevation = 6.dp,
+        border = BorderStroke(0.7.dp, borderColor)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -595,33 +894,28 @@ fun HudCustomizeBottomTray(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Tune,
-                        contentDescription = null,
-                        tint = SayAccent,
-                        modifier = Modifier.size(20.dp)
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = null,
+                    tint = LightMinimalBlue,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column {
+                    Text(
+                        text = "تخصيص أيقونات الخريطة",
+                        color = textColor,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                    Column {
-                        Text(
-                            text = "تخصيص الواجهة",
-                            color = textColor,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "اسحب الأيقونات بحرية لأي جهة، أو أظهر/أخفِ الأدوات الإضافية",
-                            color = subColor,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "اسحب أي أيقونة بحرية لأي طرف، أو أظهر/أخفِ الأدوات الثانوية",
+                        color = subColor,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -649,9 +943,9 @@ fun HudCustomizeBottomTray(
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = SayAccent.copy(alpha = 0.16f),
-                        selectedLabelColor = SayAccent,
-                        selectedLeadingIconColor = SayAccent
+                        selectedContainerColor = LightMinimalBlue.copy(alpha = 0.14f),
+                        selectedLabelColor = LightMinimalBlue,
+                        selectedLeadingIconColor = LightMinimalBlue
                     ),
                     modifier = Modifier.heightIn(min = 48.dp)
                 )
@@ -669,9 +963,9 @@ fun HudCustomizeBottomTray(
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SayAccent.copy(alpha = 0.16f),
-                            selectedLabelColor = SayAccent,
-                            selectedLeadingIconColor = SayAccent
+                            selectedContainerColor = LightMinimalBlue.copy(alpha = 0.14f),
+                            selectedLabelColor = LightMinimalBlue,
+                            selectedLeadingIconColor = LightMinimalBlue
                         ),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -691,6 +985,8 @@ fun HudCustomizeBottomTray(
                         .heightIn(min = 48.dp)
                         .testTag("hud_reset_default_button"),
                     shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(0.7.dp, borderColor),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = textColor),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Icon(
@@ -699,7 +995,7 @@ fun HudCustomizeBottomTray(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("إعادة الضبط الافتراضي", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("إعادة الافتراضي", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
 
                 Button(
@@ -709,7 +1005,7 @@ fun HudCustomizeBottomTray(
                         .heightIn(min = 48.dp)
                         .testTag("hud_save_lock_button"),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = SayAccent, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = LightMinimalBlue, contentColor = Color.White),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Icon(
@@ -718,7 +1014,7 @@ fun HudCustomizeBottomTray(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("حفظ وقفل", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("تم / قفل", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
         }

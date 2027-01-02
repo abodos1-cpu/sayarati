@@ -86,9 +86,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CellTower
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.FilterHdr
+import androidx.compose.material.icons.outlined.Landscape
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Route
+import androidx.compose.material.icons.outlined.SatelliteAlt
+import androidx.compose.material.icons.outlined.Terrain
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.WaterDrop
+import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.sayarati.data.AppPrefs
 import com.example.sayarati.data.DesertGuideEngine
 import com.example.sayarati.data.DesertPackImporter
@@ -107,6 +125,13 @@ import com.example.sayarati.model.Pin
 import com.example.sayarati.model.Place
 import com.example.sayarati.model.TrafficSeverity
 import com.example.sayarati.model.kNearbyCats
+import com.example.sayarati.ui.components.LightMinimalBg
+import com.example.sayarati.ui.components.LightMinimalBlue
+import com.example.sayarati.ui.components.LightMinimalCard
+import com.example.sayarati.ui.components.LightMinimalDivider
+import com.example.sayarati.ui.components.LightMinimalIcon
+import com.example.sayarati.ui.components.LightMinimalTextPrimary
+import com.example.sayarati.ui.components.LightMinimalTextSecondary
 import com.example.sayarati.ui.components.PlaceInsightsSection
 import com.example.sayarati.ui.components.rememberVoiceSearchController
 import com.example.sayarati.ui.map.SavedOfflineRegion
@@ -135,7 +160,7 @@ import kotlin.math.tan
 private fun parseColorSafe(hex: String): Color =
     runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(Color.Gray)
 
-// ---- 1. Layers & Themes Sheet (3 Clean Tabs: خرائط الإنترنت | خرائط بدون إنترنت | أغطية تراكمية) ----
+// ---- 1. Layers & Themes Sheet (Pure White Light Minimal 3-Tab Sheet) ----
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LayersSheetContent(
@@ -166,6 +191,7 @@ fun LayersSheetContent(
     var importingPack by remember { mutableStateOf(false) }
     var towersCount by remember { mutableIntStateOf(0) }
     var towersSyncText by remember { mutableStateOf(TowersRepo.lastSyncLabel()) }
+
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             gazetteerCount = OsmNamesRepo.totalCount()
@@ -180,6 +206,7 @@ fun LayersSheetContent(
         towersCount = withContext(Dispatchers.IO) { TowersRepo.totalCachedCount() }
         towersSyncText = TowersRepo.lastSyncLabel()
     }
+
     val desertPackLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         importingPack = true
@@ -228,726 +255,781 @@ fun LayersSheetContent(
         }
     }
 
-    val titleColor = if (isNightUi) Color.White else Color(0xFF0F172A)
-    val subColor = if (isNightUi) SayTextSecondary else Color(0xFF475569)
-    val cardBg = if (isNightUi) SayTileBg else Color(0xFFF8FAFC)
-    val borderStrokeColor = if (isNightUi) Color.White.copy(alpha = 0.10f) else Color(0xFFE2E8F0)
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .background(LightMinimalCard)
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .testTag("layers_sheet_light_minimal")
     ) {
+        // Header Row
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("الخرائط والطبقات", color = titleColor, fontSize = 20.sp, fontWeight = FontWeight.Black)
             Text(
-                text = if (isNightUi) "🌙 $solarHint" else "☀️ $solarHint",
-                color = if (isNightUi) SayBlue else SayAccent,
+                text = "مصدر الخريطة والطبقات",
+                color = LightMinimalTextPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = if (isNightUi) "ليلي • $solarHint" else "نهاري • $solarHint",
+                color = LightMinimalTextSecondary,
                 fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1
             )
         }
 
-        // Clean 3-Tab Segmented Switcher
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = if (isNightUi) Color.White.copy(alpha = 0.06f) else Color(0xFFE2E8F0),
-            modifier = Modifier.fillMaxWidth()
+        // Clean 3-Tab Strip with crisp #1E88E5 2.5dp bottom underline indicator
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                val tabs = listOf(
-                    Triple(0, "خرائط الإنترنت", "layers_tab_online"),
-                    Triple(1, "خرائط بدون إنترنت", "layers_tab_offline"),
-                    Triple(2, "أغطية تراكمية", "layers_tab_overlays")
-                )
-                tabs.forEach { (idx, label, tag) ->
-                    val active = selectedTab == idx
-                    Surface(
-                        onClick = { selectedTab = idx },
-                        shape = RoundedCornerShape(11.dp),
-                        color = when {
-                            active && isNightUi -> SayAccent
-                            active -> Color.White
-                            else -> Color.Transparent
-                        },
-                        shadowElevation = if (active) 2.dp else 0.dp,
+            val tabs = listOf(
+                Triple(0, "خرائط الإنترنت", "layers_tab_online"),
+                Triple(1, "خرائط بدون إنترنت", "layers_tab_offline"),
+                Triple(2, "أغطية تراكمية", "layers_tab_overlays")
+            )
+            tabs.forEach { (idx, label, tag) ->
+                val active = selectedTab == idx
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clickable { selectedTab = idx }
+                        .testTag(tag),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Bottom
+                ) {
+                    Box(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag(tag)
+                            .padding(horizontal = 4.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center
+                        Text(
+                            text = label,
+                            color = if (active) LightMinimalBlue else LightMinimalTextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.84f)
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                            .background(if (active) LightMinimalBlue else Color.Transparent)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 0.7.dp, color = LightMinimalDivider)
+
+        // Scrollable Tab Body
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 16.dp)
+        ) {
+            when (selectedTab) {
+                // ── TAB 1: خرائط الإنترنت ─────────────────────────────────
+                0 -> {
+                    // Compact Day / Night / Auto display mode pill row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("display_mode_card"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val modes = listOf(
+                            Triple(DisplayMode.AUTO, "تلقائي", "شروق/غروب"),
+                            Triple(DisplayMode.DAY, "نهاري", "فاتح"),
+                            Triple(DisplayMode.NIGHT, "ليلي", "داكن")
+                        )
+                        modes.forEach { (m, title, sub) ->
+                            val selected = displayMode == m
+                            Surface(
+                                onClick = { vm.setDisplayMode(m) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) LightMinimalBlue.copy(alpha = 0.12f) else LightMinimalBg,
+                                border = BorderStroke(
+                                    width = if (selected) 1.2.dp else 0.7.dp,
+                                    color = if (selected) LightMinimalBlue else LightMinimalDivider
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("display_mode_${m.id}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = title,
+                                        color = if (selected) LightMinimalBlue else LightMinimalTextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = sub,
+                                        color = LightMinimalTextSecondary,
+                                        fontSize = 10.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Section 1: 5 Clean Saudi Desert & City Themes as crisp white rows
+                    LayersSectionCaption("خرائط البر والتضاريس المخصصة")
+                    MapStyleEngine.themes.forEachIndexed { idx, theme ->
+                        val selected = cfg.baseId == "theme" && cfg.themeId == theme.id
+                        val (icon, sub) = when (theme.id) {
+                            "desert_reserves" -> Icons.Outlined.Landscape to "حدود المحميات، النفود، الأودية، والآبار"
+                            "topo_contour_3d" -> Icons.Outlined.Terrain to "خطوط الكنتور وتظليل الجبال والقمم 3D"
+                            "rahal" -> Icons.Outlined.Explore to "خريطة رحال الذهبية للصحراء والمدن"
+                            "clear" -> Icons.Outlined.Map to "تخطيط شوارع وأحياء المدن بوضوح عالٍ"
+                            else -> Icons.Outlined.DarkMode to "خريطة داكنة مريحة للقيادة الليلية"
+                        }
+                        LayersMapListRow(
+                            icon = icon,
+                            title = theme.name,
+                            subtitle = sub,
+                            selected = selected,
+                            swatchHex = theme.p.sand,
+                            testTagName = "theme_card_${theme.id}",
+                            onClick = { MapStyleEngine.setTheme(theme.id) }
+                        )
+                        if (idx < MapStyleEngine.themes.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.7.dp,
+                                color = LightMinimalDivider,
+                                modifier = Modifier.padding(start = 58.dp, end = 16.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        thickness = 6.dp,
+                        color = LightMinimalBg,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+
+                    // Section 2: Keyless Online Base Maps (Google, Satellite, Esri, Topo...)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "خرائط الإنترنت والأقمار الصناعية",
+                            color = LightMinimalTextSecondary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(
+                            onClick = { showAddCustom = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("add_custom_map_btn")
                         ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = LightMinimalBlue,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                text = label,
-                                color = when {
-                                    active && isNightUi -> Color.White
-                                    active -> Color(0xFF0F172A)
-                                    else -> subColor
-                                },
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.Black else FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "رابط مخصص",
+                                color = LightMinimalBlue,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    val onlineMaps = MapStyleEngine.visibleBaseMaps()
+                    onlineMaps.forEachIndexed { idx, bm ->
+                        val selected = cfg.baseId == bm.id
+                        val mapIcon = when {
+                            bm.id.contains("sat") || bm.id.contains("hybrid") || bm.id.contains("esri") ->
+                                Icons.Outlined.SatelliteAlt
+                            bm.id.contains("topo") || bm.id.contains("terrain") ->
+                                Icons.Outlined.Terrain
+                            else -> Icons.Outlined.Public
+                        }
+                        LayersMapListRow(
+                            icon = mapIcon,
+                            title = bm.name,
+                            subtitle = bm.hint,
+                            selected = selected,
+                            testTagName = "base_map_item_${bm.id}",
+                            trailingAction = if (bm.isCustom) {
+                                {
+                                    IconButton(onClick = { MapStyleEngine.removeCustomMap(bm.id) }) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = "حذف الخريطة",
+                                            tint = SayRed
+                                        )
+                                    }
+                                }
+                            } else null,
+                            onClick = { MapStyleEngine.setBase(bm.id) }
+                        )
+                        if (bm.id == "google_road" && selected) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(LightMinimalBg.copy(alpha = 0.65f))
+                                    .clickable { MapStyleEngine.setGoogleRoadDirect(!cfg.googleRoadDirect) }
+                                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                                    .testTag("google_road_direct_toggle"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "مربعات قوقل المباشرة",
+                                        color = LightMinimalTextPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "أحياء وشوارع السعودية مباشرة • أوقفها للتبديل إلى Esri",
+                                        color = LightMinimalTextSecondary,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = cfg.googleRoadDirect,
+                                    onCheckedChange = { MapStyleEngine.setGoogleRoadDirect(it) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = LightMinimalBlue
+                                    )
+                                )
+                            }
+                        }
+                        if (idx < onlineMaps.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.7.dp,
+                                color = LightMinimalDivider,
+                                modifier = Modifier.padding(start = 58.dp, end = 16.dp)
+                            )
+                        }
+                    }
+                }
+
+                // ── TAB 2: خرائط بدون إنترنت ──────────────────────────────
+                1 -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Offline Map Regions
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = LightMinimalBg,
+                            border = BorderStroke(0.7.dp, LightMinimalDivider),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CloudDownload,
+                                        contentDescription = null,
+                                        tint = LightMinimalBlue,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "المناطق المحفوظة بدون إنترنت",
+                                            color = LightMinimalTextPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (offlineRegions.isEmpty()) "لا توجد مناطق منزّلة بعد"
+                                            else "${offlineRegions.size} منطقة جاهزة للعمل بدون شبكة",
+                                            color = LightMinimalTextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+
+                                if (offlineRegions.isNotEmpty()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = LightMinimalCard,
+                                        border = BorderStroke(0.7.dp, LightMinimalDivider)
+                                    ) {
+                                        Column {
+                                            offlineRegions.take(5).forEachIndexed { idx, reg ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        text = reg.name.ifBlank { "منطقة محفوظة" },
+                                                        color = LightMinimalTextPrimary,
+                                                        fontSize = 13.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    val mb = reg.sizeBytes / (1024.0 * 1024.0)
+                                                    Text(
+                                                        text = String.format(Locale.US, "%.1f MB", mb),
+                                                        color = LightMinimalBlue,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                                if (idx < offlineRegions.take(5).lastIndex) {
+                                                    HorizontalDivider(thickness = 0.7.dp, color = LightMinimalDivider)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Button(
+                                    onClick = { onClose(); onOpenOffline() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("layers_offline_btn"),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = LightMinimalBlue,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("تنزيل وإدارة الخرائط بدون نت", fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        // Offline Saudi Desert Landmarks Summary
+                        if (gazetteerCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFEFF6FF),
+                                border = BorderStroke(0.7.dp, LightMinimalBlue.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "${String.format(Locale.US, "%,d", gazetteerCount)} معلم بري سعودي محفوظ بدون إنترنت" +
+                                        (if (customPackCount > 0) " (منها ${String.format(Locale.US, "%,d", customPackCount)} مستوردة)" else "") +
+                                        " — شعبان، فياض، عروق، نقا، جبال، دحول ومحميات",
+                                    color = Color(0xFF1E3A8A),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+
+                        // GPX / KML Importer & Desert Category Toggles
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = LightMinimalCard,
+                            border = BorderStroke(0.7.dp, LightMinimalDivider),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("desert_pack_settings_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "ملفات GPX / KML ومعالم البر",
+                                            color = LightMinimalTextPrimary,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "استيراد مواقع البر (رحال / السياري) والتحكم بالفئات",
+                                            color = LightMinimalTextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                    if (customPackCount > 0) {
+                                        IconButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) {
+                                                        OsmNamesRepo.clearCustomPack()
+                                                        gazetteerCount = OsmNamesRepo.totalCount()
+                                                        customPackCount = OsmNamesRepo.customPackCount()
+                                                        desertCatCounts = OsmNamesRepo.categoryCounts()
+                                                    }
+                                                    lastImportResult = null
+                                                    vm.refreshDesertNamesAfterImport()
+                                                    vm.emitToast("تم مسح الحزمة المستوردة وإبقاء المعالم الأساسية")
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("map_settings_clear_desert_pack_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Delete,
+                                                contentDescription = "مسح الحزمة المستوردة",
+                                                tint = SayRed
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        desertPackLauncher.launch(
+                                            arrayOf(
+                                                "application/gpx+xml",
+                                                "application/vnd.google-earth.kml+xml",
+                                                "application/xml",
+                                                "text/xml",
+                                                "application/geo+json",
+                                                "application/json",
+                                                "text/csv",
+                                                "text/plain",
+                                                "*/*"
+                                            )
+                                        )
+                                    },
+                                    enabled = !importingPack,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = LightMinimalBlue,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("map_settings_import_desert_pack_btn")
+                                ) {
+                                    if (importingPack) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            color = Color.White,
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("جاري قراءة وتصنيف معالم البر…", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    } else {
+                                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "استيراد ملف معالم البر (GPX/KML)",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                lastImportResult?.let { res ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFFECFDF5),
+                                        border = BorderStroke(0.7.dp, SayGreen.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("desert_pack_import_summary")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = res.message,
+                                                color = Color(0xFF065F46),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            val stats = listOf(
+                                                Triple("أودية", res.wadiCount, "#1565C0"),
+                                                Triple("جبال", res.jabalCount, "#3E2723"),
+                                                Triple("فياض", res.fayadCount, "#1B5E20"),
+                                                Triple("نفود", res.nafudCount, "#C62828"),
+                                                Triple("آبار", res.waterCount, "#1565C0")
+                                            ).filter { it.second > 0 }
+                                            if (stats.isNotEmpty()) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    stats.forEach { (label, count, hex) ->
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Box(Modifier.size(8.dp).background(parseColorSafe(hex), CircleShape))
+                                                            Spacer(Modifier.width(4.dp))
+                                                            Text("$label: $count", color = LightMinimalTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = "إظهار / إخفاء فئات البر:",
+                                    color = LightMinimalTextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                val filterItems = listOf(
+                                    Triple("wadi", "أودية وسبخات", "#1565C0"),
+                                    Triple("jabal", "جبال ودحول", "#3E2723"),
+                                    Triple("fayad", "فياض وروضات", "#1B5E20"),
+                                    Triple("nafud", "نفود وطعوس", "#C62828"),
+                                    Triple("water", "آبار وموارد", "#1565C0"),
+                                    Triple("hijra", "هجر وقرى", "#1E1E1E")
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    filterItems.forEach { (groupId, label, hex) ->
+                                        val visible = groupId !in hiddenDesertCats
+                                        val count = desertCatCounts[groupId] ?: 0
+                                        val dotColor = parseColorSafe(hex)
+                                        FilterChip(
+                                            selected = visible,
+                                            onClick = { vm.setDesertCategoryVisible(groupId, !visible) },
+                                            leadingIcon = {
+                                                Box(Modifier.size(9.dp).background(if (visible) dotColor else LightMinimalDivider, CircleShape))
+                                            },
+                                            label = {
+                                                val countSuffix = if (count > 0) " ($count)" else ""
+                                                Text("$label$countSuffix", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = LightMinimalBlue.copy(alpha = 0.12f),
+                                                selectedLabelColor = LightMinimalTextPrimary,
+                                                containerColor = LightMinimalBg,
+                                                labelColor = LightMinimalTextSecondary
+                                            ),
+                                            border = BorderStroke(0.7.dp, if (visible) LightMinimalBlue.copy(alpha = 0.5f) else LightMinimalDivider),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("desert_cat_filter_$groupId")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── TAB 3: أغطية تراكمية ─────────────────────────────────
+                else -> {
+                    data class OverlayRowSpec(
+                        val id: String,
+                        val icon: ImageVector,
+                        val title: String,
+                        val subtitle: String
+                    )
+                    val overlays = listOf(
+                        OverlayRowSpec("contours", Icons.Outlined.Terrain, "خطوط الكنتور والارتفاعات", "خطوط الارتفاعات التضاريسية للجبال والأودية"),
+                        OverlayRowSpec("relief", Icons.Outlined.FilterHdr, "تظليل الجبال والتضاريس 3D", "تظليل المرتفعات والكتل الجبلية بشكل ثلاثي الأبعاد"),
+                        OverlayRowSpec("towers", Icons.Outlined.CellTower, "أبراج الاتصال (STC / موبايلي / زين)", "أبراج التغطية ثلاثية الأبعاد مع تصفية المشغّلين"),
+                        OverlayRowSpec("borders", Icons.Outlined.Layers, "حدود المحميات والمناطق", "إبراز حدود المحميات والمناطق الإدارية"),
+                        OverlayRowSpec("tracks", Icons.Outlined.Route, "المسارات الترابية والمدقات", "خطوط ردميات البر والدروب الترابية المتقطعة"),
+                        OverlayRowSpec("rain", Icons.Outlined.WaterDrop, "رادار الأمطار والسحب المباشر", "تغطية الأمطار الحية فوق الخريطة (RainViewer)"),
+                        OverlayRowSpec("hazards", Icons.Outlined.WarningAmber, "نقاط التحذير (مطبات / رادارات)", "تظهر للجميع وللقافلة مع تنبيه صوتي"),
+                        OverlayRowSpec("trail", Icons.Outlined.Explore, "مسار الرحلة المسجّل", "عرض خط مسار سيارتك على الخريطة"),
+                        OverlayRowSpec("pins", Icons.Outlined.BookmarkBorder, "كشتاتي ومواقعي المحفوظة", "عرض الدبابيس والمواقع المحفوظة"),
+                        OverlayRowSpec("names", Icons.Outlined.Landscape, "مسميات البر والأودية (بدون نت)", "الفياض، العروق، الجبال، الدحول والشعبان"),
+                        OverlayRowSpec("nolabels", Icons.Outlined.VisibilityOff, "إخفاء الأسماء والشوارع", "عرض الخريطة الصافية بدون كتابات")
+                    )
+
+                    overlays.forEachIndexed { idx, spec ->
+                        val checked = cfg.has(spec.id)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .clickable { MapStyleEngine.setOverlay(spec.id, !checked) }
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .testTag("overlay_toggle_${spec.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = spec.icon,
+                                contentDescription = null,
+                                tint = if (checked) LightMinimalBlue else LightMinimalIcon,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = spec.title,
+                                    color = LightMinimalTextPrimary,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = spec.subtitle,
+                                    color = LightMinimalTextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Switch(
+                                checked = checked,
+                                onCheckedChange = { on -> MapStyleEngine.setOverlay(spec.id, on) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = LightMinimalBlue,
+                                    uncheckedThumbColor = Color.White,
+                                    uncheckedTrackColor = LightMinimalDivider
+                                )
+                            )
+                        }
+
+                        if (spec.id == "towers") {
+                            Surface(
+                                color = LightMinimalBg,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(0.7.dp, LightMinimalDivider),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (liveCell.active) {
+                                        Text(
+                                            text = "برجك الآن: ${liveCell.operator} ${liveCell.genDisplay} • ${liveCell.qualityArabic} (${liveCell.dbm} dBm)",
+                                            color = SayGreen,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(Icons.Filled.CellTower, contentDescription = null, tint = LightMinimalBlue, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = if (towersCount > 0) "أبراج محفوظة: $towersCount • $towersSyncText" else towersSyncText,
+                                            color = LightMinimalTextSecondary,
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(
+                                            Triple(0, "الكل", "#64748B"),
+                                            Triple(1, "STC", "#A855F7"),
+                                            Triple(3, "موبايلي", "#0EA5E9"),
+                                            Triple(4, "زين", "#10B981"),
+                                            Triple(-1, "أخرى", "#F97316")
+                                        ).forEach { (opId, label, hex) ->
+                                            val active = towerOpFilter == opId
+                                            val chipColor = parseColorSafe(hex)
+                                            FilterChip(
+                                                selected = active,
+                                                onClick = { vm.setTowerOperatorFilter(opId) },
+                                                label = {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        if (opId != 0) {
+                                                            Box(Modifier.size(8.dp).clip(CircleShape).background(chipColor))
+                                                        }
+                                                        Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    }
+                                                },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = LightMinimalBlue.copy(alpha = 0.14f),
+                                                    selectedLabelColor = LightMinimalTextPrimary,
+                                                    containerColor = LightMinimalCard,
+                                                    labelColor = LightMinimalTextSecondary
+                                                ),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("tower_filter_$opId")
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { vm.refreshTowersNow() },
+                                        enabled = !towersSyncing,
+                                        border = BorderStroke(0.7.dp, LightMinimalBlue),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("refresh_towers_now_btn")
+                                    ) {
+                                        if (towersSyncing) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = LightMinimalBlue, strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("جاري جلب أحدث الأبراج…", color = LightMinimalTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        } else {
+                                            Icon(Icons.Filled.Refresh, contentDescription = null, tint = LightMinimalBlue, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("تحديث الأبراج الآن", color = LightMinimalBlue, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (idx < overlays.lastIndex) {
+                            HorizontalDivider(
+                                thickness = 0.7.dp,
+                                color = LightMinimalDivider,
+                                modifier = Modifier.padding(start = 52.dp, end = 16.dp)
                             )
                         }
                     }
                 }
             }
         }
-
-        when (selectedTab) {
-            // ── TAB 1: خرائط الإنترنت ───────────────────────────────────────
-            0 -> {
-                // Compact Day / Night / Auto display mode row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("display_mode_card"),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val modes = listOf(
-                        Triple(DisplayMode.AUTO, "🌅 تلقائي", "شروق/غروب"),
-                        Triple(DisplayMode.DAY, "☀️ نهاري", "إضاءة كاملة"),
-                        Triple(DisplayMode.NIGHT, "🌙 ليلي", "مريح للعين")
-                    )
-                    modes.forEach { (m, title, sub) ->
-                        val selected = displayMode == m
-                        Surface(
-                            onClick = { vm.setDisplayMode(m) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) SayGreen.copy(alpha = 0.18f) else cardBg,
-                            border = BorderStroke(1.dp, if (selected) SayGreen else borderStrokeColor),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("display_mode_${m.id}")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    title,
-                                    color = if (selected) SayGreen else titleColor,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Black,
-                                    maxLines = 1
-                                )
-                                Text(sub, color = subColor, fontSize = 10.sp, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-
-                // 5 Clean Saudi Desert & City Themes
-                Text("ثيمات البر والمدن", color = subColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    MapStyleEngine.themes.forEach { t ->
-                        val selected = cfg.baseId == "theme" && cfg.themeId == t.id
-                        val badge = when (t.id) {
-                            "desert_reserves" -> "محميات"
-                            "topo_contour_3d" -> "3D كنتور"
-                            "rahal" -> "رحال"
-                            else -> null
-                        }
-                        ThemePreviewCard(
-                            theme = t,
-                            selected = selected,
-                            badge = badge,
-                            onClick = { MapStyleEngine.setTheme(t.id) }
-                        )
-                    }
-                }
-
-                // Online Maps (Keyless & Crisp — ZERO locked yellow key clutter!)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        "خرائط الأقمار والطرق والطبوغرافيا",
-                        color = subColor,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = { showAddCustom = true },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("add_custom_map_btn")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("خريطة مخصصة", color = SayAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MapStyleEngine.visibleBaseMaps().forEach { bm ->
-                        val selected = cfg.baseId == bm.id
-                        Surface(
-                            onClick = { MapStyleEngine.setBase(bm.id) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) SayAccent.copy(alpha = if (isNightUi) 0.22f else 0.12f) else cardBg,
-                            border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) SayAccent else borderStrokeColor),
-                            modifier = Modifier.testTag("base_map_item_${bm.id}")
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 54.dp)
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            bm.name,
-                                            color = titleColor,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            bm.hint,
-                                            color = subColor,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                    if (bm.isCustom) {
-                                        IconButton(onClick = { MapStyleEngine.removeCustomMap(bm.id) }) {
-                                            Icon(Icons.Filled.Delete, contentDescription = "حذف", tint = Color(0xFFF87171))
-                                        }
-                                    } else if (selected) {
-                                        Text("✓", color = SayAccent, fontSize = 18.sp, fontWeight = FontWeight.Black)
-                                    }
-                                }
-                                if (bm.id == "google_road" && selected) {
-                                    HorizontalDivider(
-                                        color = borderStrokeColor,
-                                        modifier = Modifier.padding(horizontal = 12.dp)
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .clickable { MapStyleEngine.setGoogleRoadDirect(!cfg.googleRoadDirect) }
-                                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                                            .testTag("google_road_direct_toggle"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                "مربعات قوقل المباشرة (دقة 100%)",
-                                                color = titleColor,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                "مخططات وأحياء وشوارع السعودية مباشرة • أوقفها للتبديل إلى Esri",
-                                                color = subColor,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                        Switch(
-                                            checked = cfg.googleRoadDirect,
-                                            onCheckedChange = { MapStyleEngine.setGoogleRoadDirect(it) },
-                                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SayAccent)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ── TAB 2: خرائط بدون إنترنت ────────────────────────────────────
-            1 -> {
-                // Locally Saved Offline Map Regions Card
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = cardBg,
-                    border = BorderStroke(1.dp, SayBlue.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "المناطق المحفوظة بدون إنترنت",
-                                    color = titleColor,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    if (offlineRegions.isEmpty()) "لا توجد مناطق منزّلة بعد — نزّل منطقتك للبر والمقناص"
-                                    else "${offlineRegions.size} منطقة محفوظة محلياً وجاهزة بدون شبكة",
-                                    color = subColor,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                        if (offlineRegions.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                offlineRegions.take(4).forEach { reg ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(SayBlue.copy(alpha = 0.10f))
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = reg.name.ifBlank { "منطقة محفوظة" },
-                                            color = titleColor,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        val mb = (reg.sizeBytes / (1024.0 * 1024.0))
-                                        Text(
-                                            text = String.format(java.util.Locale.US, "%.1f MB", mb),
-                                            color = SayBlue,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        Button(
-                            onClick = { onClose(); onOpenOffline() },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("layers_offline_btn"),
-                            colors = ButtonDefaults.buttonColors(containerColor = SayBlue),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("تنزيل وإدارة الخرائط بدون نت", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    }
-                }
-
-                // Saudi Desert Offline Landmarks Count
-                if (gazetteerCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = SayGreen.copy(alpha = if (isNightUi) 0.14f else 0.10f),
-                        border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            "📚 ${String.format(Locale.US, "%,d", gazetteerCount)} معلم بري سعودي محفوظ بدون نت" +
-                                (if (customPackCount > 0) " (منها ${String.format(Locale.US, "%,d", customPackCount)} مستوردة)" else "") +
-                                " — شعبان، فياض، عروق، نقا، جبال، دحول ومحميات",
-                            color = if (isNightUi) Color(0xFFD1FAE5) else Color(0xFF065F46),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-
-                // Desert Landmark Pack Importer (GPX / KML) & Category Show/Hide Filters
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = cardBg,
-                    border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth().testTag("desert_pack_settings_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "ملفات GPX / KML ومعالم البر المستوردة",
-                                    color = titleColor,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    "استورد آلاف مواقع البر (رحال / السياري) وتحكّم بإظهار وإخفاء كل فئة",
-                                    color = subColor,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                            if (customPackCount > 0) {
-                                IconButton(
-                                    onClick = {
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) {
-                                                OsmNamesRepo.clearCustomPack()
-                                                gazetteerCount = OsmNamesRepo.totalCount()
-                                                customPackCount = OsmNamesRepo.customPackCount()
-                                                desertCatCounts = OsmNamesRepo.categoryCounts()
-                                            }
-                                            lastImportResult = null
-                                            vm.refreshDesertNamesAfterImport()
-                                            vm.emitToast("تم مسح حزمة المعالم المستوردة وإبقاء المعالم الأساسية")
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("map_settings_clear_desert_pack_btn")
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Delete,
-                                        contentDescription = "مسح الحزمة المستوردة",
-                                        tint = Color(0xFFF87171)
-                                    )
-                                }
-                            }
-                        }
-
-                        Button(
-                            onClick = {
-                                desertPackLauncher.launch(
-                                    arrayOf(
-                                        "application/gpx+xml",
-                                        "application/vnd.google-earth.kml+xml",
-                                        "application/xml",
-                                        "text/xml",
-                                        "application/geo+json",
-                                        "application/json",
-                                        "text/csv",
-                                        "text/plain",
-                                        "*/*"
-                                    )
-                                )
-                            },
-                            enabled = !importingPack,
-                            colors = ButtonDefaults.buttonColors(containerColor = SayAccent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("map_settings_import_desert_pack_btn")
-                        ) {
-                            if (importingPack) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = Color.White,
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("جاري قراءة وتصنيف معالم البر…", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            } else {
-                                Icon(Icons.Filled.UploadFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "استيراد حزمة معالم البر (GPX/KML)",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        lastImportResult?.let { res ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = SayGreen.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, SayGreen.copy(alpha = 0.4f)),
-                                modifier = Modifier.fillMaxWidth().testTag("desert_pack_import_summary")
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        res.message,
-                                        color = if (isNightUi) Color(0xFFD1FAE5) else Color(0xFF065F46),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    val stats = listOf(
-                                        Triple("أودية", res.wadiCount, "#1565C0"),
-                                        Triple("جبال", res.jabalCount, "#3E2723"),
-                                        Triple("فياض", res.fayadCount, "#1B5E20"),
-                                        Triple("نفود", res.nafudCount, "#C62828"),
-                                        Triple("آبار", res.waterCount, "#1565C0")
-                                    ).filter { it.second > 0 }
-                                    if (stats.isNotEmpty()) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            stats.forEach { (label, count, hex) ->
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Box(Modifier.size(8.dp).background(parseColorSafe(hex), CircleShape))
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("$label: $count", color = titleColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Text(
-                            "إظهار / إخفاء فئات البر على الخريطة:",
-                            color = subColor,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        val filterItems = listOf(
-                            Triple("wadi", "أودية وسبخات", "#1565C0"),
-                            Triple("jabal", "جبال ودحول", "#3E2723"),
-                            Triple("fayad", "فياض وروضات", "#1B5E20"),
-                            Triple("nafud", "نفود وطعوس", "#C62828"),
-                            Triple("water", "آبار وموارد", "#1565C0"),
-                            Triple("hijra", "هجر وقرى", "#1E1E1E")
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            filterItems.forEach { (groupId, label, hex) ->
-                                val visible = groupId !in hiddenDesertCats
-                                val count = desertCatCounts[groupId] ?: 0
-                                val dotColor = parseColorSafe(hex)
-                                FilterChip(
-                                    selected = visible,
-                                    onClick = { vm.setDesertCategoryVisible(groupId, !visible) },
-                                    leadingIcon = {
-                                        Box(Modifier.size(10.dp).background(if (visible) dotColor else SayMuted, CircleShape))
-                                    },
-                                    label = {
-                                        val countSuffix = if (count > 0) " ($count)" else ""
-                                        Text("$label$countSuffix", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = dotColor.copy(alpha = 0.22f),
-                                        selectedLabelColor = titleColor,
-                                        containerColor = if (isNightUi) Color.White.copy(alpha = 0.05f) else Color.White,
-                                        labelColor = subColor
-                                    ),
-                                    border = BorderStroke(1.dp, if (visible) dotColor.copy(alpha = 0.8f) else borderStrokeColor),
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("desert_cat_filter_$groupId")
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Desert Color Legend
-                val legendItems = listOf(
-                    "نفود وطعوس وعروق" to "#C62828",
-                    "أودية وآبار وسبخات" to "#1565C0",
-                    "فياض وروضات ومحميات" to "#1B5E20",
-                    "جبال ودحول ولابات" to "#3E2723",
-                    "هجر وقرى" to "#1E1E1E",
-                    "ردميات ومدقات برية" to "#4A3B2C"
-                )
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = cardBg,
-                    border = BorderStroke(1.dp, borderStrokeColor)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("دليل ألوان معالم البر", color = subColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            legendItems.forEach { (name, hex) ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        Modifier
-                                            .size(11.dp)
-                                            .background(Color.White, CircleShape)
-                                            .padding(1.5.dp)
-                                            .background(parseColorSafe(hex), CircleShape)
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(name, color = titleColor, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ── TAB 3: أغطية تراكمية ────────────────────────────────────────
-            else -> {
-                val overlays = listOf(
-                    Triple("contours", "خطوط الكنتور والارتفاعات", "خطوط الارتفاعات التضاريسية للجبال والأودية"),
-                    Triple("relief", "تضاريس 3D وظل الجبال", "تظليل المرتفعات والكتل الجبلية بشكل ثلاثي الأبعاد"),
-                    Triple("rain", "رادار الأمطار المباشر", "تغطية السحب والأمطار الحية فوق الخريطة (RainViewer)"),
-                    Triple("tracks", "المسارات الترابية والمدقات", "خطوط ردميات البر والدروب الترابية المتقطعة"),
-                    Triple("hazards", "نقاط التحذير (مطبات / رادارات)", "تظهر للجميع وللقافلة مع تنبيه صوتي قبل 300–400 متر"),
-                    Triple("towers", "أبراج الاتصالات 3D (STC / موبايلي / زين)", "أبراج تغطية ثلاثية الأبعاد مع تصفية المشغّلين"),
-                    Triple("trail", "مسار الرحلة", "الخط البرتقالي لمسار سيارتك"),
-                    Triple("pins", "كشتاتي ومواقعي", "الدبابيس والمواقع المحفوظة على الخريطة"),
-                    Triple("names", "مسميات البر والأودية (بدون نت)", "الفياض، الرياض، العروق، الجبال، الدحول والشعبان"),
-                    Triple("borders", "الحدود الإدارية والمناطق", "إبراز حدود المناطق والمحافظات"),
-                    Triple("nolabels", "إخفاء الأسماء والشوارع", "عرض الستلايت الصافي بدون كتابات")
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = cardBg,
-                    border = BorderStroke(1.dp, borderStrokeColor),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        overlays.forEachIndexed { idx, (id, title, sub) ->
-                            val checked = cfg.has(id)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 56.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { MapStyleEngine.setOverlay(id, !checked) }
-                                    .padding(vertical = 8.dp, horizontal = 4.dp)
-                                    .testTag("overlay_toggle_$id"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(title, color = titleColor, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                                    Text(sub, color = subColor, fontSize = 11.5.sp)
-                                }
-                                Switch(
-                                    checked = checked,
-                                    onCheckedChange = { on -> MapStyleEngine.setOverlay(id, on) },
-                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SayAccent)
-                                )
-                            }
-                            if (id == "towers") {
-                                Surface(
-                                    color = if (isNightUi) Color.White.copy(alpha = 0.05f) else Color.White,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.38f)),
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        if (liveCell.active) {
-                                            Text(
-                                                "📶 برجك الآن: ${liveCell.operator} ${liveCell.genDisplay} • ${liveCell.qualityArabic} (${liveCell.dbm} dBm)",
-                                                color = SayGreen,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(Icons.Filled.CellTower, contentDescription = null, tint = Color(0xFFA855F7), modifier = Modifier.size(16.dp))
-                                            Text(
-                                                if (towersCount > 0) "أبراج محفوظة: $towersCount • $towersSyncText" else towersSyncText,
-                                                color = subColor,
-                                                fontSize = 11.5.sp
-                                            )
-                                        }
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            listOf(
-                                                Triple(0, "الكل", "#64748B"),
-                                                Triple(1, "STC", "#A855F7"),
-                                                Triple(3, "موبايلي", "#0EA5E9"),
-                                                Triple(4, "زين", "#10B981"),
-                                                Triple(-1, "أخرى", "#F97316")
-                                            ).forEach { (opId, label, hex) ->
-                                                val active = towerOpFilter == opId
-                                                val chipColor = parseColorSafe(hex)
-                                                FilterChip(
-                                                    selected = active,
-                                                    onClick = { vm.setTowerOperatorFilter(opId) },
-                                                    label = {
-                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                            if (opId != 0) {
-                                                                Box(Modifier.size(8.dp).clip(CircleShape).background(chipColor))
-                                                            }
-                                                            Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                                        }
-                                                    },
-                                                    colors = FilterChipDefaults.filterChipColors(
-                                                        selectedContainerColor = chipColor.copy(alpha = 0.24f),
-                                                        selectedLabelColor = titleColor
-                                                    ),
-                                                    modifier = Modifier.heightIn(min = 48.dp).testTag("tower_filter_$opId")
-                                                )
-                                            }
-                                        }
-                                        OutlinedButton(
-                                            onClick = { vm.refreshTowersNow() },
-                                            enabled = !towersSyncing,
-                                            border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.7f)),
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("refresh_towers_now_btn")
-                                        ) {
-                                            if (towersSyncing) {
-                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = SayAccent, strokeWidth = 2.dp)
-                                                Spacer(Modifier.width(8.dp))
-                                                Text("جاري جلب أحدث الأبراج…", color = titleColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                            } else {
-                                                Icon(Icons.Filled.Refresh, contentDescription = null, tint = SayAccent, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("تحديث الأبراج الآن", color = titleColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (idx < overlays.lastIndex) {
-                                HorizontalDivider(color = borderStrokeColor)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
     }
 
     if (showAddCustom) {
@@ -967,68 +1049,80 @@ fun LayersSheetContent(
 }
 
 @Composable
-private fun ThemePreviewCard(theme: SayTheme, selected: Boolean, badge: String? = null, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = SayTileBg,
-        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) SayAccent else Color.White.copy(alpha = 0.12f)),
-        modifier = Modifier.width(108.dp).testTag("theme_card_${theme.id}")
+private fun LayersSectionCaption(text: String) {
+    Text(
+        text = text,
+        color = LightMinimalTextSecondary,
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
+private fun LayersMapListRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    testTagName: String,
+    swatchHex: String? = null,
+    trailingAction: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick)
+            .background(if (selected) LightMinimalBlue.copy(alpha = 0.06f) else Color.Transparent)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag(testTagName),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(parseColorSafe(theme.p.land))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth(0.55f)
-                        .height(18.dp)
-                        .background(parseColorSafe(theme.p.sand))
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .background(parseColorSafe(theme.p.roadMajor))
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(16.dp)
-                        .background(parseColorSafe(theme.p.water), RoundedCornerShape(bottomStart = 8.dp))
-                )
-                if (badge != null) {
-                    Surface(
-                        color = SayAccent,
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(3.dp)
-                    ) {
-                        Text(
-                            badge,
-                            color = Color.White,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Black,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(
+                    if (swatchHex != null) parseColorSafe(swatchHex).copy(alpha = 0.35f)
+                    else LightMinimalBg
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) LightMinimalBlue else LightMinimalIcon,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                theme.name,
-                color = if (selected) SayAccent else Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
+                text = title,
+                color = if (selected) LightMinimalBlue else LightMinimalTextPrimary,
+                fontSize = 14.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                color = LightMinimalTextSecondary,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (trailingAction != null) {
+            trailingAction()
+        } else if (selected) {
+            Icon(
+                imageVector = Icons.Filled.Check,
+                contentDescription = "الخريطة المفعّلة",
+                tint = LightMinimalBlue,
+                modifier = Modifier.size(22.dp)
             )
         }
     }

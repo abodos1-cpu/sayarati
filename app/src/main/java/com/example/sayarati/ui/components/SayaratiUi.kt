@@ -723,8 +723,8 @@ fun UnifiedCoreControlRail(
     modifier: Modifier = Modifier
 ) {
     val hc = rememberHudColors()
-    val btnSize = if (compact) 48.dp else 50.dp
-    val iconSize = if (compact) 21.dp else 23.dp
+    val btnSize = if (compact) 48.dp else 48.dp
+    val iconSize = if (compact) 21.dp else 22.dp
     val amberAccent = Color(0xFFF59E0B)
 
     var zoomInFocused by remember { mutableStateOf(false) }
@@ -734,24 +734,26 @@ fun UnifiedCoreControlRail(
     var carFocused by remember { mutableStateOf(false) }
     var hazardFocused by remember { mutableStateOf(false) }
 
-    val railBg = if (hc.isDark) hc.surface else Color(0xE0FFFFFF)
-    val railBorder = if (hc.isDark) hc.border else Color(0xCCFFFFFF)
-    val hazardIdleBg = if (hc.isDark) amberAccent.copy(alpha = 0.20f) else Color(0xE8FEF3C7)
+    val railBg = if (hc.isDark) Color(0xF21E2530) else LightMinimalFloat
+    val railBorder = if (hc.isDark) Color(0xFF334155) else LightMinimalDivider
+    val dividerColor = if (hc.isDark) Color(0xFF334155) else LightMinimalDivider
+    val idleIconTint = if (hc.isDark) Color(0xFFF8FAFC) else LightMinimalIcon
+    val hazardIdleBg = if (hc.isDark) amberAccent.copy(alpha = 0.20f) else LightMinimalHazardBg
 
     Surface(
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(18.dp),
         color = railBg,
-        border = BorderStroke(1.2.dp, railBorder),
-        shadowElevation = if (hc.isDark) 5.dp else 6.dp,
+        border = BorderStroke(0.7.dp, railBorder),
+        shadowElevation = 4.dp,
         modifier = modifier.testTag("unified_core_control_rail")
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             // 1. Zoom In (+)
             Surface(
                 onClick = { if (!editMode) onZoomIn() },
-                shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-                color = if (zoomInFocused) SayAccent.copy(alpha = 0.22f) else Color.Transparent,
-                border = if (zoomInFocused) BorderStroke(2.dp, SayAccent) else null,
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                color = if (zoomInFocused) LightMinimalBlue.copy(alpha = 0.16f) else Color.Transparent,
+                border = if (zoomInFocused) BorderStroke(1.5.dp, LightMinimalBlue) else null,
                 modifier = Modifier
                     .size(btnSize)
                     .onFocusChanged { zoomInFocused = it.isFocused }
@@ -761,19 +763,19 @@ fun UnifiedCoreControlRail(
                     Icon(
                         Icons.Filled.Add,
                         contentDescription = "تكبير الخريطة",
-                        tint = if (zoomInFocused) SayAccent else hc.iconTint,
+                        tint = if (zoomInFocused) LightMinimalBlue else idleIconTint,
                         modifier = Modifier.size(iconSize)
                     )
                 }
             }
-            HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
+            HorizontalDivider(thickness = 0.7.dp, color = dividerColor, modifier = Modifier.width(30.dp))
 
             // 2. Zoom Out (−)
             Surface(
                 onClick = { if (!editMode) onZoomOut() },
                 shape = RoundedCornerShape(0.dp),
-                color = if (zoomOutFocused) SayAccent.copy(alpha = 0.22f) else Color.Transparent,
-                border = if (zoomOutFocused) BorderStroke(2.dp, SayAccent) else null,
+                color = if (zoomOutFocused) LightMinimalBlue.copy(alpha = 0.16f) else Color.Transparent,
+                border = if (zoomOutFocused) BorderStroke(1.5.dp, LightMinimalBlue) else null,
                 modifier = Modifier
                     .size(btnSize)
                     .onFocusChanged { zoomOutFocused = it.isFocused }
@@ -783,23 +785,23 @@ fun UnifiedCoreControlRail(
                     Icon(
                         Icons.Filled.Remove,
                         contentDescription = "تصغير الخريطة",
-                        tint = if (zoomOutFocused) SayAccent else hc.iconTint,
+                        tint = if (zoomOutFocused) LightMinimalBlue else idleIconTint,
                         modifier = Modifier.size(iconSize)
                     )
                 }
             }
-            HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
+            HorizontalDivider(thickness = 0.7.dp, color = dividerColor, modifier = Modifier.width(30.dp))
 
             // 3. 2D / 3D Mode Toggle
             Surface(
                 onClick = { if (!editMode) onToggle3d() },
                 shape = RoundedCornerShape(10.dp),
                 color = when {
-                    is3d -> SayBlue
-                    tiltFocused -> SayAccent.copy(alpha = 0.22f)
+                    is3d -> LightMinimalBlue
+                    tiltFocused -> LightMinimalBlue.copy(alpha = 0.16f)
                     else -> Color.Transparent
                 },
-                border = if (tiltFocused) BorderStroke(2.dp, SayAccent) else null,
+                border = if (tiltFocused) BorderStroke(1.5.dp, LightMinimalBlue) else null,
                 modifier = Modifier
                     .size(btnSize)
                     .onFocusChanged { tiltFocused = it.isFocused }
@@ -812,30 +814,30 @@ fun UnifiedCoreControlRail(
                     Icon(
                         Icons.Filled.ViewInAr,
                         contentDescription = if (is3d) "العودة لوضع 2D" else "تفعيل وضع 3D",
-                        tint = if (is3d) Color.White else hc.iconTint,
+                        tint = if (is3d) Color.White else idleIconTint,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = if (is3d) "3D" else "2D",
-                        color = if (is3d) Color.White else hc.textPrimary,
+                        color = if (is3d) Color.White else idleIconTint,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black,
                         maxLines = 1
                     )
                 }
             }
-            HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
+            HorizontalDivider(thickness = 0.7.dp, color = dividerColor, modifier = Modifier.width(30.dp))
 
             // 4. Locate Me (تحديد موقعي)
             Surface(
                 onClick = { if (!editMode) onLocateMe() },
                 shape = RoundedCornerShape(10.dp),
                 color = when {
-                    followActive -> SayBlue
-                    locateFocused -> SayAccent.copy(alpha = 0.22f)
+                    followActive -> LightMinimalBlue
+                    locateFocused -> LightMinimalBlue.copy(alpha = 0.16f)
                     else -> Color.Transparent
                 },
-                border = if (locateFocused) BorderStroke(2.dp, SayAccent) else null,
+                border = if (locateFocused) BorderStroke(1.5.dp, LightMinimalBlue) else null,
                 modifier = Modifier
                     .size(btnSize)
                     .onFocusChanged { locateFocused = it.isFocused }
@@ -845,23 +847,23 @@ fun UnifiedCoreControlRail(
                     Icon(
                         followIcon,
                         contentDescription = followLabel,
-                        tint = if (followActive) Color.White else hc.iconTint,
+                        tint = if (followActive) Color.White else idleIconTint,
                         modifier = Modifier.size(iconSize)
                     )
                 }
             }
-            HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
+            HorizontalDivider(thickness = 0.7.dp, color = dividerColor, modifier = Modifier.width(30.dp))
 
             // 5. Find My Car (تحديد سيارتي)
             Surface(
                 onClick = { if (!editMode) onFindCar() },
                 shape = RoundedCornerShape(10.dp),
                 color = when {
-                    findCarActive -> SayBlue
-                    carFocused -> SayAccent.copy(alpha = 0.22f)
+                    findCarActive -> LightMinimalBlue
+                    carFocused -> LightMinimalBlue.copy(alpha = 0.16f)
                     else -> Color.Transparent
                 },
-                border = if (carFocused) BorderStroke(2.dp, SayAccent) else null,
+                border = if (carFocused) BorderStroke(1.5.dp, LightMinimalBlue) else null,
                 modifier = Modifier
                     .size(btnSize)
                     .onFocusChanged { carFocused = it.isFocused }
@@ -871,19 +873,19 @@ fun UnifiedCoreControlRail(
                     Icon(
                         Icons.Filled.DirectionsCar,
                         contentDescription = "تحديد سيارتي",
-                        tint = if (findCarActive) Color.White else hc.iconTint,
+                        tint = if (findCarActive) Color.White else idleIconTint,
                         modifier = Modifier.size(iconSize)
                     )
                 }
             }
-            HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
+            HorizontalDivider(thickness = 0.7.dp, color = dividerColor, modifier = Modifier.width(30.dp))
 
-            // 6. Quick Hazard Report (التحذير) — soft light amber tint for instant visibility while driving
+            // 6. Quick Hazard Report (التحذير) — light amber tint #FFF3E0 for instant visibility
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(btnSize)
-                    .clip(RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp))
+                    .clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
                     .background(
                         when {
                             hazardExpanded -> amberAccent
@@ -911,8 +913,8 @@ fun UnifiedCoreControlRail(
 }
 
 /**
- * Single detached floating button matching UnifiedCoreControlRail's soft translucent white glass aesthetic
- * (and light amber tint for the hazard triangle button). Always >= 48.dp touch target and non-deletable.
+ * Single detached floating button matching Light Minimal rounded-square 46dp/48dp styling
+ * (and light amber #FFF3E0 tint for the hazard triangle button). Always non-deletable.
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -930,62 +932,68 @@ fun DetachedCoreControlPill(
     modifier: Modifier = Modifier
 ) {
     val hc = rememberHudColors()
-    val btnSize = if (compact) 48.dp else 50.dp
-    val iconSize = if (compact) 21.dp else 23.dp
+    val iconSize = if (compact) 21.dp else 22.dp
     val amberAccent = Color(0xFFF59E0B)
 
     val bgColor = when {
         isHazard && active -> amberAccent
-        isHazard -> if (hc.isDark) Color(0xD93B2A0C) else Color(0xF0FEF3C7)
-        active -> SayBlue
-        hc.isDark -> hc.surface
-        else -> Color(0xE0FFFFFF)
+        isHazard -> if (hc.isDark) Color(0xD93B2A0C) else LightMinimalHazardBg
+        active -> LightMinimalBlue
+        hc.isDark -> Color(0xF21E2530)
+        else -> LightMinimalFloat
     }
     val borderColor = when {
-        isHazard -> amberAccent.copy(alpha = if (hc.isDark) 0.72f else 0.65f)
-        active -> Color.White.copy(alpha = 0.55f)
-        hc.isDark -> hc.border
-        else -> Color(0xCCFFFFFF)
+        isHazard -> amberAccent.copy(alpha = if (hc.isDark) 0.72f else 0.55f)
+        active -> LightMinimalBlue
+        hc.isDark -> Color(0xFF334155)
+        else -> LightMinimalDivider
     }
     val tintColor = when {
         isHazard && active -> Color(0xFF1F1300)
         isHazard -> Color(0xFFD97706)
         active -> Color.White
-        else -> hc.iconTint
+        hc.isDark -> Color(0xFFF8FAFC)
+        else -> LightMinimalIcon
     }
 
-    Surface(
-        shape = CircleShape,
-        color = bgColor,
-        border = BorderStroke(1.2.dp, borderColor),
-        shadowElevation = if (hc.isDark) 5.dp else 6.dp,
+    Box(
         modifier = modifier
-            .size(btnSize)
-            .clip(CircleShape)
-            .combinedClickable(
-                enabled = !editMode,
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-            .testTag(testTag)
+            .size(48.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
     ) {
-        if (label != null) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(icon, contentDescription = contentDescription, tint = tintColor, modifier = Modifier.size(16.dp))
-                Text(
-                    text = label,
-                    color = if (active) Color.White else hc.textPrimary,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 1
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = bgColor,
+            border = BorderStroke(0.7.dp, borderColor),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .size(46.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .combinedClickable(
+                    enabled = !editMode,
+                    onClick = onClick,
+                    onLongClick = onLongClick
                 )
-            }
-        } else {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = contentDescription, tint = tintColor, modifier = Modifier.size(iconSize))
+        ) {
+            if (label != null) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(icon, contentDescription = contentDescription, tint = tintColor, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = label,
+                        color = tintColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
+            } else {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = contentDescription, tint = tintColor, modifier = Modifier.size(iconSize))
+                }
             }
         }
     }

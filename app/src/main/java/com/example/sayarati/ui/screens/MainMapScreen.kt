@@ -89,7 +89,18 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.DirectionsCar
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Route
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.AnimatedVisibility
@@ -223,6 +234,12 @@ import com.example.sayarati.ui.components.CarFreshnessChip
 import com.example.sayarati.ui.components.DetachedCoreControlPill
 import com.example.sayarati.ui.components.DraggableModernHudButton
 import com.example.sayarati.ui.components.HudCustomizeBottomTray
+import com.example.sayarati.ui.components.LightMinimalBlue
+import com.example.sayarati.ui.components.LightMinimalCard
+import com.example.sayarati.ui.components.LightMinimalDivider
+import com.example.sayarati.ui.components.LightMinimalEditTopBar
+import com.example.sayarati.ui.components.LightMinimalFloat
+import com.example.sayarati.ui.components.LightMinimalTopSearchBar
 import com.example.sayarati.ui.components.MapScaleBar
 import com.example.sayarati.ui.components.SpeedElevationCapsule
 import com.example.sayarati.ui.components.UnifiedCoreControlRail
@@ -1083,172 +1100,103 @@ fun MainMapScreen(
             val normBearing = ((camera.bearing % 360.0) + 360.0) % 360.0
             val mapRotatedOffNorth = normBearing > 5.0 && normBearing < 355.0
 
-            // 3A-2. Freely Movable & Resizable Top Header: City/Desert Switcher + Live GPS/Car Link Pill + Layout Studio
-            if ((hudEditMode && !suppressClassicHud) || (!searchFocus && !showTopContextBanner && !suppressClassicHud && !hudIdleHidden)) {
-                val badgePos = if (!isPhone) carStatus.pos else userPos
-                val topHeaderHc = rememberHudColors()
-                val headerPos = anchorFor("top_header")
-                val headerY = if (layoutPreviewActive && !hudEditMode) (headerPos.yFrac + 0.11f).coerceAtMost(0.32f) else headerPos.yFrac
-                DraggableHudSlot(
-                    slotKey = "top_header",
-                    xFrac = headerPos.xFrac,
-                    yFrac = headerY,
-                    scale = headerPos.scale,
-                    containerWidthPx = containerW,
-                    containerHeightPx = containerH,
-                    editMode = hudEditMode,
-                    selected = selectedHudKey == "top_header",
-                    onSelect = { selectSlot("top_header") },
-                    onDirectCustomize = { directCustomizeSlot("top_header") },
-                    onPositionCommitted = { x, y -> AppPrefs.moveHudWidget(isPhone, "top_header", x, y) },
-                    onScaleCommitted = { s -> AppPrefs.scaleHudWidget(isPhone, "top_header", s) }
+            // 3A-2. Light Minimal Top Search Bar (preserving orange «البر» & Mic buttons) + Speed/Elevation & Freshness Pill Row
+            if (!hudEditMode && !searchFocus && !showTopContextBanner && !suppressClassicHud && !hudIdleHidden) {
+                val elevationSlotVisible = modernHudSlots.firstOrNull { it.id == HudLayoutManager.BTN_ELEVATION }?.visible ?: true
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .statusBarsPadding()
+                        .padding(
+                            top = if (layoutPreviewActive) 62.dp else 8.dp,
+                            start = 12.dp,
+                            end = 12.dp
+                        )
+                        .zIndex(19f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .statusBarsPadding()
-                            .padding(top = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    LightMinimalTopSearchBar(
+                        isDesertMode = isDesertEnv,
+                        isDark = isNightUi,
+                        onToggleDesert = {
+                            hudWakeNonce++
+                            val next = if (isDesertEnv) DrivingEnvMode.CITY else DrivingEnvMode.DESERT
+                            vm.setDrivingEnvMode(next)
+                        },
+                        onSearchClick = {
+                            hudWakeNonce++
+                            sheet = ActiveSheet.SEARCH
+                        },
+                        onVoiceSearchClick = {
+                            hudWakeNonce++
+                            mapVoiceSearch.start()
+                        }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CityDesertModePill(
-                                mode = drivingEnvMode,
-                                onSelect = { env ->
-                                    hudWakeNonce++
-                                    if (!hudEditMode) vm.setDrivingEnvMode(env)
-                                }
-                            )
-                            LiveLinkStatusPill(
-                                label = sharedLinkLabel,
-                                dotColor = sharedLinkDotColor,
-                                onClick = {
-                                    hudWakeNonce++
-                                    if (!hudEditMode) {
-                                        if (isPhone) vm.findCar() else vm.locateMe()
-                                    }
-                                }
-                            )
-                            if (!layoutPreviewActive) {
-                                Surface(
-                                    onClick = {
-                                        hudWakeNonce++
-                                        if (!hudEditMode) sheet = ActiveSheet.LAYOUT_STUDIO
-                                    },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = topHeaderHc.surface,
-                                    border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.72f)),
-                                    shadowElevation = 5.dp,
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("header_layout_studio_btn")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Style,
-                                            contentDescription = "معاينة ومقارنة الواجهات",
-                                            tint = SayAccent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        if (!isCompact) {
-                                            Text(
-                                                text = "الواجهات",
-                                                color = topHeaderHc.textPrimary,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Black,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
+                        SpeedElevationCapsule(
+                            speedKmh = speed.speed,
+                            altitudeMeters = speed.altitudeMeters,
+                            speedLimit = speed.limit,
+                            overSpeed = speed.over,
+                            showElevation = elevationSlotVisible,
+                            useMetricUnits = useMetricUnits,
+                            isDark = isNightUi,
+                            onClick = {
+                                hudWakeNonce++
+                                showSpeedDialog = true
                             }
+                        )
+
+                        if (isPhone && phoneState.car != null) {
+                            val (freshText, isStale) = formatCarFreshnessArabic(phoneState.up, freshnessNowMs)
+                            CarFreshnessChip(
+                                freshnessText = freshText,
+                                isStaleOver2Min = isStale,
+                                isDark = isNightUi,
+                                onRefreshNow = {
+                                    hudWakeNonce++
+                                    vm.refreshCarLocationNow(silent = false)
+                                }
+                            )
                         }
-                        // Compact location source & Stolen Mode status chip (Phone: شاشة السيارة / قطعة OBD-II / شبكة سيارتي; Car: Stolen Mode lock notice)
-                        val showSourceOrStolenChip = !navFocus && !hudEditMode && (
-                            (isPhone && (phoneState.car != null || phoneState.stolenMode)) ||
-                                (!isPhone && carStatus.stolenMode)
-                            )
-                        AnimatedVisibility(
-                            visible = showSourceOrStolenChip,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
+                    }
+
+                    // Stolen Mode active warning banner (critical security alert only)
+                    if ((isPhone && phoneState.stolenMode) || (!isPhone && carStatus.stolenMode)) {
+                        Surface(
+                            onClick = {
+                                hudWakeNonce++
+                                sheet = ActiveSheet.MESH
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = SayRed.copy(alpha = 0.92f),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("phone_location_source_badge")
                         ) {
-                            val badgeColor = when {
-                                (isPhone && phoneState.stolenMode) || (!isPhone && carStatus.stolenMode) -> SayRed
-                                phoneState.source == "obd" -> Color(0xFF06B6D4)
-                                phoneState.source == "mesh" -> Color(0xFF8B5CF6)
-                                phoneState.source == "both" || phoneState.source == "bt" -> SayBlue
-                                else -> SayGreen
-                            }
-                            val badgeText = if (isPhone) {
-                                val srcText = if (phoneState.car != null) "المصدر: ${phoneState.sourceBadgeArabic}" else "جاري البحث"
-                                val bat = if (phoneState.source == "obd") {
-                                    phoneState.obdBatteryPct?.let { " • 🔋 $it%" }
-                                        ?: phoneState.obdPowerVolts?.let { " • ⚡ %.1fV".format(it) }
-                                        ?: ""
-                                } else ""
-                                val stolenPrefix = if (phoneState.stolenMode) "🚨 وضع السرقة نشط • " else ""
-                                "$stolenPrefix$srcText$bat"
-                            } else {
-                                "🚨 وضع السرقة نشط — بث كل ثانية + Long Range + قفل PIN"
-                            }
-                            Surface(
-                                onClick = {
-                                    hudWakeNonce++
-                                    if (!hudEditMode) sheet = ActiveSheet.MESH
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                color = badgeColor.copy(alpha = 0.22f),
-                                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.85f)),
-                                shadowElevation = 4.dp,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("phone_location_source_badge")
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .background(badgeColor, CircleShape)
-                                    )
-                                    Text(
-                                        text = badgeText,
-                                        color = topHeaderHc.textPrimary,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Black,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Text(
+                                    text = if (isPhone) "وضع السرقة نشط • ${phoneState.sourceBadgeArabic}" else "وضع السرقة نشط — بث كل ثانية وقفل PIN",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                        }
-                        AnimatedVisibility(
-                            visible = isDesertEnv && !navFocus && !hudEditMode,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
-                        ) {
-                            DesertTelemetryStrip(
-                                lat = badgePos?.lat ?: camera.lat,
-                                lng = badgePos?.lng ?: camera.lng,
-                                solarHint = solarHint,
-                                backModeActive = backMode,
-                                onCopyCoords = { copyText(it, "تم نسخ الإحداثية ✅") },
-                                onOpenDesertGuide = { openDesertGuideAtCurrent() },
-                                onNearestTower = { vm.findNearestTower() },
-                                onToggleBackMode = { vm.toggleBackMode() },
-                                onOpenOfflineMaps = { sheet = ActiveSheet.OFFLINE },
-                                modifier = Modifier.widthIn(max = barWidth)
-                            )
                         }
                     }
                 }
@@ -1375,35 +1323,10 @@ fun MainMapScreen(
 
         }
 
-        // 3G. Calm Modern Navigation HUD Layer (Draggable rounded-square buttons + Top-Right Speed/Elevation Capsule + Bottom-Center Scale Bar & Car Freshness Badge)
+        // 3G. Light Minimal Floating Rounded-Square Buttons + Bottom-Center Map Scale Bar
         val modernSearchFocus = searchMap.active && !hudEditMode
         val modernShowButtons = !carCockpitMode && !proLayoutActive && (hudEditMode || (!modernSearchFocus && !hudIdleHidden))
         if (modernShowButtons) {
-            val elevationSlotVisible = modernHudSlots.firstOrNull { it.id == HudLayoutManager.BTN_ELEVATION }?.visible ?: true
-            val effectiveTopCapsuleSpeed = if (hudEditMode && speed.speed < 1) 80 else speed.speed
-
-            // Top-Right clean capsule: Speed km/h | ↑ Elevation m
-            if (!showTopContextBanner || hudEditMode) {
-                SpeedElevationCapsule(
-                    speedKmh = effectiveTopCapsuleSpeed,
-                    altitudeMeters = speed.altitudeMeters,
-                    speedLimit = speed.limit,
-                    overSpeed = speed.over,
-                    showElevation = elevationSlotVisible,
-                    useMetricUnits = useMetricUnits,
-                    isDark = isNightUi,
-                    onClick = {
-                        hudWakeNonce++
-                        if (!hudEditMode) showSpeedDialog = true
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(top = 60.dp, end = 10.dp)
-                        .zIndex(18f)
-                )
-            }
-
             // Draggable Floating Rounded-Square Buttons (Physical LTR coordinate space so drag matches finger 1:1 on Arabic RTL)
             CompositionLocalProvider(
                 androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
@@ -1418,28 +1341,32 @@ fun MainMapScreen(
                         .forEach { slot ->
                             val (icon, desc, isActive, activeColor, rotation, badge, action) = when (slot.id) {
                                 HudLayoutManager.BTN_LAYERS -> HudSlotRender(
-                                    icon = Icons.Filled.Layers,
+                                    icon = Icons.Outlined.Layers,
                                     desc = "الطبقات",
+                                    activeColor = LightMinimalBlue,
                                     action = {
                                         layersInitialTab = 0
                                         sheet = ActiveSheet.LAYERS
                                     }
                                 )
                                 HudLayoutManager.BTN_COMPASS -> HudSlotRender(
-                                    icon = Icons.Filled.Explore,
+                                    icon = Icons.Outlined.Explore,
                                     desc = "البوصلة وتوجيه الشمال",
+                                    activeColor = LightMinimalBlue,
                                     rotation = -camera.bearing.toFloat(),
                                     action = { vm.mapController.resetNorth() }
                                 )
                                 HudLayoutManager.BTN_SEARCH -> HudSlotRender(
-                                    icon = Icons.Filled.Search,
+                                    icon = Icons.Outlined.Search,
                                     desc = "بحث عن وجهة",
+                                    activeColor = LightMinimalBlue,
                                     action = { sheet = ActiveSheet.SEARCH }
                                 )
                                 HudLayoutManager.BTN_ROUTE -> HudSlotRender(
-                                    icon = Icons.Filled.Route,
+                                    icon = Icons.Outlined.Route,
                                     desc = "مسار وتوجيه",
                                     active = nav.active || nav.previewMode,
+                                    activeColor = LightMinimalBlue,
                                     action = { sheet = ActiveSheet.TRIP_PLANNER }
                                 )
                                 HudLayoutManager.BTN_RECORD_TRAIL -> HudSlotRender(
@@ -1451,43 +1378,49 @@ fun MainMapScreen(
                                     action = { vm.toggleTrailRecording() }
                                 )
                                 HudLayoutManager.BTN_SAVED_GPX -> HudSlotRender(
-                                    icon = Icons.Filled.Bookmark,
+                                    icon = Icons.Outlined.BookmarkBorder,
                                     desc = "المحفوظات وملفات GPX",
+                                    activeColor = LightMinimalBlue,
                                     action = {
                                         layersInitialTab = 1
                                         sheet = ActiveSheet.LAYERS
                                     }
                                 )
                                 HudLayoutManager.BTN_SETTINGS -> HudSlotRender(
-                                    icon = Icons.Filled.Settings,
+                                    icon = Icons.Outlined.Settings,
                                     desc = "الإعدادات",
+                                    activeColor = LightMinimalBlue,
                                     action = { onOpenSettings() }
                                 )
                                 HudLayoutManager.BTN_AI_ADVISOR -> HudSlotRender(
-                                    icon = Icons.Filled.AutoAwesome,
+                                    icon = Icons.Outlined.AutoAwesome,
                                     desc = "المستشار الذكي",
                                     active = advisorState.loading || advisorVoiceCtrl.isListening(),
+                                    activeColor = LightMinimalBlue,
                                     action = {
                                         advisorInitialTab = 0
                                         sheet = ActiveSheet.AI_ADVISOR
                                     }
                                 )
                                 HudLayoutManager.BTN_DASHCAM -> HudSlotRender(
-                                    icon = Icons.Filled.Videocam,
+                                    icon = Icons.Outlined.Videocam,
                                     desc = "الداش كام",
+                                    activeColor = LightMinimalBlue,
                                     action = { sheet = ActiveSheet.DASHCAM }
                                 )
                                 HudLayoutManager.BTN_CONVOY -> HudSlotRender(
-                                    icon = Icons.Filled.Groups,
+                                    icon = Icons.Outlined.Groups,
                                     desc = "القافلة",
                                     active = convoyState.active,
+                                    activeColor = LightMinimalBlue,
                                     badge = if (convoyState.active && convoyState.members.isNotEmpty()) convoyState.members.size.toString() else null,
                                     action = { sheet = ActiveSheet.CONVOY }
                                 )
                                 HudLayoutManager.BTN_FIND_CAR -> HudSlotRender(
-                                    icon = Icons.Filled.DirectionsCar,
+                                    icon = Icons.Outlined.DirectionsCar,
                                     desc = "العودة للسيارة",
                                     active = followCarActive,
+                                    activeColor = LightMinimalBlue,
                                     action = { if (isPhone) vm.findCar() else vm.locateMe() }
                                 )
                                 else -> return@forEach
@@ -1519,36 +1452,19 @@ fun MainMapScreen(
                 }
             }
 
-            // Bottom-Center: Car Freshness Indicator (Phone Mode) + Dynamic Map Scale Bar
+            // Bottom-Center: Crisp Dark Map Scale Bar (never overlaps Desert Strip or destination cards!)
             if (!hudEditMode && !hasContextualCard && !hasAdvisorOverlay) {
-                Column(
+                MapScaleBar(
+                    zoom = camera.zoom,
+                    latitude = camera.lat,
+                    isDark = isNightUi,
+                    useMetricUnits = useMetricUnits,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = if (drivingEnvMode == DrivingEnvMode.DESERT) 146.dp else 96.dp)
-                        .zIndex(18f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (isPhone && phoneState.car != null) {
-                        val (freshText, isStale) = formatCarFreshnessArabic(phoneState.up, freshnessNowMs)
-                        CarFreshnessChip(
-                            freshnessText = freshText,
-                            isStaleOver2Min = isStale,
-                            isDark = isNightUi,
-                            onRefreshNow = {
-                                hudWakeNonce++
-                                vm.refreshCarLocationNow(silent = false)
-                            }
-                        )
-                    }
-                    MapScaleBar(
-                        zoom = camera.zoom,
-                        latitude = camera.lat,
-                        isDark = isNightUi,
-                        useMetricUnits = useMetricUnits
-                    )
-                }
+                        .padding(bottom = if (drivingEnvMode == DrivingEnvMode.DESERT) 152.dp else 94.dp)
+                        .zIndex(18f)
+                )
             }
         }
 
@@ -2040,9 +1956,9 @@ fun MainMapScreen(
                     val savedCampSpot by AppPrefs.savedCampSpot.collectAsState()
                     val hasCamp = (convoyState.campSpot ?: savedCampSpot) != null
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color(0xCC0A1322),
-                        border = BorderStroke(1.dp, SayAccent.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isNightUi) Color(0xF21E2530) else LightMinimalFloat,
+                        border = BorderStroke(0.7.dp, if (isNightUi) Color(0xFF334155) else LightMinimalDivider),
                         shadowElevation = 4.dp,
                         modifier = Modifier.testTag("desert_mode_command_strip")
                     ) {
@@ -2604,38 +2520,28 @@ fun MainMapScreen(
             }
         }
 
-        // 5. HUD Edit Mode controls: Top Mini-Pill + Clean Bottom Customize Tray
+        // 5. HUD Edit Mode controls: Light Minimal Top Floating Pill («تم / قفل» | «+ إضافة أيقونة» | «الافتراضي») + Bottom Customize Tray
         if (hudEditMode) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 6.dp)
+                    .padding(top = 8.dp, start = 12.dp, end = 12.dp)
                     .zIndex(30f)
             ) {
-                HudEditBanner(
-                    hasSelection = selectedHudKey != null,
-                    selectedScale = currentSelectedScale(),
-                    coreRailDetached = hudLayout.coreRailDetached,
-                    onToggleCoreDetach = {
-                        val detached = AppPrefs.toggleCoreRailDetached(isPhone)
-                        selectedHudKey = if (detached) "core_zoom_in" else "core_controls"
-                        vm.emitToast(
-                            if (detached) "تم فك ارتباط أزرار الشريط الأساسي — اسحب كل زر بحرية"
-                            else "تم دمج أزرار الشريط الأساسي ككتلة واحدة ✅"
-                        )
+                LightMinimalEditTopBar(
+                    isDark = isNightUi,
+                    onDoneAndLock = {
+                        hudEditMode = false
+                        selectedHudKey = null
+                        vm.emitToast("تم حفظ وقفل ترتيب الواجهة ✅")
                     },
-                    onScaleChange = { applySelectedScale(it) },
-                    onAddShortcut = { sheet = ActiveSheet.SHORTCUT_PICKER },
-                    onReset = {
+                    onAddIcon = { sheet = ActiveSheet.SHORTCUT_PICKER },
+                    onResetDefault = {
                         selectedHudKey = null
                         AppPrefs.resetHudLayout(isPhone)
                         HudLayoutManager.resetToDefault(isPhone)
-                        vm.emitToast("تمت إعادة ترتيب الشاشة للوضع الافتراضي ✅")
-                    },
-                    onDone = {
-                        hudEditMode = false
-                        selectedHudKey = null
+                        vm.emitToast("تمت إعادة الترتيب الافتراضي ✅")
                     }
                 )
             }
@@ -2675,10 +2581,16 @@ fun MainMapScreen(
 
     // ---- Modal Bottom Sheets ----
     if (sheet != ActiveSheet.NONE) {
+        val isLightSheet = sheet == ActiveSheet.LAYERS || sheet == ActiveSheet.SHORTCUT_PICKER
         ModalBottomSheet(
             onDismissRequest = { sheet = ActiveSheet.NONE },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Color(0xFF131C28)
+            containerColor = if (isLightSheet) LightMinimalCard else Color(0xFF131C28),
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(
+                    color = if (isLightSheet) Color(0xFFD1D5DB) else Color.White.copy(alpha = 0.35f)
+                )
+            }
         ) {
             when (sheet) {
                 ActiveSheet.TRIP -> TripMenuSheet(

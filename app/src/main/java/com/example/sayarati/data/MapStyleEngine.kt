@@ -1277,7 +1277,7 @@ object MapStyleEngine {
             put("layout", JSONObject().apply {
                 if (linePlacement) {
                     put("symbol-placement", "line")
-                    put("text-rotation-alignment", "map")
+                    put("text-rotation-alignment", "auto")
                     put("text-max-angle", 30)
                     put("symbol-spacing", 320)
                 } else {
@@ -1655,7 +1655,7 @@ object MapStyleEngine {
             val mz = l.optDouble("minzoom", Double.NaN)
             if (mz.isNaN() || mz > cap) l.put("minzoom", cap)
             layout.put("symbol-placement", "line")
-            layout.put("text-rotation-alignment", "map")
+            layout.put("text-rotation-alignment", "auto")
             layout.put("text-pitch-alignment", "viewport")
             layout.put("text-max-angle", 30)
             layout.put("symbol-spacing", 320)
@@ -1821,7 +1821,7 @@ object MapStyleEngine {
                     put("text-size", 10.5)
                     put("text-keep-upright", true)
                     put("text-letter-spacing", 0.0)
-                    put("text-rotation-alignment", "map")
+                    put("text-rotation-alignment", "auto")
                     put("text-pitch-alignment", "viewport")
                 })
                 put("paint", JSONObject().apply {

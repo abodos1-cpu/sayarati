@@ -297,7 +297,14 @@ class SayMapController {
         m.addOnCameraIdleListener {
             refreshCarProjection(AppPrefs.carIcon.value)
             refreshUserProjection()
-            style?.let { applyTowerClusterZoomVisibility(it) }
+            style?.let { st ->
+                applyTowerClusterZoomVisibility(st)
+                val b = m.cameraPosition.bearing
+                if (kotlin.math.abs(b - lastLabelSyncBearing) >= 15.0) {
+                    lastLabelSyncBearing = b
+                    enforceUprightArabicLabels(st)
+                }
+            }
         }
     }
 
@@ -360,9 +367,22 @@ class SayMapController {
         refreshUserProjection()
     }
 
+    private var lastLabelSyncBearing: Double = 0.0
+
+    /**
+     * Re-asserts upright Arabic label orientation whenever Course-Up («التوجيه باتجاه السيارة»)
+     * rotates the map so right-to-left street names never flip upside down.
+     */
+    fun syncLabelsForCourseUp(bearingDeg: Double) {
+        if (kotlin.math.abs(bearingDeg - lastLabelSyncBearing) >= 15.0) {
+            lastLabelSyncBearing = bearingDeg
+            style?.let { enforceUprightArabicLabels(it) }
+        }
+    }
+
     /**
      * Post-enforces upright Arabic rendering across EVERY loaded SymbolLayer in MapLibre:
-     * - Road/transportation layers stay aligned along the road (`map`) with `text-keep-upright = true`,
+     * - Road/transportation layers use `text-keep-upright = true`, `text-rotation-alignment = auto`,
      *   `text-pitch-alignment = viewport`, `symbol-spacing = 320`, and crisp 2.2px halo.
      * - Place, POI, and desert name layers stay strictly `viewport`-aligned and upright at every bearing/tilt.
      */
@@ -385,7 +405,7 @@ class SayMapController {
                 if (isRoadLayer) {
                     sym.setProperties(
                         PropertyFactory.textKeepUpright(true),
-                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_MAP),
+                        PropertyFactory.textRotationAlignment(Property.TEXT_ROTATION_ALIGNMENT_AUTO),
                         PropertyFactory.textPitchAlignment(Property.TEXT_PITCH_ALIGNMENT_VIEWPORT),
                         PropertyFactory.symbolSpacing(320f),
                         PropertyFactory.textHaloColor(haloColor),

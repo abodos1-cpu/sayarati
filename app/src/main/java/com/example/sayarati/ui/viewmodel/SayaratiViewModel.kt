@@ -164,7 +164,7 @@ data class SpeedUiState(
 )
 
 /**
- * Formats car location age in clear Arabic ("الآن", "قبل 15 ثانية", "قبل 5 دقائق")
+ * Formats car location age in crisp Arabic ("الآن", "منذ 2 د", "منذ 1 س")
  * and returns `isStaleOver2Min = true` whenever the fix is older than 2 minutes.
  */
 fun formatCarFreshnessArabic(updatedAtMs: Long, nowMs: Long = System.currentTimeMillis()): Pair<String, Boolean> {
@@ -172,12 +172,9 @@ fun formatCarFreshnessArabic(updatedAtMs: Long, nowMs: Long = System.currentTime
     val diffSec = ((nowMs - updatedAtMs) / 1000L).coerceAtLeast(0L)
     val stale = diffSec > 120L
     val text = when {
-        diffSec < 15L -> "الآن"
-        diffSec < 60L -> "قبل $diffSec ثانية"
-        diffSec < 120L -> "قبل دقيقة"
-        diffSec < 3600L -> "قبل ${diffSec / 60L} دقيقة"
-        diffSec < 7200L -> "قبل ساعة"
-        else -> "قبل ${diffSec / 3600L} ساعة"
+        diffSec < 60L -> "الآن"
+        diffSec < 3600L -> "منذ ${diffSec / 60L} د"
+        else -> "منذ ${diffSec / 3600L} س"
     }
     return text to stale
 }
@@ -1892,13 +1889,13 @@ class SayaratiViewModel(
                 btRssi = hit.rssi,
                 source = nextSrc
             )
-            // Fallback car-location anchor when head-unit screen is powered off:
-            // if we have no car fix yet, or no recent net/mesh update and we're close to the hidden tag, anchor at phone GPS.
+            // Direct BLE proximity priority (< 50m): immediately display live phone GPS as the car location without waiting for cloud!
+            val estDistM = BleBeaconHelper.estimateDistanceMeters(hit.rssi)
             val carScreenStale = (now - cur.lastNetAt) > 90_000L && (now - cur.lastMeshAt) > 90_000L
-            if (cur.car == null || (carScreenStale && hit.rssi >= -68)) {
+            if (estDistM < 50.0 || cur.car == null || (carScreenStale && hit.rssi >= -68)) {
                 val origin = currentUserOrigin()
                 if (origin != null) {
-                    updatePhoneCar(Pt(origin.first, origin.second, now, spd = 0), now, nextSrc)
+                    updatePhoneCar(Pt(origin.first, origin.second, now, spd = 0), now, "bt")
                 }
             }
             if (showSignalToast) {
@@ -1910,10 +1907,23 @@ class SayaratiViewModel(
 
     private fun onOwnBleCarFix(hit: MeshBeaconHit, showSignalToast: Boolean) {
         val now = System.currentTimeMillis()
+        val estDistM = BleBeaconHelper.estimateDistanceMeters(hit.rssi)
+        val phoneOrigin = currentUserOrigin()
         val hasCarCoords = hit.lat != 0.0 || hit.lng != 0.0
-        val fallback = if (hasCarCoords) null else currentUserOrigin()
-        val lat = if (hasCarCoords) hit.lat else fallback?.first ?: return
-        val lng = if (hasCarCoords) hit.lng else fallback?.second ?: return
+        // Direct BLE proximity priority (< 50m): use live phone GPS immediately without waiting for cloud latency
+        val useDirectPhoneGps = estDistM < 50.0 && phoneOrigin != null
+        val lat = when {
+            useDirectPhoneGps -> phoneOrigin!!.first
+            hasCarCoords -> hit.lat
+            phoneOrigin != null -> phoneOrigin.first
+            else -> return
+        }
+        val lng = when {
+            useDirectPhoneGps -> phoneOrigin!!.second
+            hasCarCoords -> hit.lng
+            phoneOrigin != null -> phoneOrigin.second
+            else -> return
+        }
         val p = Pt(lat, lng, now, spd = hit.speedKmh)
         viewModelScope.launch(Dispatchers.Main) {
             val cur = _phone.value
@@ -1924,7 +1934,7 @@ class SayaratiViewModel(
                 now = now
             )
             val netRecent = (now - cur.lastNetAt) < 25_000L
-            val nextSrc = if (netRecent) "both" else "bt"
+            val nextSrc = if (useDirectPhoneGps) "bt" else if (netRecent) "both" else "bt"
             _phone.value = cur.copy(
                 paired = true,
                 lastBtAt = now,
