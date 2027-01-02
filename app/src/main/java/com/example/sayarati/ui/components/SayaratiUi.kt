@@ -734,11 +734,15 @@ fun UnifiedCoreControlRail(
     var carFocused by remember { mutableStateOf(false) }
     var hazardFocused by remember { mutableStateOf(false) }
 
+    val railBg = if (hc.isDark) hc.surface else Color(0xE0FFFFFF)
+    val railBorder = if (hc.isDark) hc.border else Color(0xCCFFFFFF)
+    val hazardIdleBg = if (hc.isDark) amberAccent.copy(alpha = 0.20f) else Color(0xE8FEF3C7)
+
     Surface(
         shape = RoundedCornerShape(26.dp),
-        color = hc.surface,
-        border = BorderStroke(1.2.dp, hc.border),
-        shadowElevation = 4.dp,
+        color = railBg,
+        border = BorderStroke(1.2.dp, railBorder),
+        shadowElevation = if (hc.isDark) 5.dp else 6.dp,
         modifier = modifier.testTag("unified_core_control_rail")
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -874,7 +878,7 @@ fun UnifiedCoreControlRail(
             }
             HorizontalDivider(color = hc.divider, modifier = Modifier.width(28.dp))
 
-            // 6. Quick Hazard Report (التحذير)
+            // 6. Quick Hazard Report (التحذير) — soft light amber tint for instant visibility while driving
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -883,8 +887,8 @@ fun UnifiedCoreControlRail(
                     .background(
                         when {
                             hazardExpanded -> amberAccent
-                            hazardFocused -> amberAccent.copy(alpha = 0.26f)
-                            else -> amberAccent.copy(alpha = if (hc.isDark) 0.16f else 0.12f)
+                            hazardFocused -> amberAccent.copy(alpha = 0.28f)
+                            else -> hazardIdleBg
                         }
                     )
                     .onFocusChanged { hazardFocused = it.isFocused }
@@ -898,9 +902,90 @@ fun UnifiedCoreControlRail(
                 Icon(
                     Icons.Filled.Warning,
                     contentDescription = "إرسال تحذير طريق",
-                    tint = if (hazardExpanded) Color(0xFF1F1300) else amberAccent,
+                    tint = if (hazardExpanded) Color(0xFF1F1300) else Color(0xFFD97706),
                     modifier = Modifier.size(iconSize)
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Single detached floating button matching UnifiedCoreControlRail's soft translucent white glass aesthetic
+ * (and light amber tint for the hazard triangle button). Always >= 48.dp touch target and non-deletable.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun DetachedCoreControlPill(
+    icon: ImageVector,
+    contentDescription: String,
+    testTag: String,
+    label: String? = null,
+    active: Boolean = false,
+    isHazard: Boolean = false,
+    compact: Boolean = false,
+    editMode: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val hc = rememberHudColors()
+    val btnSize = if (compact) 48.dp else 50.dp
+    val iconSize = if (compact) 21.dp else 23.dp
+    val amberAccent = Color(0xFFF59E0B)
+
+    val bgColor = when {
+        isHazard && active -> amberAccent
+        isHazard -> if (hc.isDark) Color(0xD93B2A0C) else Color(0xF0FEF3C7)
+        active -> SayBlue
+        hc.isDark -> hc.surface
+        else -> Color(0xE0FFFFFF)
+    }
+    val borderColor = when {
+        isHazard -> amberAccent.copy(alpha = if (hc.isDark) 0.72f else 0.65f)
+        active -> Color.White.copy(alpha = 0.55f)
+        hc.isDark -> hc.border
+        else -> Color(0xCCFFFFFF)
+    }
+    val tintColor = when {
+        isHazard && active -> Color(0xFF1F1300)
+        isHazard -> Color(0xFFD97706)
+        active -> Color.White
+        else -> hc.iconTint
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = bgColor,
+        border = BorderStroke(1.2.dp, borderColor),
+        shadowElevation = if (hc.isDark) 5.dp else 6.dp,
+        modifier = modifier
+            .size(btnSize)
+            .clip(CircleShape)
+            .combinedClickable(
+                enabled = !editMode,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .testTag(testTag)
+    ) {
+        if (label != null) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(icon, contentDescription = contentDescription, tint = tintColor, modifier = Modifier.size(16.dp))
+                Text(
+                    text = label,
+                    color = if (active) Color.White else hc.textPrimary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
+                )
+            }
+        } else {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = contentDescription, tint = tintColor, modifier = Modifier.size(iconSize))
             }
         }
     }

@@ -35,12 +35,14 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
@@ -51,10 +53,12 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sos
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
@@ -126,6 +130,8 @@ object HudShortcutCatalog {
         HudShortcutSpec("share_loc", "مشاركة موقعي", "مشاركة", Icons.Filled.Share, SayBlue),
         HudShortcutSpec("search", "بحث سريع", "بحث", Icons.Filled.Search, Color(0xFF38BDF8)),
         HudShortcutSpec("layers", "طبقات الخريطة", "الطبقات", Icons.Filled.Layers, Color(0xFF94A3B8)),
+        HudShortcutSpec("settings", "الإعدادات", "إعدادات", Icons.Filled.Settings, Color(0xFFCBD5E1)),
+        HudShortcutSpec("record_trail", "تسجيل المسار", "تسجيل", Icons.Filled.FiberManualRecord, SayRed),
         HudShortcutSpec("locate", "تحديد موقعي", "موقعي", Icons.Filled.MyLocation, SayGreen),
         HudShortcutSpec("find_car", "وين سيارتي", "سيارتي", Icons.Filled.DirectionsCar, SayBlue),
         HudShortcutSpec("parking", "موقف سيارتي بالصورة", "موقفي", Icons.Filled.LocalParking, SayBlue),
@@ -145,6 +151,12 @@ object HudShortcutCatalog {
         "bottom_bar" -> "الشريط السفلي"
         "compass" -> "البوصلة"
         "core_controls" -> "شريط التحكم الأساسي (+ − 3D موقعي سيارتي تحذير)"
+        "core_zoom_in" -> "زر التكبير (+)"
+        "core_zoom_out" -> "زر التصغير (−)"
+        "core_3d" -> "زر المنظور (2D/3D)"
+        "core_locate" -> "زر تحديد موقعي"
+        "core_car" -> "زر موقع السيارة"
+        "core_hazard" -> "زر التنبيه عن خطر"
         "zoom_controls" -> "أزرار الزوم و 3D"
         "side_controls" -> "الطبقات والأدوات"
         "coords" -> "إحداثيات الموقع"
@@ -559,6 +571,8 @@ fun FloatingShortcutButton(
 fun HudEditBanner(
     hasSelection: Boolean,
     selectedScale: Float,
+    coreRailDetached: Boolean = false,
+    onToggleCoreDetach: (() -> Unit)? = null,
     onScaleChange: (Float) -> Unit,
     onAddShortcut: () -> Unit,
     onReset: () -> Unit,
@@ -584,6 +598,20 @@ fun HudEditBanner(
                 modifier = Modifier.testTag("hud_add_shortcut_btn")
             ) {
                 Icon(Icons.Filled.Add, contentDescription = "إضافة اختصار", tint = SayAccent, modifier = Modifier.size(22.dp))
+            }
+
+            if (onToggleCoreDetach != null) {
+                IconButton(
+                    onClick = onToggleCoreDetach,
+                    modifier = Modifier.testTag("hud_toggle_core_detach_btn")
+                ) {
+                    Icon(
+                        imageVector = if (coreRailDetached) Icons.Filled.ViewAgenda else Icons.Filled.CallSplit,
+                        contentDescription = if (coreRailDetached) "دمج أزرار الشريط الأساسي" else "فك ارتباط أزرار الشريط الأساسي",
+                        tint = if (coreRailDetached) SayBlue else Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
             if (hasSelection) {
@@ -647,7 +675,7 @@ fun ShortcutPickerSheetContent(
             fontWeight = FontWeight.Black
         )
         Text(
-            "اختر أي اختصار لإضافته مباشرة على الشاشة، ثم اسحبه لأي مكان وغيّر حجمه بحرية تامة.",
+            "أيقونات الشريط الأساسي الست (+ − 2D/3D موقعي سيارتي تحذير) مثبتة دائماً ولا تُحذف؛ ويمكنك إضافة اختصارات ثانوية بجانبها وسحبها لأي مكان.",
             color = SayTextSecondary,
             fontSize = 12.5.sp
         )

@@ -936,6 +936,50 @@ class MapSearchAndDesertPackRobolectricTest {
         assertTrue("Contours must be below desert tracks", ctIdx < idToIndex.getValue("say-desert-tracks"))
         assertTrue("Contours must be below major roads", ctIdx < idToIndex.getValue("say-road-major"))
     }
+
+    @Test
+    fun `core 6-icon rail detach persistence and secondary shortcuts catalog are intact`() {
+        val defaultPhone = AppPrefs.defaultHudLayout(phone = true)
+        assertFalse("Core rail starts unified by default", defaultPhone.coreRailDetached)
+        assertTrue("Unified core_controls anchor exists", defaultPhone.widgets.containsKey("core_controls"))
+        val expectedCoreKeys = listOf(
+            "core_zoom_in",
+            "core_zoom_out",
+            "core_3d",
+            "core_locate",
+            "core_car",
+            "core_hazard"
+        )
+        assertEquals(expectedCoreKeys, AppPrefs.coreDetachedKeys)
+        for (key in expectedCoreKeys) {
+            assertTrue("Default layout must include detached anchor '$key'", defaultPhone.widgets.containsKey(key))
+        }
+
+        // Toggle detach -> verify all 6 buttons seeded cleanly and persisted, then toggle back & reset
+        AppPrefs.resetHudLayout(phone = true)
+        val detachedNow = AppPrefs.toggleCoreRailDetached(phone = true)
+        assertTrue(detachedNow)
+        val detachedState = AppPrefs.hudLayoutFlow(phone = true).value
+        assertTrue(detachedState.coreRailDetached)
+        for (key in expectedCoreKeys) {
+            assertNotNull("Detached state must seed anchor for $key", detachedState.widgets[key])
+        }
+
+        val mergedNow = AppPrefs.toggleCoreRailDetached(phone = true)
+        assertFalse(mergedNow)
+        assertFalse(AppPrefs.hudLayoutFlow(phone = true).value.coreRailDetached)
+
+        // Reset restores unified mode even if previously detached
+        AppPrefs.toggleCoreRailDetached(phone = true)
+        AppPrefs.resetHudLayout(phone = true)
+        assertFalse(AppPrefs.hudLayoutFlow(phone = true).value.coreRailDetached)
+
+        // Secondary shortcuts requested beside the core rail must all exist in HudShortcutCatalog
+        val catalogIds = com.example.sayarati.ui.components.HudShortcutCatalog.all.map { it.id }.toSet()
+        for (requiredId in listOf("search", "layers", "desert_guide", "settings", "record_trail")) {
+            assertTrue("HudShortcutCatalog missing required secondary shortcut '$requiredId'", requiredId in catalogIds)
+        }
+    }
 }
 
 
